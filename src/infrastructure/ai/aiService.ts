@@ -17,7 +17,10 @@ import { normalizeMoney, sumMoney } from "../../shared/utils";
 import { guessCategoryId } from "../../features/categories/utils/categoryDictionary";
 import { detectCategory } from "../../features/voice/services/voiceParser";
 import { getAIConfig } from "./aiConfigService";
-import { generateWithHostedGemini } from "./geminiGateway";
+import {
+  generateWithHostedGemini,
+  synthesizeWithHostedGemini,
+} from "./geminiGateway";
 import {
   getAvailableGeminiModels,
   markModelRateLimited,
@@ -1325,6 +1328,102 @@ export async function generateConversationAIResponse(
   throw new Error("No AI provider configured. Add an API key in Settings or sign in for hosted Gemini.");
 }
 
+export async function synthesizeSpeechWithGemini(
+  text: string,
+  language: "ar" | "en" = "ar",
+): Promise<{ audioBase64: string; mimeType: string; model?: string }> {
+  const online = await isOnline();
+  if (!online) {
+    throw new Error("Offline");
+  }
+
+  const cleanText = text.trim().slice(0, 1800);
+  if (!cleanText) {
+    throw new Error("Empty text for speech synthesis.");
+  }
+
+  const config = await getAIConfig();
+  const apiKey = config.apiKey ? config.apiKey.trim() : "";
+  const voiceName = language === "ar" ? "Kore" : "Aoede";
+
+  if (config.provider === "gemini" && apiKey) {
+    const model = "gemini-2.5-flash-preview-tts";
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: cleanText }] }],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName },
+              },
+            },
+          },
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error?.message || `Gemini TTS error ${res.status}`);
+      }
+      const data = await res.json();
+      const parts = data?.candidates?.[0]?.content?.parts;
+      const audioPart = Array.isArray(parts)
+        ? parts.find((p: any) => typeof p?.inlineData?.data === "string" && p.inlineData.data.length > 0)
+        : null;
+      if (!audioPart) {
+        throw new Error("Gemini TTS returned no audio data.");
+      }
+      return {
+        audioBase64: audioPart.inlineData.data,
+        mimeType: audioPart.inlineData.mimeType || "audio/L16;codec=pcm;rate=24000",
+        model,
+      };
+    } catch (err) {
+      clearTimeout(timeoutId);
+      throw err;
+    }
+  }
+
+  // Hosted Gemini Gateway TTS
+  return synthesizeWithHostedGemini(cleanText, voiceName);
+}
+
+export async function transcribeChatAudioWithAI(
+  audioUri: string,
+  language: "ar" | "en" = "ar",
+): Promise<string> {
+  const online = await isOnline();
+  if (!online) {
+    throw new Error("No internet connection to transcribe voice audio.");
+  }
+
+  const preparedAudio = await prepareVoiceAudio(audioUri);
+  const systemPrompt =
+    language === "ar"
+      ? `Listen to the attached voice recording (usually Egyptian Arabic or English about personal finances) and transcribe EXACTLY what the speaker said. Return ONLY raw JSON: {"transcript": "..."}`
+      : `Listen to the attached voice recording about personal finances and transcribe EXACTLY what the speaker said. Return ONLY raw JSON: {"transcript": "..."}`;
+  const userPrompt = "Transcribe the attached audio accurately.";
+  const content = await callChatModel(systemPrompt, userPrompt, preparedAudio);
+  const cleaned = cleanJsonContent(content);
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (typeof parsed?.transcript === "string" && parsed.transcript.trim()) {
+      return parsed.transcript.trim();
+    }
+  } catch {
+    // Fallback to raw text
+  }
+  return cleaned.trim();
+}
+
 export const AIService = {
   isOnline,
   prepareReceiptImage,
@@ -1336,5 +1435,7 @@ export const AIService = {
   parseReceiptImageWithAI,
   generateStructuredAIResponse,
   generateConversationAIResponse,
+  synthesizeSpeechWithGemini,
+  transcribeChatAudioWithAI,
   isReceiptMetadataOrTotal,
 };

@@ -1,13 +1,23 @@
 import React from "react";
-import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import {
+  ActivityIndicator,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import type { AiChatMessage } from "../services/aiChatService";
+import { FormattedAiText } from "./FormattedAiText";
 
 interface AiChatBubbleProps {
   message: AiChatMessage;
   showFollowUps: boolean;
   disabled?: boolean;
+  isSpeaking?: boolean;
+  isLoadingSpeech?: boolean;
+  onToggleSpeak?: (message: AiChatMessage) => void;
   onSelectFollowUp: (prompt: string) => void;
 }
 
@@ -19,6 +29,9 @@ export function AiChatBubble({
   message,
   showFollowUps,
   disabled = false,
+  isSpeaking = false,
+  isLoadingSpeech = false,
+  onToggleSpeak,
   onSelectFollowUp,
 }: AiChatBubbleProps) {
   const { colors } = useAppTheme();
@@ -90,43 +103,91 @@ export function AiChatBubble({
             },
           ]}
         >
-          {message.toolsUsed && message.toolsUsed.length > 0 ? (
-            <View
-              style={[
-                styles.toolBadge,
-                { backgroundColor: colors.surfaceVariant },
-              ]}
-            >
-              <Ionicons
-                name="server-outline"
-                size={12}
-                color={colors.primary}
-              />
-              <Text
+          <View style={styles.bubbleTopRow}>
+            {message.toolsUsed && message.toolsUsed.length > 0 ? (
+              <View
                 style={[
-                  styles.toolBadgeText,
-                  { color: colors.onSurfaceVariant },
+                  styles.toolBadge,
+                  { backgroundColor: colors.surfaceVariant },
                 ]}
               >
-                Verified from local records
-              </Text>
-            </View>
-          ) : null}
+                <Ionicons
+                  name="server-outline"
+                  size={12}
+                  color={colors.primary}
+                />
+                <Text
+                  style={[
+                    styles.toolBadgeText,
+                    { color: colors.onSurfaceVariant },
+                  ]}
+                >
+                  Verified from local records
+                </Text>
+              </View>
+            ) : (
+              <View />
+            )}
 
-          <Text
-            style={[
-              styles.assistantText,
-              {
-                color: message.isError
-                  ? colors.onErrorContainer
-                  : colors.onBackground,
-                textAlign,
-                writingDirection,
-              },
-            ]}
-          >
-            {message.text}
-          </Text>
+            {!message.isError && onToggleSpeak ? (
+              <TouchableOpacity
+                onPress={() => onToggleSpeak(message)}
+                activeOpacity={0.75}
+                accessibilityLabel={isSpeaking ? "Stop voice playback" : "Listen to reply"}
+                style={[
+                  styles.speakBtn,
+                  {
+                    backgroundColor: isSpeaking
+                      ? colors.primaryContainer
+                      : colors.surfaceVariant,
+                  },
+                ]}
+              >
+                {isLoadingSpeech ? (
+                  <ActivityIndicator size={12} color={colors.primary} />
+                ) : (
+                  <Ionicons
+                    name={isSpeaking ? "stop" : "volume-medium-outline"}
+                    size={14}
+                    color={
+                      isSpeaking
+                        ? colors.onPrimaryContainer
+                        : colors.onSurfaceVariant
+                    }
+                  />
+                )}
+                <Text
+                  style={[
+                    styles.speakBtnText,
+                    {
+                      color: isSpeaking
+                        ? colors.onPrimaryContainer
+                        : colors.onSurfaceVariant,
+                    },
+                  ]}
+                >
+                  {isLoadingSpeech
+                    ? "Loading..."
+                    : isSpeaking
+                      ? "Stop"
+                      : "Listen"}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+
+          <FormattedAiText
+            text={message.text}
+            color={
+              message.isError
+                ? colors.onErrorContainer
+                : colors.onBackground
+            }
+            accentColor={colors.primary}
+            codeBackgroundColor={colors.surfaceVariant}
+            isRtl={isRtl}
+            style={styles.assistantText}
+          />
 
           {message.highlights && message.highlights.length > 0 ? (
             <View style={styles.highlightsWrap}>
@@ -253,17 +314,34 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 6,
     borderWidth: 1,
   },
+  bubbleTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    marginBottom: 8,
+  },
   toolBadge: {
     flexDirection: "row",
     alignItems: "center",
-    alignSelf: "flex-start",
     gap: 5,
     paddingHorizontal: 9,
     paddingVertical: 3,
     borderRadius: 999,
-    marginBottom: 8,
   },
   toolBadgeText: {
+    fontSize: 11.5,
+    fontWeight: "600",
+  },
+  speakBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  speakBtnText: {
     fontSize: 11.5,
     fontWeight: "600",
   },

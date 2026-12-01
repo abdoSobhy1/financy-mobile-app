@@ -4,10 +4,20 @@ import {
   type FinancialQueryDataset,
 } from "../../src/features/analysis/model/financialQueryEngine";
 import {
+  parseInlineMarkdown,
+  parseMarkdownBlocks,
+  stripMarkdownForSpeech,
+} from "../../src/features/analysis/model/markdownFormatter";
+import {
   clearAiChatHistory,
+  clearAllAiChatSessions,
+  createEmptyChatSession,
+  deleteAiChatSession,
   getAiChatHistory,
+  getAiChatSessions,
   parseChatModelOutput,
   saveAiChatHistory,
+  saveAiChatSession,
 } from "../../src/features/analysis/services/aiChatService";
 
 async function run() {
@@ -237,6 +247,52 @@ async function run() {
   await clearAiChatHistory();
   assert.equal((await getAiChatHistory()).length, 0);
   console.log("✓ Test 5: Chat history persistence works cleanly");
+
+  // Test 6: Multi-session chat history (create, switch, delete single, clear all)
+  await clearAllAiChatSessions();
+  const s1 = createEmptyChatSession("This Month", "ar");
+  const s2 = createEmptyChatSession("Last Month", "en");
+  await saveAiChatSession({
+    ...s1,
+    messages: [
+      { id: "u1", role: "user", text: "صرفت كام في الأكل الشهر ده؟", createdAt: "2026-12-10T10:00:00.000Z" },
+      { id: "a1", role: "assistant", text: "صرفت **600 ج.م** في الأكل.", language: "ar", createdAt: "2026-12-10T10:00:02.000Z" },
+    ],
+  });
+  await saveAiChatSession({
+    ...s2,
+    messages: [
+      { id: "u2", role: "user", text: "Compare last month spending", createdAt: "2026-12-10T11:00:00.000Z" },
+    ],
+  });
+  const savedSessions = await getAiChatSessions();
+  assert.equal(savedSessions.length, 2);
+  assert.equal(savedSessions[0].title, "Compare last month spending");
+  assert.equal(savedSessions[1].title, "صرفت كام في الأكل الشهر ده؟");
+  const afterDelete = await deleteAiChatSession(s1.id);
+  assert.equal(afterDelete.length, 1);
+  assert.equal(afterDelete[0].id, s2.id);
+  await clearAllAiChatSessions();
+  assert.equal((await getAiChatSessions()).length, 0);
+  console.log("✓ Test 6: Multi-session chat history supports multiple sessions and deletion");
+
+  // Test 7: Markdown parsing & speech stripping
+  const inline = parseInlineMarkdown("صرفت **1,250 ج.م** في `الأكل` هذا الشهر");
+  assert.equal(inline.some((seg) => seg.bold && seg.text === "1,250 ج.م"), true);
+  assert.equal(inline.some((seg) => seg.code && seg.text === "الأكل"), true);
+
+  const blocks = parseMarkdownBlocks("### الملخص\n- **الأكل**: 600 ج.م\n1. قلل القهوة");
+  assert.equal(blocks.length, 3);
+  assert.equal(blocks[0].type, "heading");
+  assert.equal(blocks[1].type, "bullet");
+  assert.equal(blocks[2].type, "numbered");
+
+  const speechText = stripMarkdownForSpeech("### الملخص\n- صرفت **600 ج.م** في `الأكل`");
+  assert.equal(speechText.includes("*"), false);
+  assert.equal(speechText.includes("#"), false);
+  assert.equal(speechText.includes("`"), false);
+  assert.equal(speechText.includes("600 ج.م"), true);
+  console.log("✓ Test 7: Markdown parser & speech cleaner strip raw asterisks cleanly");
 
   console.log("All aiChat unit tests passed successfully! 💬✨");
 }

@@ -32,6 +32,16 @@ export interface AiChatMessage {
   isError?: boolean;
 }
 
+export interface AiChatSession {
+  id: string;
+  title: string;
+  periodFilter: AnalysisPeriodFilter;
+  language: AiAnalysisLanguage;
+  createdAt: string;
+  updatedAt: string;
+  messages: AiChatMessage[];
+}
+
 export interface ParsedChatModelOutput {
   type: "query" | "answer";
   tool?: FinancialQueryToolName;
@@ -41,7 +51,9 @@ export interface ParsedChatModelOutput {
   followUps?: string[];
 }
 
-const CHAT_HISTORY_KEY = "@financy_ai_chat_history_v1";
+const LEGACY_CHAT_HISTORY_KEY = "@financy_ai_chat_history_v1";
+const CHAT_SESSIONS_KEY = "@financy_ai_chat_sessions_v2";
+const MAX_STORED_SESSIONS = 30;
 const MAX_STORED_MESSAGES = 40;
 const MAX_TOOL_ROUNDS = 2;
 
@@ -216,43 +228,180 @@ export function parseChatModelOutput(rawText: string): ParsedChatModelOutput {
   };
 }
 
-export async function getAiChatHistory(): Promise<AiChatMessage[]> {
+export function deriveChatSessionTitle(
+  messages: AiChatMessage[],
+  fallback = "New Chat",
+): string {
+  const firstUser = messages.find(
+    (m) => m.role === "user" && m.text.trim().length > 0,
+  );
+  if (!firstUser) return fallback;
+  const clean = firstUser.text.replace(/\s+/g, " ").trim();
+  return clean.length > 48 ? `${clean.slice(0, 45).trim()}...` : clean;
+}
+
+export function createEmptyChatSession(
+  periodFilter: AnalysisPeriodFilter = "This Month",
+  language: AiAnalysisLanguage = "ar",
+): AiChatSession {
+  const now = new Date().toISOString();
+  return {
+    id: `chat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    title: "New Chat",
+    periodFilter,
+    language,
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+  };
+}
+
+function sanitizeMessages(raw: unknown): AiChatMessage[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (m: any) =>
+        m &&
+        typeof m.id === "string" &&
+        (m.role === "user" || m.role === "assistant") &&
+        typeof m.text === "string",
+    )
+    .slice(-MAX_STORED_MESSAGES);
+}
+
+async function writeSessions(sessions: AiChatSession[]): Promise<void> {
+  const sorted = [...sessions]
+    .filter((s) => s.messages.length > 0)
+    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""))
+    .slice(0, MAX_STORED_SESSIONS);
+  await AsyncStorage.setItem(CHAT_SESSIONS_KEY, JSON.stringify(sorted));
+}
+
+export async function getAiChatSessions(): Promise<AiChatSession[]> {
   try {
-    const raw = await AsyncStorage.getItem(CHAT_HISTORY_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (m: any) =>
-          m &&
-          typeof m.id === "string" &&
-          (m.role === "user" || m.role === "assistant") &&
-          typeof m.text === "string",
-      )
-      .slice(-MAX_STORED_MESSAGES);
-  } catch {
+    const raw = await AsyncStorage.getItem(CHAT_SESSIONS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((s: any) => s && typeof s.id === "string" && Array.isArray(s.messages))
+          .map((s: any) => {
+            const messages = sanitizeMessages(s.messages);
+            return {
+              id: s.id,
+              title:
+                typeof s.title === "string" && s.title.trim()
+                  ? s.title.trim()
+                  : deriveChatSessionTitle(messages),
+              periodFilter:
+                s.periodFilter === "Last Month" || s.periodFilter === "3 Months"
+                  ? s.periodFilter
+                  : "This Month",
+              language: s.language === "en" ? "en" : "ar",
+              createdAt: typeof s.createdAt === "string" ? s.createdAt : new Date().toISOString(),
+              updatedAt: typeof s.updatedAt === "string" ? s.updatedAt : new Date().toISOString(),
+              messages,
+            } as AiChatSession;
+          })
+          .filter((s) => s.messages.length > 0)
+          .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+      }
+    }
+
+    // One-time migration from legacy v1 single-chat history
+    const legacyRaw = await AsyncStorage.getItem(LEGACY_CHAT_HISTORY_KEY);
+    if (legacyRaw) {
+      const legacyMessages = sanitizeMessages(JSON.parse(legacyRaw));
+      if (legacyMessages.length > 0) {
+        const now = legacyMessages[legacyMessages.length - 1]?.createdAt || new Date().toISOString();
+        const migrated: AiChatSession = {
+          id: `chat_migrated_${Date.now()}`,
+          title: deriveChatSessionTitle(legacyMessages),
+          periodFilter: "This Month",
+          language: legacyMessages.some((m) => m.language === "en") ? "en" : "ar",
+          createdAt: legacyMessages[0]?.createdAt || now,
+          updatedAt: now,
+          messages: legacyMessages,
+        };
+        await writeSessions([migrated]);
+        await AsyncStorage.removeItem(LEGACY_CHAT_HISTORY_KEY);
+        return [migrated];
+      }
+    }
+  } catch (error) {
+    console.warn("[AiChatService] Failed to read chat sessions:", error);
+  }
+  return [];
+}
+
+export async function saveAiChatSession(
+  session: AiChatSession,
+): Promise<AiChatSession[]> {
+  try {
+    const existing = await getAiChatSessions();
+    const cleanedMessages = sanitizeMessages(session.messages);
+    if (cleanedMessages.length === 0) {
+      return existing;
+    }
+    const updatedSession: AiChatSession = {
+      ...session,
+      title: deriveChatSessionTitle(cleanedMessages, session.title || "New Chat"),
+      updatedAt: new Date().toISOString(),
+      messages: cleanedMessages,
+    };
+    const merged = [
+      updatedSession,
+      ...existing.filter((s) => s.id !== updatedSession.id),
+    ];
+    await writeSessions(merged);
+    return getAiChatSessions();
+  } catch (error) {
+    console.warn("[AiChatService] Failed to save chat session:", error);
     return [];
   }
 }
 
-export async function saveAiChatHistory(messages: AiChatMessage[]): Promise<void> {
+export async function deleteAiChatSession(
+  sessionId: string,
+): Promise<AiChatSession[]> {
   try {
-    await AsyncStorage.setItem(
-      CHAT_HISTORY_KEY,
-      JSON.stringify(messages.slice(-MAX_STORED_MESSAGES)),
-    );
+    const existing = await getAiChatSessions();
+    const remaining = existing.filter((s) => s.id !== sessionId);
+    await writeSessions(remaining);
+    return remaining;
   } catch (error) {
-    console.warn("[AiChatService] Failed to persist chat history:", error);
+    console.warn("[AiChatService] Failed to delete chat session:", error);
+    return [];
   }
 }
 
-export async function clearAiChatHistory(): Promise<void> {
+export async function clearAllAiChatSessions(): Promise<void> {
   try {
-    await AsyncStorage.removeItem(CHAT_HISTORY_KEY);
+    await Promise.all([
+      AsyncStorage.removeItem(CHAT_SESSIONS_KEY),
+      AsyncStorage.removeItem(LEGACY_CHAT_HISTORY_KEY),
+    ]);
   } catch {
     // Ignore storage errors
   }
+}
+
+export async function getAiChatHistory(): Promise<AiChatMessage[]> {
+  const sessions = await getAiChatSessions();
+  return sessions[0]?.messages ?? [];
+}
+
+export async function saveAiChatHistory(messages: AiChatMessage[]): Promise<void> {
+  const sessions = await getAiChatSessions();
+  const base = sessions[0] ?? createEmptyChatSession();
+  await saveAiChatSession({
+    ...base,
+    messages,
+  });
+}
+
+export async function clearAiChatHistory(): Promise<void> {
+  await clearAllAiChatSessions();
 }
 
 export interface SendAiChatParams {

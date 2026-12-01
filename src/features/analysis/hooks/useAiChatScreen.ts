@@ -3,6 +3,10 @@ import { useNavigation, useRoute } from "@react-navigation/native";
 import { endOfMonth, startOfMonth, subMonths } from "date-fns";
 import { useSelector } from "react-redux";
 import { createSelector } from "@reduxjs/toolkit";
+import {
+  ExpoSpeechRecognitionModule,
+  useSpeechRecognitionEvent,
+} from "@jamsch/expo-speech-recognition";
 import type { RootState } from "../../../app/store";
 import type {
   Budget,
@@ -13,6 +17,8 @@ import type {
   WalletAccount,
 } from "../../../shared/types";
 import { getActiveCurrency } from "../../../shared/utils";
+import { useToast } from "../../../shared/ui";
+import { transcribeChatAudioWithAI } from "../../../infrastructure/ai/aiService";
 import { walletService } from "../../wallets/services/walletService";
 import { isSecretWallet } from "../../wallets/model/walletVisibility";
 import {
@@ -25,13 +31,22 @@ import {
   type AiAnalysisLanguage,
 } from "../services/aiAnalysisService";
 import {
-  clearAiChatHistory,
-  getAiChatHistory,
+  clearAllAiChatSessions,
+  createEmptyChatSession,
+  deleteAiChatSession,
+  getAiChatSessions,
   getAiChatStarterPrompts,
-  saveAiChatHistory,
+  saveAiChatSession,
   sendAiChatMessage,
   type AiChatMessage,
+  type AiChatSession,
 } from "../services/aiChatService";
+import {
+  getVoiceReplyPreference,
+  saveVoiceReplyPreference,
+  speakAiReply,
+  stopAiSpeech,
+} from "../services/aiVoiceService";
 
 const EMPTY_RECORD: Record<string, never> = {};
 
@@ -77,12 +92,27 @@ function getDateRangeForFilter(filter: AnalysisPeriodFilter) {
   return { startDate: startOfMonth(now), endDate: endOfMonth(now) };
 }
 
+function supportsAudioRecording(): boolean {
+  try {
+    const mod = ExpoSpeechRecognitionModule as any;
+    return (
+      typeof mod?.supportsRecording === "function" &&
+      Boolean(mod.supportsRecording())
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function useAiChatScreen() {
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
+  const { showError } = useToast();
   const params = (route.params || {}) as AiChatRouteParams;
 
-  const periodFilter: AnalysisPeriodFilter = params.initialPeriod || "This Month";
+  const [periodFilter, setPeriodFilter] = useState<AnalysisPeriodFilter>(
+    params.initialPeriod || "This Month",
+  );
   const transactions = useSelector(selectTransactionsArray);
   const categories = useSelector(selectCategoriesArray);
   const budgets = useSelector(selectBudgetsArray);
@@ -95,15 +125,43 @@ export function useAiChatScreen() {
   );
   const [language, setLanguageState] = useState<AiAnalysisLanguage>("ar");
   const [includeSecretVaults, setIncludeSecretVaultsState] = useState(false);
-  const [messages, setMessages] = useState<AiChatMessage[]>([]);
+
+  // Multi-session chat history
+  const [sessions, setSessions] = useState<AiChatSession[]>([]);
+  const [activeSession, setActiveSession] = useState<AiChatSession>(() =>
+    createEmptyChatSession(params.initialPeriod || "This Month", "ar"),
+  );
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+
+  // Composer & sending state
   const [inputText, setInputText] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [statusText, setStatusText] = useState("Thinking...");
   const [historyLoaded, setHistoryLoaded] = useState(false);
 
-  const messagesRef = useRef<AiChatMessage[]>([]);
-  messagesRef.current = messages;
+  // Voice chat state (input + output)
+  const [isRecording, setIsRecording] = useState(false);
+  const [liveTranscript, setLiveTranscript] = useState("");
+  const [voiceRepliesEnabled, setVoiceRepliesEnabledState] = useState(false);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const [loadingSpeechMessageId, setLoadingSpeechMessageId] = useState<string | null>(null);
+
+  const activeSessionRef = useRef<AiChatSession>(activeSession);
+  activeSessionRef.current = activeSession;
+  const languageRef = useRef<AiAnalysisLanguage>(language);
+  languageRef.current = language;
+  const voiceRepliesEnabledRef = useRef<boolean>(voiceRepliesEnabled);
+  voiceRepliesEnabledRef.current = voiceRepliesEnabled;
+
   const initialPromptHandledRef = useRef(false);
+  const speechTokenRef = useRef(0);
+
+  // Voice recording refs
+  const isRecordingRef = useRef(false);
+  const voiceCancelledRef = useRef(false);
+  const voiceTranscriptRef = useRef("");
+  const voiceAudioUriRef = useRef<string | null>(null);
+  const voiceFinalizedRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -114,12 +172,28 @@ export function useAiChatScreen() {
       })
       .catch(() => {});
 
-    Promise.all([getAiAnalysisPreferences(), getAiChatHistory()])
-      .then(([prefs, savedHistory]) => {
+    Promise.all([
+      getAiAnalysisPreferences(),
+      getAiChatSessions(),
+      getVoiceReplyPreference(),
+    ])
+      .then(([prefs, savedSessions, voicePref]) => {
         if (!active) return;
         setLanguageState(prefs.language);
         setIncludeSecretVaultsState(prefs.includeSecretVaults);
-        setMessages(savedHistory);
+        setVoiceRepliesEnabledState(voicePref);
+        setSessions(savedSessions);
+
+        if (savedSessions.length > 0 && !params.initialPrompt) {
+          setActiveSession(savedSessions[0]);
+        } else {
+          setActiveSession(
+            createEmptyChatSession(
+              params.initialPeriod || "This Month",
+              prefs.language,
+            ),
+          );
+        }
         setHistoryLoaded(true);
       })
       .catch(() => {
@@ -128,6 +202,13 @@ export function useAiChatScreen() {
 
     return () => {
       active = false;
+      speechTokenRef.current += 1;
+      stopAiSpeech().catch(() => {});
+      try {
+        ExpoSpeechRecognitionModule.abort();
+      } catch {
+        // Ignore abort errors on unmount
+      }
     };
   }, []);
 
@@ -204,6 +285,65 @@ export function useAiChatScreen() {
     [language, periodFilter],
   );
 
+  const handleStopSpeaking = useCallback(async () => {
+    speechTokenRef.current += 1;
+    setSpeakingMessageId(null);
+    setLoadingSpeechMessageId(null);
+    await stopAiSpeech();
+  }, []);
+
+  const speakMessage = useCallback(
+    async (message: AiChatMessage) => {
+      const myToken = ++speechTokenRef.current;
+      await stopAiSpeech();
+      if (speechTokenRef.current !== myToken) return;
+
+      setLoadingSpeechMessageId(message.id);
+      setSpeakingMessageId(null);
+
+      try {
+        await speakAiReply(
+          message.text,
+          message.language || languageRef.current,
+          {
+            isCancelled: () => speechTokenRef.current !== myToken,
+            onPlaybackStarted: () => {
+              if (speechTokenRef.current === myToken) {
+                setLoadingSpeechMessageId(null);
+                setSpeakingMessageId(message.id);
+              }
+            },
+          },
+        );
+      } finally {
+        if (speechTokenRef.current === myToken) {
+          setLoadingSpeechMessageId(null);
+          setSpeakingMessageId(null);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleToggleSpeakMessage = useCallback(
+    (message: AiChatMessage) => {
+      if (
+        speakingMessageId === message.id ||
+        loadingSpeechMessageId === message.id
+      ) {
+        handleStopSpeaking().catch(() => {});
+        return;
+      }
+      speakMessage(message).catch(() => {});
+    },
+    [
+      speakingMessageId,
+      loadingSpeechMessageId,
+      handleStopSpeaking,
+      speakMessage,
+    ],
+  );
+
   const setLanguage = useCallback(
     (nextLang: AiAnalysisLanguage) => {
       setLanguageState(nextLang);
@@ -226,11 +366,25 @@ export function useAiChatScreen() {
     });
   }, [language]);
 
+  const toggleVoiceReplies = useCallback(() => {
+    setVoiceRepliesEnabledState((prev) => {
+      const next = !prev;
+      if (!next) {
+        handleStopSpeaking().catch(() => {});
+      }
+      saveVoiceReplyPreference(next).catch(() => {});
+      return next;
+    });
+  }, [handleStopSpeaking]);
+
   const sendMessage = useCallback(
-    async (rawText?: string) => {
+    async (rawText?: string, options?: { fromVoice?: boolean }) => {
       const textToSend = (rawText ?? inputText).trim();
       if (!textToSend || isSending) return;
 
+      await handleStopSpeaking();
+
+      const currentSession = activeSessionRef.current;
       const userMsg: AiChatMessage = {
         id: `user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         role: "user",
@@ -238,15 +392,25 @@ export function useAiChatScreen() {
         createdAt: new Date().toISOString(),
       };
 
-      const historyBeforeSend = messagesRef.current;
+      const historyBeforeSend = currentSession.messages;
       const nextMessages = [...historyBeforeSend, userMsg];
-      setMessages(nextMessages);
+      const sessionWithUser: AiChatSession = {
+        ...currentSession,
+        periodFilter,
+        language,
+        updatedAt: new Date().toISOString(),
+        messages: nextMessages,
+      };
+
+      setActiveSession(sessionWithUser);
       if (!rawText) {
         setInputText("");
       }
       setIsSending(true);
       setStatusText("Thinking...");
-      saveAiChatHistory(nextMessages).catch(() => {});
+      saveAiChatSession(sessionWithUser)
+        .then((updatedList) => setSessions(updatedList))
+        .catch(() => {});
 
       try {
         const assistantMsg = await sendAiChatMessage({
@@ -257,9 +421,28 @@ export function useAiChatScreen() {
           language,
           onStatusChange: setStatusText,
         });
-        const updated = [...nextMessages, assistantMsg];
-        setMessages(updated);
-        saveAiChatHistory(updated).catch(() => {});
+
+        const completedSession: AiChatSession = {
+          ...sessionWithUser,
+          updatedAt: new Date().toISOString(),
+          messages: [...nextMessages, assistantMsg],
+        };
+
+        if (activeSessionRef.current.id === completedSession.id) {
+          setActiveSession(completedSession);
+        }
+        saveAiChatSession(completedSession)
+          .then((updatedList) => setSessions(updatedList))
+          .catch(() => {});
+
+        // Speak reply automatically if Voice Reply mode is ON (or user spoke to the AI with voice mode on)
+        if (
+          (voiceRepliesEnabledRef.current || options?.fromVoice) &&
+          !assistantMsg.isError &&
+          activeSessionRef.current.id === completedSession.id
+        ) {
+          speakMessage(assistantMsg).catch(() => {});
+        }
       } catch (err: any) {
         const errorMsg: AiChatMessage = {
           id: `err_${Date.now()}`,
@@ -271,15 +454,239 @@ export function useAiChatScreen() {
           createdAt: new Date().toISOString(),
           isError: true,
         };
-        const updated = [...nextMessages, errorMsg];
-        setMessages(updated);
-        saveAiChatHistory(updated).catch(() => {});
+        const failedSession: AiChatSession = {
+          ...sessionWithUser,
+          updatedAt: new Date().toISOString(),
+          messages: [...nextMessages, errorMsg],
+        };
+        if (activeSessionRef.current.id === failedSession.id) {
+          setActiveSession(failedSession);
+        }
+        saveAiChatSession(failedSession)
+          .then((updatedList) => setSessions(updatedList))
+          .catch(() => {});
       } finally {
         setIsSending(false);
       }
     },
-    [inputText, isSending, snapshot, dataset, language],
+    [
+      inputText,
+      isSending,
+      handleStopSpeaking,
+      periodFilter,
+      language,
+      snapshot,
+      dataset,
+      speakMessage,
+    ],
   );
+
+  // Voice recording completion handler
+  const finalizeVoiceInput = useCallback(async () => {
+    if (voiceFinalizedRef.current) return;
+    voiceFinalizedRef.current = true;
+    isRecordingRef.current = false;
+    setIsRecording(false);
+
+    if (voiceCancelledRef.current) {
+      setLiveTranscript("");
+      voiceTranscriptRef.current = "";
+      voiceAudioUriRef.current = null;
+      return;
+    }
+
+    const capturedText = voiceTranscriptRef.current.trim();
+    const capturedAudioUri = voiceAudioUriRef.current;
+    setLiveTranscript("");
+    voiceTranscriptRef.current = "";
+    voiceAudioUriRef.current = null;
+
+    if (capturedText) {
+      sendMessage(capturedText, { fromVoice: true }).catch(() => {});
+      return;
+    }
+
+    if (capturedAudioUri) {
+      setIsSending(true);
+      setStatusText("Transcribing your voice...");
+      try {
+        const transcribed = await transcribeChatAudioWithAI(
+          capturedAudioUri,
+          languageRef.current,
+        );
+        setIsSending(false);
+        if (transcribed) {
+          sendMessage(transcribed, { fromVoice: true }).catch(() => {});
+        } else {
+          showError("Couldn't catch that. Please try speaking again.");
+        }
+      } catch (err: any) {
+        setIsSending(false);
+        showError(
+          err?.message || "Could not transcribe voice message. Please retry.",
+        );
+      }
+    }
+  }, [sendMessage, showError]);
+
+  useSpeechRecognitionEvent("start", () => {
+    isRecordingRef.current = true;
+    setIsRecording(true);
+  });
+
+  useSpeechRecognitionEvent("audiostart", (event: any) => {
+    if (event?.uri) {
+      voiceAudioUriRef.current = event.uri;
+    }
+  });
+
+  useSpeechRecognitionEvent("audioend", (event: any) => {
+    if (event?.uri) {
+      voiceAudioUriRef.current = event.uri;
+    }
+  });
+
+  useSpeechRecognitionEvent("result", (event) => {
+    if (!isRecordingRef.current) return;
+    const incoming = (event.results?.[0]?.transcript || "").trim();
+    if (incoming) {
+      voiceTranscriptRef.current = incoming;
+      setLiveTranscript(incoming);
+    }
+  });
+
+  useSpeechRecognitionEvent("end", () => {
+    if (!isRecordingRef.current && voiceFinalizedRef.current) return;
+    setTimeout(() => {
+      finalizeVoiceInput().catch(() => {});
+    }, 220);
+  });
+
+  useSpeechRecognitionEvent("error", (event) => {
+    if (!isRecordingRef.current) return;
+    console.warn("[AiChatVoice] Speech error:", event.error, event.message);
+    if (voiceTranscriptRef.current.trim() || voiceAudioUriRef.current) {
+      finalizeVoiceInput().catch(() => {});
+      return;
+    }
+    isRecordingRef.current = false;
+    voiceFinalizedRef.current = true;
+    setIsRecording(false);
+    setLiveTranscript("");
+    if (event.error !== "aborted" && event.error !== "no-speech") {
+      showError("Voice capture failed. Check microphone permission and retry.");
+    }
+  });
+
+  const handleToggleVoiceRecording = useCallback(async () => {
+    if (isSending) return;
+
+    if (isRecordingRef.current) {
+      try {
+        ExpoSpeechRecognitionModule.stop();
+      } catch {
+        finalizeVoiceInput().catch(() => {});
+      }
+      return;
+    }
+
+    await handleStopSpeaking();
+
+    try {
+      const permission =
+        await ExpoSpeechRecognitionModule.requestPermissionsAsync();
+      if (!permission.granted) {
+        showError("Microphone permission is required for voice chat.");
+        return;
+      }
+
+      voiceCancelledRef.current = false;
+      voiceFinalizedRef.current = false;
+      voiceTranscriptRef.current = "";
+      voiceAudioUriRef.current = null;
+      setLiveTranscript("");
+
+      const canRecord = supportsAudioRecording();
+      isRecordingRef.current = true;
+      setIsRecording(true);
+
+      ExpoSpeechRecognitionModule.start({
+        lang: languageRef.current === "ar" ? "ar-EG" : "en-US",
+        interimResults: true,
+        maxAlternatives: 1,
+        continuous: false,
+        addsPunctuation: true,
+        ...(canRecord ? { recordingOptions: { persist: true } } : {}),
+      } as any);
+    } catch (err: any) {
+      isRecordingRef.current = false;
+      setIsRecording(false);
+      showError(err?.message || "Could not start voice recording.");
+    }
+  }, [isSending, handleStopSpeaking, finalizeVoiceInput, showError]);
+
+  const handleCancelVoiceRecording = useCallback(() => {
+    voiceCancelledRef.current = true;
+    voiceFinalizedRef.current = true;
+    isRecordingRef.current = false;
+    setIsRecording(false);
+    setLiveTranscript("");
+    voiceTranscriptRef.current = "";
+    voiceAudioUriRef.current = null;
+    try {
+      ExpoSpeechRecognitionModule.abort();
+    } catch {
+      // Ignore abort errors
+    }
+  }, []);
+
+  // Multi-session actions
+  const handleNewChat = useCallback(() => {
+    if (isSending) return;
+    handleStopSpeaking().catch(() => {});
+    const fresh = createEmptyChatSession(periodFilter, language);
+    setActiveSession(fresh);
+    setInputText("");
+  }, [isSending, handleStopSpeaking, periodFilter, language]);
+
+  const handleSelectSession = useCallback(
+    (sessionId: string) => {
+      if (isSending) return;
+      handleStopSpeaking().catch(() => {});
+      const target = sessions.find((s) => s.id === sessionId);
+      if (target) {
+        setActiveSession(target);
+        setPeriodFilter(target.periodFilter);
+      }
+    },
+    [isSending, handleStopSpeaking, sessions],
+  );
+
+  const handleDeleteSession = useCallback(
+    async (sessionId: string) => {
+      if (isSending) return;
+      if (activeSessionRef.current.id === sessionId) {
+        await handleStopSpeaking();
+      }
+      const remaining = await deleteAiChatSession(sessionId);
+      setSessions(remaining);
+      if (activeSessionRef.current.id === sessionId) {
+        setActiveSession(
+          remaining[0] ?? createEmptyChatSession(periodFilter, language),
+        );
+      }
+    },
+    [isSending, handleStopSpeaking, periodFilter, language],
+  );
+
+  const handleClearAllSessions = useCallback(async () => {
+    if (isSending) return;
+    await handleStopSpeaking();
+    await clearAllAiChatSessions();
+    setSessions([]);
+    setActiveSession(createEmptyChatSession(periodFilter, language));
+    setShowHistoryModal(false);
+  }, [isSending, handleStopSpeaking, periodFilter, language]);
 
   // Support deep-linking with an initial prompt once preferences & history load
   useEffect(() => {
@@ -293,17 +700,12 @@ export function useAiChatScreen() {
     }
   }, [historyLoaded, params.initialPrompt, sendMessage]);
 
-  const handleClearChat = useCallback(async () => {
-    if (isSending) return;
-    setMessages([]);
-    await clearAiChatHistory();
-  }, [isSending]);
-
   const handleGoBack = useCallback(() => {
+    handleStopSpeaking().catch(() => {});
     if (navigation.canGoBack()) {
       navigation.goBack();
     }
-  }, [navigation]);
+  }, [handleStopSpeaking, navigation]);
 
   return {
     periodFilter,
@@ -312,14 +714,31 @@ export function useAiChatScreen() {
     includeSecretVaults,
     toggleIncludeSecretVaults,
     hasSecretWallets,
-    messages,
+    sessions,
+    activeSessionId: activeSession.id,
+    messages: activeSession.messages,
+    showHistoryModal,
+    setShowHistoryModal,
     inputText,
     setInputText,
     isSending,
     statusText,
     starterPrompts,
+    isRecording,
+    liveTranscript,
+    voiceRepliesEnabled,
+    speakingMessageId,
+    loadingSpeechMessageId,
     sendMessage,
-    handleClearChat,
+    handleToggleVoiceRecording,
+    handleCancelVoiceRecording,
+    toggleVoiceReplies,
+    handleToggleSpeakMessage,
+    handleStopSpeaking,
+    handleNewChat,
+    handleSelectSession,
+    handleDeleteSession,
+    handleClearAllSessions,
     handleGoBack,
   };
 }

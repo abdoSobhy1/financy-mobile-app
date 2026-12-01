@@ -14,6 +14,7 @@ import type {
   AiHealthStatus,
   AiInsightTone,
 } from "../services/aiAnalysisService";
+import { FormattedAiText } from "./FormattedAiText";
 
 interface AiInsightsCardProps {
   aiAnalysis: AiAnalysisController;
@@ -357,32 +358,26 @@ export function AiInsightsCard({ aiAnalysis, onOpenChat }: AiInsightsCardProps) 
               ) : null}
             </View>
 
-            <Text
-              style={[
-                localStyles.headlineText,
-                {
-                  color: colors.onBackground,
-                  textAlign: contentTextAlign,
-                  writingDirection: contentWritingDirection,
-                },
-              ]}
-            >
-              {analysis.headline}
-            </Text>
+            <View style={{ marginTop: 12 }}>
+              <FormattedAiText
+                text={analysis.headline}
+                color={colors.onBackground}
+                accentColor={colors.primary}
+                isRtl={isArabicContent}
+                style={localStyles.headlineText}
+              />
+            </View>
 
             {analysis.summary ? (
-              <Text
-                style={[
-                  localStyles.summaryText,
-                  {
-                    color: colors.onSurface,
-                    textAlign: contentTextAlign,
-                    writingDirection: contentWritingDirection,
-                  },
-                ]}
-              >
-                {analysis.summary}
-              </Text>
+              <View style={{ marginTop: 8 }}>
+                <FormattedAiText
+                  text={analysis.summary}
+                  color={colors.onSurface}
+                  accentColor={colors.primary}
+                  isRtl={isArabicContent}
+                  style={localStyles.summaryText}
+                />
+              </View>
             ) : null}
 
             {analysis.forecastNote ? (
@@ -414,18 +409,13 @@ export function AiInsightsCard({ aiAnalysis, onOpenChat }: AiInsightsCardProps) 
                         : "3-Month Trajectory"}
                   </Text>
                 </View>
-                <Text
-                  style={[
-                    localStyles.forecastBody,
-                    {
-                      color: colors.onBackground,
-                      textAlign: contentTextAlign,
-                      writingDirection: contentWritingDirection,
-                    },
-                  ]}
-                >
-                  {analysis.forecastNote}
-                </Text>
+                <FormattedAiText
+                  text={analysis.forecastNote}
+                  color={colors.onBackground}
+                  accentColor={colors.primary}
+                  isRtl={isArabicContent}
+                  style={localStyles.forecastBody}
+                />
               </View>
             ) : null}
           </View>
@@ -505,18 +495,15 @@ export function AiInsightsCard({ aiAnalysis, onOpenChat }: AiInsightsCardProps) 
                           </View>
                         ) : null}
                       </View>
-                      <Text
-                        style={[
-                          localStyles.insightDetail,
-                          {
-                            color: colors.onSurfaceVariant,
-                            textAlign: contentTextAlign,
-                            writingDirection: contentWritingDirection,
-                          },
-                        ]}
-                      >
-                        {item.detail}
-                      </Text>
+                      <View style={{ marginTop: 6 }}>
+                        <FormattedAiText
+                          text={item.detail}
+                          color={colors.onSurfaceVariant}
+                          accentColor={colors.primary}
+                          isRtl={isArabicContent}
+                          style={localStyles.insightDetail}
+                        />
+                      </View>
                     </View>
                   </View>
                 );
@@ -574,19 +561,15 @@ export function AiInsightsCard({ aiAnalysis, onOpenChat }: AiInsightsCardProps) 
                         {index + 1}
                       </Text>
                     </View>
-                    <Text
-                      style={[
-                        localStyles.actionText,
-                        {
-                          color: colors.onSurface,
-                          flex: 1,
-                          textAlign: contentTextAlign,
-                          writingDirection: contentWritingDirection,
-                        },
-                      ]}
-                    >
-                      {action}
-                    </Text>
+                    <View style={{ flex: 1 }}>
+                      <FormattedAiText
+                        text={action}
+                        color={colors.onSurface}
+                        accentColor={colors.primary}
+                        isRtl={isArabicContent}
+                        style={localStyles.actionText}
+                      />
+                    </View>
                   </View>
                 ))}
               </View>
@@ -825,12 +808,10 @@ const localStyles = StyleSheet.create({
     fontSize: 18,
     lineHeight: 26,
     fontWeight: "700",
-    marginTop: 12,
   },
   summaryText: {
     fontSize: 15,
     lineHeight: 24,
-    marginTop: 8,
   },
   forecastStrip: {
     padding: 12,
@@ -899,7 +880,6 @@ const localStyles = StyleSheet.create({
   insightDetail: {
     fontSize: 14.5,
     lineHeight: 23,
-    marginTop: 6,
   },
   actionsBox: {
     padding: 16,

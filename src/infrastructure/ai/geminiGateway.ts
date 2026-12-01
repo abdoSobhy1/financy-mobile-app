@@ -30,6 +30,12 @@ export interface HostedGeminiTestResponse {
   rateLimitedModels?: string[];
 }
 
+export interface HostedGeminiTtsResponse {
+  audioBase64: string;
+  mimeType: string;
+  model?: string;
+}
+
 export class GeminiGatewayError extends Error {
   code: string;
   details?: GeminiGatewayErrorDetails;
@@ -119,5 +125,12 @@ export function testHostedGeminiConnection(models: string | string[]) {
   return callWorker<HostedGeminiTestResponse>(
     { action: "test", model: modelList[0], models: modelList },
     25000,
+  );
+}
+
+export function synthesizeWithHostedGemini(text: string, voiceName = "Kore") {
+  return callWorker<HostedGeminiTtsResponse>(
+    { action: "tts", text, voiceName },
+    30000,
   );
 }
