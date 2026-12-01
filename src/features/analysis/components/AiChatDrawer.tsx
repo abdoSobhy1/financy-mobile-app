@@ -1,19 +1,18 @@
-import React, { useEffect, useRef } from "react";
+import React, { useMemo, useState } from "react";
 import {
-  Animated,
-  Dimensions,
   FlatList,
-  Modal,
-  Pressable,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { formatRelativeTime } from "../../../shared/utils";
+import type { AnalysisPeriodFilter } from "../model/financialContextBuilder";
 import type { AiChatSession } from "../services/aiChatService";
 
 export interface DrawerModelQuotaItem {
@@ -36,58 +35,60 @@ export interface DrawerQuotaSummary {
 }
 
 interface AiChatDrawerProps {
-  visible: boolean;
   sessions: AiChatSession[];
   activeSessionId: string;
+  periodFilter: AnalysisPeriodFilter;
   quota: DrawerQuotaSummary | null;
   onClose: () => void;
   onSelectSession: (sessionId: string) => void;
+  onSelectPeriod: (period: AnalysisPeriodFilter) => void;
   onNewChat: () => void;
   onDeleteSession: (sessionId: string) => void;
   onClearAll: () => void;
   onResetQuota: () => void;
+  onExitChat: () => void;
 }
 
 function containsArabic(text: string): boolean {
   return /[\u0600-\u06FF]/.test(text);
 }
 
-const DRAWER_WIDTH = Math.min(Dimensions.get("window").width * 0.84, 336);
+const PERIOD_OPTIONS: AnalysisPeriodFilter[] = [
+  "This Month",
+  "Last Month",
+  "3 Months",
+];
 
 export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
-  visible,
   sessions,
   activeSessionId,
+  periodFilter,
   quota,
   onClose,
   onSelectSession,
+  onSelectPeriod,
   onNewChat,
   onDeleteSession,
   onClearAll,
   onResetQuota,
+  onExitChat,
 }) => {
   const { colors, isDark, categoryPalette } = useAppTheme();
   const insets = useSafeAreaInsets();
-  const slideAnim = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [limitsExpanded, setLimitsExpanded] = useState(false);
+  const [periodMenuOpen, setPeriodMenuOpen] = useState(false);
 
-  useEffect(() => {
-    if (visible) {
-      slideAnim.setValue(-DRAWER_WIDTH);
-      Animated.timing(slideAnim, {
-        toValue: 0,
-        duration: 210,
-        useNativeDriver: true,
-      }).start();
-    }
-  }, [visible, slideAnim]);
-
-  const handleClose = () => {
-    Animated.timing(slideAnim, {
-      toValue: -DRAWER_WIDTH,
-      duration: 160,
-      useNativeDriver: true,
-    }).start(() => onClose());
-  };
+  const filteredSessions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        s.messages.some((m) => m.text.toLowerCase().includes(q)),
+    );
+  }, [sessions, searchQuery]);
 
   const greenFg = isDark
     ? categoryPalette.green.iconDark
@@ -96,541 +97,657 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
     ? categoryPalette.green.dark
     : categoryPalette.green.light;
 
+  const drawerBg = isDark ? "#000000" : colors.background;
+
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="fade"
-      statusBarTranslucent
-      onRequestClose={handleClose}
+    <View
+      style={[
+        styles.root,
+        {
+          backgroundColor: drawerBg,
+          paddingTop: insets.top + 8,
+          paddingBottom: Math.max(insets.bottom, 14),
+        },
+      ]}
     >
-      <View style={styles.overlay}>
-        {/* Sliding Left Drawer (Gemini Android style) */}
-        <Animated.View
-          style={[
-            styles.drawer,
-            {
-              width: DRAWER_WIDTH,
-              backgroundColor: colors.surface,
-              borderRightColor: colors.outlineVariant,
-              paddingTop: insets.top + 10,
-              paddingBottom: Math.max(insets.bottom, 14),
-              transform: [{ translateX: slideAnim }],
-            },
-          ]}
-        >
-          {/* Top Brand Row */}
-          <View style={styles.topRow}>
-            <View style={styles.brandGroup}>
-              <Ionicons name="sparkles" size={18} color={colors.primary} />
-              <Text style={[styles.brandText, { color: colors.onBackground }]}>
-                Financy AI
-              </Text>
-            </View>
-            <TouchableOpacity
-              onPress={handleClose}
-              style={[
-                styles.closeIconBtn,
-                { backgroundColor: colors.surfaceVariant },
-              ]}
-            >
-              <Ionicons name="close" size={18} color={colors.onSurface} />
-            </TouchableOpacity>
-          </View>
-
-          {/* Prominent Gemini-style New Chat Pill */}
-          <TouchableOpacity
-            onPress={() => {
-              onNewChat();
-              handleClose();
-            }}
-            activeOpacity={0.82}
-            style={[
-              styles.newChatPill,
-              {
-                backgroundColor: colors.primaryContainer,
-              },
-            ]}
-          >
-            <Ionicons
-              name="create-outline"
-              size={18}
-              color={colors.onPrimaryContainer}
-            />
-            <Text
-              style={[
-                styles.newChatPillText,
-                { color: colors.onPrimaryContainer },
-              ]}
-            >
-              New chat
-            </Text>
-          </TouchableOpacity>
-
-          {/* Recents Section Header */}
-          <View style={styles.sectionHeader}>
-            <Text
-              style={[
-                styles.sectionLabel,
-                { color: colors.onSurfaceVariant },
-              ]}
-            >
-              Recent
-            </Text>
-            {sessions.length > 0 ? (
-              <TouchableOpacity onPress={onClearAll}>
-                <Text style={[styles.clearLink, { color: colors.error }]}>
-                  Clear all
-                </Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-
-          {/* Scrollable Recents List */}
-          <View style={styles.recentsFlex}>
-            {sessions.length === 0 ? (
-              <View style={styles.emptyRecents}>
-                <Ionicons
-                  name="chatbubbles-outline"
-                  size={28}
-                  color={colors.onSurfaceVariant}
-                />
-                <Text
-                  style={[
-                    styles.emptyRecentsText,
-                    { color: colors.onSurfaceVariant },
-                  ]}
-                >
-                  Your recent chats will appear here.
-                </Text>
-              </View>
-            ) : (
-              <FlatList
-                data={sessions}
-                keyExtractor={(item) => item.id}
-                showsVerticalScrollIndicator={false}
-                contentContainerStyle={styles.recentsList}
-                renderItem={({ item }) => {
-                  const isActive = item.id === activeSessionId;
-                  const isRtlTitle = containsArabic(item.title);
-                  return (
-                    <View
-                      style={[
-                        styles.recentRow,
-                        {
-                          backgroundColor: isActive
-                            ? colors.surfaceVariant
-                            : "transparent",
-                        },
-                      ]}
-                    >
-                      <TouchableOpacity
-                        style={styles.recentTapArea}
-                        activeOpacity={0.7}
-                        onPress={() => {
-                          onSelectSession(item.id);
-                          handleClose();
-                        }}
-                      >
-                        <Ionicons
-                          name={
-                            isActive
-                              ? "chatbubble-ellipses"
-                              : "chatbubble-outline"
-                          }
-                          size={16}
-                          color={
-                            isActive
-                              ? colors.primary
-                              : colors.onSurfaceVariant
-                          }
-                        />
-                        <View style={styles.recentTextWrap}>
-                          <Text
-                            style={[
-                              styles.recentTitle,
-                              {
-                                color: isActive
-                                  ? colors.onBackground
-                                  : colors.onSurface,
-                                fontWeight: isActive ? "700" : "500",
-                                textAlign: isRtlTitle ? "right" : "left",
-                                writingDirection: isRtlTitle ? "rtl" : "ltr",
-                              },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {item.title}
-                          </Text>
-                          <Text
-                            style={[
-                              styles.recentMeta,
-                              { color: colors.onSurfaceVariant },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {item.periodFilter} • {formatRelativeTime(item.updatedAt)}
-                          </Text>
-                        </View>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        onPress={() => onDeleteSession(item.id)}
-                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                        accessibilityLabel="Delete chat"
-                        style={styles.recentDeleteBtn}
-                      >
-                        <Ionicons
-                          name="trash-outline"
-                          size={15}
-                          color={colors.onSurfaceVariant}
-                        />
-                      </TouchableOpacity>
-                    </View>
-                  );
-                }}
-              />
-            )}
-          </View>
-
-          {/* Pinned Bottom Limits & Quota Panel */}
+      {/* Top Bar — Exact Gemini Android Minimal Header */}
+      <View style={styles.topBar}>
+        {searchOpen ? (
           <View
             style={[
-              styles.limitsCard,
+              styles.searchInputWrap,
               {
-                backgroundColor: colors.background,
+                backgroundColor: colors.surface,
                 borderColor: colors.outlineVariant,
               },
             ]}
           >
-            <View style={styles.limitsHeaderRow}>
-              <View style={styles.limitsTitleGroup}>
+            <Ionicons
+              name="search-outline"
+              size={18}
+              color={colors.onSurfaceVariant}
+            />
+            <TextInput
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder="Search chats..."
+              placeholderTextColor={colors.onSurfaceVariant}
+              autoFocus
+              style={[styles.searchInput, { color: colors.onBackground }]}
+            />
+            {searchQuery.length > 0 ? (
+              <TouchableOpacity onPress={() => setSearchQuery("")}>
                 <Ionicons
-                  name="speedometer-outline"
-                  size={15}
-                  color={colors.primary}
+                  name="close-circle"
+                  size={17}
+                  color={colors.onSurfaceVariant}
                 />
-                <Text
-                  style={[styles.limitsTitle, { color: colors.onBackground }]}
-                >
-                  AI Limits & Quota
-                </Text>
-              </View>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : (
+          <Text style={[styles.brandTitle, { color: colors.onBackground }]}>
+            Financy AI
+          </Text>
+        )}
 
-              {quota?.isOwner ? (
-                <View style={[styles.ownerPill, { backgroundColor: greenBg }]}>
-                  <Text style={[styles.ownerPillText, { color: greenFg }]}>
-                    Owner • Unlimited
-                  </Text>
-                </View>
-              ) : (
-                <View
+        <View style={styles.topActions}>
+          <TouchableOpacity
+            onPress={() => {
+              if (searchOpen) {
+                setSearchQuery("");
+                setSearchOpen(false);
+              } else {
+                setSearchOpen(true);
+              }
+            }}
+            style={styles.topIconBtn}
+            activeOpacity={0.7}
+            accessibilityLabel="Search chats"
+          >
+            <Ionicons
+              name={searchOpen ? "arrow-back" : "search-outline"}
+              size={22}
+              color={colors.onBackground}
+            />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => {
+              setSearchOpen(false);
+              setSearchQuery("");
+              onClose();
+            }}
+            style={styles.topIconBtn}
+            activeOpacity={0.7}
+            accessibilityLabel="Close drawer"
+          >
+            <Ionicons name="close" size={24} color={colors.onBackground} />
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {/* Gemini-Style Minimal Navigation Rows */}
+      <View style={styles.navSection}>
+        <TouchableOpacity
+          onPress={() => setPeriodMenuOpen((prev) => !prev)}
+          activeOpacity={0.7}
+          style={styles.navRow}
+        >
+          <Ionicons
+            name="calendar-outline"
+            size={20}
+            color={colors.onSurface}
+          />
+          <Text style={[styles.navRowText, { color: colors.onBackground }]}>
+            Period: {periodFilter}
+          </Text>
+          <Ionicons
+            name={periodMenuOpen ? "chevron-up" : "chevron-down"}
+            size={16}
+            color={colors.onSurfaceVariant}
+          />
+        </TouchableOpacity>
+
+        {periodMenuOpen ? (
+          <View style={styles.periodPillsRow}>
+            {PERIOD_OPTIONS.map((opt) => {
+              const selected = opt === periodFilter;
+              return (
+                <TouchableOpacity
+                  key={opt}
+                  onPress={() => {
+                    onSelectPeriod(opt);
+                    setPeriodMenuOpen(false);
+                  }}
                   style={[
-                    styles.ownerPill,
-                    { backgroundColor: colors.surfaceVariant },
+                    styles.periodChip,
+                    {
+                      backgroundColor: selected
+                        ? colors.primaryContainer
+                        : colors.surface,
+                      borderColor: selected
+                        ? colors.primary
+                        : colors.outlineVariant,
+                    },
                   ]}
                 >
                   <Text
                     style={[
-                      styles.ownerPillText,
-                      { color: colors.onSurfaceVariant },
+                      styles.periodChipText,
+                      {
+                        color: selected
+                          ? colors.onPrimaryContainer
+                          : colors.onSurfaceVariant,
+                      },
                     ]}
                   >
-                    {quota?.hasCustomKey ? "Personal Key" : "Hosted"}
+                    {opt}
                   </Text>
-                </View>
-              )}
-            </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        ) : null}
 
-            {quota ? (
-              <>
-                <View style={styles.limitsMetaRow}>
-                  <Text
-                    style={[
-                      styles.limitsMetaText,
-                      { color: colors.onSurfaceVariant },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    Active: {quota.activeModel}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.limitsMetaText,
-                      { color: colors.primary, fontWeight: "700" },
-                    ]}
-                  >
-                    {quota.totalRequestsToday} req today
-                  </Text>
-                </View>
+        <TouchableOpacity
+          onPress={onExitChat}
+          activeOpacity={0.7}
+          style={styles.navRow}
+        >
+          <Ionicons
+            name="bar-chart-outline"
+            size={20}
+            color={colors.onSurface}
+          />
+          <Text style={[styles.navRowText, { color: colors.onBackground }]}>
+            Back to App
+          </Text>
+        </TouchableOpacity>
+      </View>
 
-                {quota.models.length > 0 ? (
-                  <View style={styles.modelGrid}>
-                    {quota.models.map((m) => {
-                      const ratio = m.rpd > 0 ? Math.min(1, m.used / m.rpd) : 0;
-                      const barColor = m.isRateLimited
-                        ? colors.error
-                        : ratio >= 0.8
-                          ? categoryPalette.orange.iconLight
-                          : colors.primary;
-                      return (
-                        <View key={m.name} style={styles.modelItem}>
-                          <View style={styles.modelLabelRow}>
-                            <Text
-                              style={[
-                                styles.modelName,
-                                { color: colors.onSurface },
-                              ]}
-                              numberOfLines={1}
-                            >
-                              {m.shortLabel}
-                            </Text>
-                            <Text
-                              style={[
-                                styles.modelCount,
-                                {
-                                  color: m.isRateLimited
-                                    ? colors.error
-                                    : colors.onSurfaceVariant,
-                                },
-                              ]}
-                            >
-                              {m.isRateLimited ? "429" : `${m.used}/${m.rpd}`}
-                            </Text>
-                          </View>
-                          <View
-                            style={[
-                              styles.miniTrack,
-                              { backgroundColor: colors.surfaceVariant },
-                            ]}
-                          >
-                            <View
-                              style={[
-                                styles.miniFill,
-                                {
-                                  width: `${Math.max(m.used > 0 ? 6 : 0, Math.round(ratio * 100))}%`,
-                                  backgroundColor: barColor,
-                                },
-                              ]}
-                            />
-                          </View>
-                        </View>
-                      );
-                    })}
-                  </View>
-                ) : null}
+      <View
+        style={[
+          styles.sectionDivider,
+          { backgroundColor: colors.outlineVariant },
+        ]}
+      />
 
-                <View style={styles.limitsFooterRow}>
-                  <Text
-                    style={[
-                      styles.limitsFooterNote,
-                      { color: colors.onSurfaceVariant },
-                    ]}
+      {/* Recents ("All") Section Header — matching Gemini Android */}
+      <View style={styles.recentsHeader}>
+        <Text
+          style={[
+            styles.recentsHeaderLabel,
+            { color: colors.onSurfaceVariant },
+          ]}
+        >
+          All{sessions.length > 0 ? ` (${filteredSessions.length})` : ""}
+        </Text>
+        {sessions.length > 0 ? (
+          <TouchableOpacity
+            onPress={onClearAll}
+            activeOpacity={0.7}
+            style={styles.clearAllTap}
+          >
+            <Ionicons
+              name="trash-outline"
+              size={16}
+              color={colors.onSurfaceVariant}
+            />
+            <Text
+              style={[
+                styles.clearAllLabel,
+                { color: colors.onSurfaceVariant },
+              ]}
+            >
+              Clear
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
+
+      {/* Scrollable Minimalist Recents List */}
+      <View style={styles.listContainer}>
+        {filteredSessions.length === 0 ? (
+          <View style={styles.emptyBox}>
+            <Text
+              style={[styles.emptyText, { color: colors.onSurfaceVariant }]}
+            >
+              {searchQuery.trim()
+                ? "No matching chats found."
+                : "Your recent chats will show up here."}
+            </Text>
+          </View>
+        ) : (
+          <FlatList
+            data={filteredSessions}
+            keyExtractor={(item) => item.id}
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.listContent}
+            renderItem={({ item }) => {
+              const isActive = item.id === activeSessionId;
+              const isRtlTitle = containsArabic(item.title);
+              return (
+                <View
+                  style={[
+                    styles.chatItemRow,
+                    isActive && {
+                      backgroundColor: isDark
+                        ? "rgba(255,255,255,0.08)"
+                        : colors.surfaceVariant,
+                    },
+                  ]}
+                >
+                  <TouchableOpacity
+                    style={styles.chatItemMain}
+                    activeOpacity={0.7}
+                    onPress={() => {
+                      onSelectSession(item.id);
+                      onClose();
+                    }}
                   >
-                    {quota.availableModelsCount}/{quota.totalModelsCount} Gemini models ready
-                  </Text>
-                  <TouchableOpacity onPress={onResetQuota}>
                     <Text
                       style={[
-                        styles.resetLink,
-                        { color: colors.primary },
+                        styles.chatItemTitle,
+                        {
+                          color: isActive
+                            ? colors.onBackground
+                            : colors.onSurface,
+                          fontWeight: isActive ? "700" : "400",
+                          textAlign: isRtlTitle ? "right" : "left",
+                          writingDirection: isRtlTitle ? "rtl" : "ltr",
+                        },
                       ]}
+                      numberOfLines={1}
                     >
-                      Reset
+                      {item.title}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.chatItemMeta,
+                        { color: colors.onSurfaceVariant },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {item.periodFilter} • {formatRelativeTime(item.updatedAt)}
                     </Text>
                   </TouchableOpacity>
-                </View>
-              </>
-            ) : (
-              <Text
-                style={[
-                  styles.limitsMetaText,
-                  { color: colors.onSurfaceVariant },
-                ]}
-              >
-                Loading quota stats...
-              </Text>
-            )}
-          </View>
-        </Animated.View>
 
-        {/* Dimmed Backdrop Tap to Close */}
-        <Pressable style={styles.backdropRest} onPress={handleClose} />
+                  <TouchableOpacity
+                    onPress={() => onDeleteSession(item.id)}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    accessibilityLabel="Delete conversation"
+                    style={styles.itemDeleteBtn}
+                  >
+                    <Ionicons
+                      name="trash-outline"
+                      size={16}
+                      color={colors.onSurfaceVariant}
+                    />
+                  </TouchableOpacity>
+                </View>
+              );
+            }}
+          />
+        )}
+
+        {/* Smooth Bottom Fade Above Pinned Footer (exact Gemini look) */}
+        <LinearGradient
+          colors={[
+            "transparent",
+            isDark ? "rgba(0,0,0,0.88)" : colors.background,
+          ]}
+          style={styles.bottomFade}
+          pointerEvents="none"
+        />
       </View>
-    </Modal>
+
+      {/* Expandable Per-Model Limits Breakdown (when tapped) */}
+      {limitsExpanded && quota ? (
+        <View
+          style={[
+            styles.expandedLimitsBox,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.outlineVariant,
+            },
+          ]}
+        >
+          <View style={styles.expandedLimitsTop}>
+            <Text
+              style={[
+                styles.expandedLimitsTitle,
+                { color: colors.onBackground },
+              ]}
+            >
+              Active: {quota.activeModel}
+            </Text>
+            <TouchableOpacity onPress={onResetQuota}>
+              <Text style={[styles.resetText, { color: colors.primary }]}>
+                Reset
+              </Text>
+            </TouchableOpacity>
+          </View>
+          <View style={styles.modelBarsGrid}>
+            {quota.models.map((m) => {
+              const ratio = m.rpd > 0 ? Math.min(1, m.used / m.rpd) : 0;
+              const barColor = m.isRateLimited
+                ? colors.error
+                : ratio >= 0.8
+                  ? categoryPalette.orange.iconLight
+                  : colors.primary;
+              return (
+                <View key={m.name} style={styles.modelBarItem}>
+                  <View style={styles.modelLabelRow}>
+                    <Text
+                      style={[styles.modelName, { color: colors.onSurface }]}
+                    >
+                      {m.shortLabel}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.modelCount,
+                        {
+                          color: m.isRateLimited
+                            ? colors.error
+                            : colors.onSurfaceVariant,
+                        },
+                      ]}
+                    >
+                      {m.isRateLimited ? "429" : `${m.used}/${m.rpd}`}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.miniTrack,
+                      { backgroundColor: colors.surfaceVariant },
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.miniFill,
+                        {
+                          width: `${Math.max(m.used > 0 ? 6 : 0, Math.round(ratio * 100))}%`,
+                          backgroundColor: barColor,
+                        },
+                      ]}
+                    />
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
+
+      {/* Pinned Bottom Bar: Limits Pill (left) + Floating Gemini "Chat" Pill (right) */}
+      <View style={styles.pinnedFooterRow}>
+        <TouchableOpacity
+          onPress={() => setLimitsExpanded((prev) => !prev)}
+          activeOpacity={0.8}
+          style={[
+            styles.limitsPill,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.outlineVariant,
+            },
+          ]}
+        >
+          <View style={styles.limitsPillTop}>
+            <Ionicons
+              name="speedometer-outline"
+              size={14}
+              color={colors.primary}
+            />
+            <Text
+              style={[styles.limitsPillTitle, { color: colors.onBackground }]}
+              numberOfLines={1}
+            >
+              {quota?.isOwner
+                ? "Unlimited"
+                : quota?.hasCustomKey
+                  ? "Personal Key"
+                  : "Limits"}
+            </Text>
+            {quota?.isOwner ? (
+              <View style={[styles.ownerDotPill, { backgroundColor: greenBg }]}>
+                <Text style={[styles.ownerDotText, { color: greenFg }]}>
+                  Owner
+                </Text>
+              </View>
+            ) : null}
+            <Ionicons
+              name={limitsExpanded ? "chevron-down" : "chevron-up"}
+              size={14}
+              color={colors.onSurfaceVariant}
+            />
+          </View>
+          <Text
+            style={[
+              styles.limitsPillSub,
+              { color: colors.onSurfaceVariant },
+            ]}
+            numberOfLines={1}
+          >
+            {quota
+              ? `${quota.totalRequestsToday} req today • ${quota.availableModelsCount}/${quota.totalModelsCount} models`
+              : "Loading limits..."}
+          </Text>
+        </TouchableOpacity>
+
+        {/* Floating Gemini Android-Style "Chat" Pill */}
+        <TouchableOpacity
+          onPress={() => {
+            onNewChat();
+            onClose();
+          }}
+          activeOpacity={0.85}
+          style={[
+            styles.floatingChatPill,
+            { backgroundColor: colors.primary },
+          ]}
+        >
+          <Ionicons name="create-outline" size={19} color={colors.onPrimary} />
+          <Text
+            style={[
+              styles.floatingChatText,
+              { color: colors.onPrimary },
+            ]}
+          >
+            Chat
+          </Text>
+        </TouchableOpacity>
+      </View>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
-  overlay: {
+  root: {
     flex: 1,
-    flexDirection: "row",
-    backgroundColor: "rgba(0,0,0,0.48)",
+    paddingHorizontal: 20,
   },
-  drawer: {
-    height: "100%",
-    borderRightWidth: 1,
-    paddingHorizontal: 14,
-    justifyContent: "space-between",
-  },
-  backdropRest: {
-    flex: 1,
-  },
-  topRow: {
+  topBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 14,
+    minHeight: 44,
+    marginBottom: 18,
+    gap: 10,
   },
-  brandGroup: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 7,
-  },
-  brandText: {
-    fontSize: 19,
-    fontWeight: "800",
+  brandTitle: {
+    fontSize: 22,
+    fontWeight: "600",
     letterSpacing: -0.3,
   },
-  closeIconBtn: {
+  searchInputWrap: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: 22,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    height: 40,
+    gap: 8,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 15,
+    paddingVertical: 0,
+    includeFontPadding: false,
+    textAlignVertical: "center",
+  },
+  topActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  topIconBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  navSection: {
+    gap: 4,
+    marginBottom: 14,
+  },
+  navRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    paddingVertical: 11,
+    paddingHorizontal: 4,
+  },
+  navRowText: {
+    flex: 1,
+    fontSize: 15.5,
+    fontWeight: "500",
+  },
+  periodPillsRow: {
+    flexDirection: "row",
+    gap: 8,
+    paddingLeft: 34,
+    paddingBottom: 6,
+  },
+  periodChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  periodChipText: {
+    fontSize: 12.5,
+    fontWeight: "600",
+  },
+  sectionDivider: {
+    height: StyleSheet.hairlineWidth,
+    opacity: 0.45,
+    marginBottom: 16,
+  },
+  recentsHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 10,
+    paddingHorizontal: 4,
+  },
+  recentsHeaderLabel: {
+    fontSize: 14,
+    fontWeight: "500",
+  },
+  clearAllTap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+  },
+  clearAllLabel: {
+    fontSize: 13,
+    fontWeight: "500",
+  },
+  listContainer: {
+    flex: 1,
+    position: "relative",
+  },
+  listContent: {
+    paddingBottom: 34,
+    gap: 2,
+  },
+  chatItemRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: 14,
+    paddingVertical: 11,
+    paddingHorizontal: 10,
+    gap: 10,
+  },
+  chatItemMain: {
+    flex: 1,
+    gap: 2,
+  },
+  chatItemTitle: {
+    fontSize: 15.5,
+    lineHeight: 22,
+  },
+  chatItemMeta: {
+    fontSize: 11.5,
+    opacity: 0.78,
+  },
+  itemDeleteBtn: {
     width: 32,
     height: 32,
     borderRadius: 16,
     alignItems: "center",
     justifyContent: "center",
+    opacity: 0.75,
   },
-  newChatPill: {
-    flexDirection: "row",
+  emptyBox: {
+    paddingTop: 32,
     alignItems: "center",
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 24,
-    marginBottom: 18,
   },
-  newChatPillText: {
-    fontSize: 15,
-    fontWeight: "700",
-  },
-  sectionHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 6,
-    marginBottom: 8,
-  },
-  sectionLabel: {
-    fontSize: 12.5,
-    fontWeight: "700",
-    letterSpacing: 0.3,
-  },
-  clearLink: {
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  recentsFlex: {
-    flex: 1,
-    minHeight: 80,
-  },
-  recentsList: {
-    gap: 4,
-    paddingBottom: 12,
-  },
-  recentRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    borderRadius: 16,
-    paddingLeft: 12,
-    paddingRight: 8,
-    paddingVertical: 9,
-    gap: 6,
-  },
-  recentTapArea: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-  },
-  recentTextWrap: {
-    flex: 1,
-    gap: 2,
-  },
-  recentTitle: {
+  emptyText: {
     fontSize: 14,
-  },
-  recentMeta: {
-    fontSize: 11,
-  },
-  recentDeleteBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  emptyRecents: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    paddingHorizontal: 16,
-  },
-  emptyRecentsText: {
-    fontSize: 13,
     textAlign: "center",
-    lineHeight: 19,
   },
-  limitsCard: {
+  bottomFade: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 36,
+  },
+  expandedLimitsBox: {
     borderRadius: 18,
     borderWidth: 1,
     padding: 12,
-    marginTop: 10,
+    marginBottom: 10,
     gap: 8,
   },
-  limitsHeaderRow: {
+  expandedLimitsTop: {
     flexDirection: "row",
-    alignItems: "center",
     justifyContent: "space-between",
-    gap: 6,
-  },
-  limitsTitleGroup: {
-    flexDirection: "row",
     alignItems: "center",
-    gap: 6,
   },
-  limitsTitle: {
-    fontSize: 13,
+  expandedLimitsTitle: {
+    fontSize: 12.5,
     fontWeight: "700",
   },
-  ownerPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-  },
-  ownerPillText: {
-    fontSize: 10.5,
+  resetText: {
+    fontSize: 12,
     fontWeight: "700",
   },
-  limitsMetaRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-  },
-  limitsMetaText: {
-    fontSize: 11.5,
-    flexShrink: 1,
-  },
-  modelGrid: {
+  modelBarsGrid: {
     gap: 6,
   },
-  modelItem: {
+  modelBarItem: {
     gap: 3,
   },
   modelLabelRow: {
     flexDirection: "row",
     justifyContent: "space-between",
-    alignItems: "center",
   },
   modelName: {
     fontSize: 11.5,
@@ -649,17 +766,59 @@ const styles = StyleSheet.create({
     height: "100%",
     borderRadius: 2,
   },
-  limitsFooterRow: {
+  pinnedFooterRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingTop: 2,
+    gap: 12,
+    paddingTop: 6,
   },
-  limitsFooterNote: {
+  limitsPill: {
+    flex: 1,
+    borderRadius: 20,
+    borderWidth: 1,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    gap: 2,
+  },
+  limitsPillTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  limitsPillTitle: {
+    fontSize: 13,
+    fontWeight: "700",
+    flexShrink: 1,
+  },
+  ownerDotPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  ownerDotText: {
+    fontSize: 10,
+    fontWeight: "700",
+  },
+  limitsPillSub: {
     fontSize: 11,
   },
-  resetLink: {
-    fontSize: 11.5,
+  floatingChatPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    height: 52,
+    paddingHorizontal: 22,
+    borderRadius: 26,
+    elevation: 4,
+    shadowColor: "#000",
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  floatingChatText: {
+    fontSize: 15.5,
     fontWeight: "700",
   },
 });

@@ -1,7 +1,9 @@
-import React, { useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   ActivityIndicator,
+  BackHandler,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   StatusBar,
@@ -9,8 +11,17 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import Animated, {
+  Easing,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
@@ -27,6 +38,7 @@ function formatRecTime(seconds: number): string {
 export const AiChatScreen: React.FC = () => {
   const {
     periodFilter,
+    setPeriodFilter,
     language,
     setLanguage,
     includeSecretVaults,
@@ -70,7 +82,104 @@ export const AiChatScreen: React.FC = () => {
 
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useAppTheme();
+  const { width: screenWidth } = useWindowDimensions();
   const listRef = useRef<FlatList<any>>(null);
+
+  // Full-screen Gemini Android Push-Slide Drawer animation (0 = closed, 1 = open)
+  const drawerProgress = useSharedValue(0);
+  const dragStartProgress = useSharedValue(0);
+
+  const animateDrawer = useCallback(
+    (open: boolean) => {
+      if (open) {
+        Keyboard.dismiss();
+      }
+      setShowDrawer(open);
+      drawerProgress.value = withTiming(open ? 1 : 0, {
+        duration: 240,
+        easing: Easing.out(Easing.cubic),
+      });
+    },
+    [drawerProgress, setShowDrawer],
+  );
+
+  // Sync programmatic drawer state changes (e.g. Clear All closing drawer)
+  useEffect(() => {
+    drawerProgress.value = withTiming(showDrawer ? 1 : 0, {
+      duration: 240,
+      easing: Easing.out(Easing.cubic),
+    });
+  }, [showDrawer, drawerProgress]);
+
+  // Handle Android hardware Back button: close drawer first if open
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (showDrawer) {
+        animateDrawer(false);
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [showDrawer, animateDrawer]);
+
+  const dismissKeyboardJS = useCallback(() => {
+    Keyboard.dismiss();
+  }, []);
+
+  const syncDrawerOpenJS = useCallback(
+    (open: boolean) => {
+      setShowDrawer(open);
+    },
+    [setShowDrawer],
+  );
+
+  const panGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetX([-14, 14])
+        .failOffsetY([-20, 20])
+        .onBegin(() => {
+          dragStartProgress.value = drawerProgress.value;
+        })
+        .onStart((e) => {
+          if (dragStartProgress.value < 0.5 && e.translationX > 0) {
+            runOnJS(dismissKeyboardJS)();
+          }
+        })
+        .onUpdate((e) => {
+          const next = dragStartProgress.value + e.translationX / screenWidth;
+          drawerProgress.value = Math.min(1, Math.max(0, next));
+        })
+        .onEnd((e) => {
+          const shouldOpen =
+            e.velocityX > 550
+              ? true
+              : e.velocityX < -550
+                ? false
+                : drawerProgress.value > 0.32;
+          drawerProgress.value = withTiming(shouldOpen ? 1 : 0, {
+            duration: 220,
+            easing: Easing.out(Easing.cubic),
+          });
+          runOnJS(syncDrawerOpenJS)(shouldOpen);
+        }),
+    [
+      drawerProgress,
+      dragStartProgress,
+      screenWidth,
+      dismissKeyboardJS,
+      syncDrawerOpenJS,
+    ],
+  );
+
+  const drawerAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: (drawerProgress.value - 1) * screenWidth }],
+  }));
+
+  const chatAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: drawerProgress.value * screenWidth }],
+  }));
 
   const lastMessageLen = messages[messages.length - 1]?.text?.length || 0;
   useEffect(() => {
@@ -86,553 +195,617 @@ export const AiChatScreen: React.FC = () => {
   const canSend = inputText.trim().length > 0 && !isSending && !isRecording;
 
   return (
-    <View
-      style={[
-        styles.container,
-        { backgroundColor: colors.background, paddingTop: insets.top },
-      ]}
-    >
-      <StatusBar
-        barStyle={isDark ? "light-content" : "dark-content"}
-        backgroundColor="transparent"
-        translucent
-      />
+    <GestureDetector gesture={panGesture}>
+      <View style={[styles.viewport, { backgroundColor: colors.background }]}>
+        <StatusBar
+          barStyle={isDark ? "light-content" : "dark-content"}
+          backgroundColor="transparent"
+          translucent
+        />
 
-      {/* Gemini-Style Header: Drawer Menu + Back | Financy AI | AR/EN + New Chat */}
-      <View
-        style={[
-          styles.header,
-          { borderBottomColor: colors.outlineVariant },
-        ]}
-      >
-        <TouchableOpacity
-          onPress={() => setShowDrawer(true)}
-          style={styles.headerNavBtn}
-          activeOpacity={0.7}
-          accessibilityLabel="Open recent chats drawer"
+        {/* Layer 1: Full-Screen Gemini Android Drawer (slides in from left while pushing chat right) */}
+        <Animated.View
+          pointerEvents={showDrawer ? "auto" : "none"}
+          style={[
+            styles.fullScreenLayer,
+            { width: screenWidth },
+            drawerAnimatedStyle,
+          ]}
         >
-          <Ionicons name="menu" size={24} color={colors.onBackground} />
-        </TouchableOpacity>
+          <AiChatDrawer
+            sessions={sessions}
+            activeSessionId={activeSessionId}
+            periodFilter={periodFilter}
+            quota={quotaSummary}
+            onClose={() => animateDrawer(false)}
+            onSelectSession={handleSelectSession}
+            onSelectPeriod={setPeriodFilter}
+            onNewChat={handleNewChat}
+            onDeleteSession={handleDeleteSession}
+            onClearAll={handleClearAllSessions}
+            onResetQuota={handleResetQuota}
+            onExitChat={handleGoBack}
+          />
+        </Animated.View>
 
-        <TouchableOpacity
-          onPress={handleGoBack}
-          style={styles.headerNavBtn}
-          activeOpacity={0.7}
-          accessibilityLabel="Go back"
+        {/* Layer 2: Main Financy AI Chat Screen (pushed smoothly right when drawer opens) */}
+        <Animated.View
+          pointerEvents={showDrawer ? "none" : "auto"}
+          style={[
+            styles.fullScreenLayer,
+            styles.chatLayerEdge,
+            {
+              width: screenWidth,
+              backgroundColor: colors.background,
+              borderLeftColor: colors.outlineVariant,
+              paddingTop: insets.top,
+            },
+            chatAnimatedStyle,
+          ]}
         >
-          <Ionicons name="arrow-back" size={22} color={colors.onSurfaceVariant} />
-        </TouchableOpacity>
-
-        <View style={styles.headerTitleWrap}>
-          <View style={styles.titleRow}>
-            <Ionicons name="sparkles" size={16} color={colors.primary} />
-            <Text style={[styles.headerTitle, { color: colors.onBackground }]}>
-              Financy AI
-            </Text>
-          </View>
-          <Text
-            style={[styles.headerSubtitle, { color: colors.onSurfaceVariant }]}
-            numberOfLines={1}
-          >
-            {periodFilter} • Local data assistant
-          </Text>
-        </View>
-
-        <View style={styles.headerActions}>
-          {/* AI Reply Language Switcher (AR default / EN) */}
+          {/* Gemini-Style Header: Menu + Back | Financy AI | AR/EN + New Chat */}
           <View
             style={[
-              styles.langSwitch,
-              {
-                backgroundColor: colors.surfaceVariant,
-                borderColor: colors.outlineVariant,
-              },
+              styles.header,
+              { borderBottomColor: colors.outlineVariant },
             ]}
           >
             <TouchableOpacity
-              onPress={() => setLanguage("ar")}
-              style={[
-                styles.langBtn,
-                language === "ar" && { backgroundColor: colors.primary },
-              ]}
+              onPress={() => animateDrawer(true)}
+              style={styles.headerNavBtn}
+              activeOpacity={0.7}
+              accessibilityLabel="Open recent chats drawer"
             >
-              <Text
-                style={[
-                  styles.langText,
-                  {
-                    color:
-                      language === "ar"
-                        ? colors.onPrimary
-                        : colors.onSurfaceVariant,
-                  },
-                ]}
-              >
-                AR
-              </Text>
+              <Ionicons name="menu" size={24} color={colors.onBackground} />
             </TouchableOpacity>
+
             <TouchableOpacity
-              onPress={() => setLanguage("en")}
-              style={[
-                styles.langBtn,
-                language === "en" && { backgroundColor: colors.primary },
-              ]}
+              onPress={handleGoBack}
+              style={styles.headerNavBtn}
+              activeOpacity={0.7}
+              accessibilityLabel="Go back"
             >
-              <Text
-                style={[
-                  styles.langText,
-                  {
-                    color:
-                      language === "en"
-                        ? colors.onPrimary
-                        : colors.onSurfaceVariant,
-                  },
-                ]}
-              >
-                EN
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          {/* New Chat Button */}
-          <TouchableOpacity
-            onPress={handleNewChat}
-            disabled={isSending || messages.length === 0}
-            accessibilityLabel="Start new chat"
-            style={[
-              styles.iconBtn,
-              {
-                backgroundColor: colors.surfaceVariant,
-                opacity: messages.length === 0 ? 0.45 : 1,
-              },
-            ]}
-          >
-            <Ionicons
-              name="create-outline"
-              size={18}
-              color={colors.primary}
-            />
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      {/* Context & Voice Reply Bar */}
-      <View
-        style={[
-          styles.contextBar,
-          {
-            backgroundColor: colors.surface,
-            borderBottomColor: colors.outlineVariant,
-          },
-        ]}
-      >
-        {hasSecretWallets ? (
-          <TouchableOpacity
-            onPress={toggleIncludeSecretVaults}
-            style={styles.contextPill}
-          >
-            <Ionicons
-              name={
-                includeSecretVaults
-                  ? "lock-open-outline"
-                  : "lock-closed-outline"
-              }
-              size={14}
-              color={
-                includeSecretVaults ? colors.primary : colors.onSurfaceVariant
-              }
-            />
-            <Text
-              style={[
-                styles.contextBarText,
-                {
-                  color: includeSecretVaults
-                    ? colors.primary
-                    : colors.onSurfaceVariant,
-                },
-              ]}
-            >
-              {includeSecretVaults ? "Vaults included" : "Vaults hidden"}
-            </Text>
-          </TouchableOpacity>
-        ) : (
-          <View style={styles.contextPill}>
-            <Ionicons
-              name="shield-checkmark-outline"
-              size={14}
-              color={colors.onSurfaceVariant}
-            />
-            <Text
-              style={[
-                styles.contextBarText,
-                { color: colors.onSurfaceVariant },
-              ]}
-            >
-              Local SQLite verified
-            </Text>
-          </View>
-        )}
-
-        <TouchableOpacity
-          onPress={toggleVoiceReplies}
-          activeOpacity={0.75}
-          style={[
-            styles.voiceTogglePill,
-            {
-              backgroundColor: voiceRepliesEnabled
-                ? colors.primaryContainer
-                : colors.surfaceVariant,
-            },
-          ]}
-        >
-          <Ionicons
-            name={
-              voiceRepliesEnabled
-                ? "volume-high-outline"
-                : "volume-mute-outline"
-            }
-            size={14}
-            color={
-              voiceRepliesEnabled
-                ? colors.onPrimaryContainer
-                : colors.onSurfaceVariant
-            }
-          />
-          <Text
-            style={[
-              styles.voiceToggleText,
-              {
-                color: voiceRepliesEnabled
-                  ? colors.onPrimaryContainer
-                  : colors.onSurfaceVariant,
-              },
-            ]}
-          >
-            {voiceRepliesEnabled ? "Voice reply: ON" : "Voice reply: OFF"}
-          </Text>
-        </TouchableOpacity>
-      </View>
-
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        keyboardVerticalOffset={0}
-      >
-        {/* Chat Feed / Empty Starter State */}
-        <FlatList
-          ref={listRef}
-          data={messages}
-          keyExtractor={(item) => item.id}
-          contentContainerStyle={[
-            styles.listContent,
-            messages.length === 0 && styles.emptyListContent,
-          ]}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          renderItem={({ item, index }) => {
-            const isLast = index === messages.length - 1;
-            const isPlayingThis = playingMessageId === item.id;
-            const isStreamingThisText = streamingMessageId === item.id;
-            const isStreamingThisVoice = streamingVoiceMessageId === item.id;
-            return (
-              <AiChatBubble
-                message={item}
-                isLastMessage={isLast}
-                showFollowUps={isLast && !isSending && !isStreamingThisText}
-                disabled={isSending}
-                isStreamingText={isStreamingThisText}
-                isStreamingVoice={isStreamingThisVoice}
-                isPlayingAudio={isPlayingThis}
-                isLoadingSpeech={loadingSpeechMessageId === item.id}
-                playbackPositionMs={isPlayingThis ? playbackPositionMs : 0}
-                playbackDurationMs={
-                  isPlayingThis
-                    ? playbackDurationMs
-                    : item.audioDurationMs || 0
-                }
-                onTogglePlayVoice={handleTogglePlayVoice}
-                onSeekVoice={handleSeekVoice}
-                onSkipVoice={handleSkipVoice}
-                onRetry={handleRetryMessage}
-                onSelectFollowUp={(prompt) => sendMessage(prompt)}
+              <Ionicons
+                name="arrow-back"
+                size={21}
+                color={colors.onSurfaceVariant}
               />
-            );
-          }}
-          ListEmptyComponent={
-            <View style={styles.emptyWrap}>
-              <View
-                style={[
-                  styles.heroIcon,
-                  { backgroundColor: colors.primaryContainer },
-                ]}
-              >
-                <Ionicons
-                  name="sparkles"
-                  size={28}
-                  color={colors.onPrimaryContainer}
-                />
+            </TouchableOpacity>
+
+            <View style={styles.headerTitleWrap}>
+              <View style={styles.titleRow}>
+                <Ionicons name="sparkles" size={16} color={colors.primary} />
+                <Text
+                  style={[styles.headerTitle, { color: colors.onBackground }]}
+                >
+                  Financy AI
+                </Text>
               </View>
-              <Text style={[styles.heroTitle, { color: colors.onBackground }]}>
-                Ask Financy AI
-              </Text>
               <Text
                 style={[
-                  styles.heroSubtitle,
+                  styles.headerSubtitle,
                   { color: colors.onSurfaceVariant },
                 ]}
+                numberOfLines={1}
               >
-                Type or record a voice note about your spending, budgets,
-                wallets, or debts. Replies stream live in{" "}
-                {isArabicReply ? "Egyptian Arabic" : "English"}.
+                {periodFilter} • Local data assistant
               </Text>
+            </View>
 
-              <View style={styles.startersContainer}>
-                <Text
+            <View style={styles.headerActions}>
+              {/* AI Reply Language Switcher (AR default / EN) */}
+              <View
+                style={[
+                  styles.langSwitch,
+                  {
+                    backgroundColor: colors.surfaceVariant,
+                    borderColor: colors.outlineVariant,
+                  },
+                ]}
+              >
+                <TouchableOpacity
+                  onPress={() => setLanguage("ar")}
                   style={[
-                    styles.startersLabel,
-                    { color: colors.onSurfaceVariant },
+                    styles.langBtn,
+                    language === "ar" && { backgroundColor: colors.primary },
                   ]}
                 >
-                  SUGGESTED QUESTIONS
-                </Text>
-                {starterPrompts.map((prompt, idx) => (
-                  <TouchableOpacity
-                    key={`starter_${idx}`}
-                    activeOpacity={0.78}
-                    disabled={isSending || isRecording}
-                    onPress={() => sendMessage(prompt)}
+                  <Text
                     style={[
-                      styles.starterChip,
+                      styles.langText,
                       {
-                        backgroundColor: colors.surface,
-                        borderColor: colors.outlineVariant,
+                        color:
+                          language === "ar"
+                            ? colors.onPrimary
+                            : colors.onSurfaceVariant,
                       },
                     ]}
                   >
-                    <Ionicons
-                      name="chatbubble-ellipses-outline"
-                      size={16}
-                      color={colors.primary}
-                    />
-                    <Text
-                      style={[
-                        styles.starterText,
-                        {
-                          color: colors.onBackground,
-                          textAlign: isArabicReply ? "right" : "left",
-                          writingDirection: isArabicReply ? "rtl" : "ltr",
-                        },
-                      ]}
-                    >
-                      {prompt}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-          }
-          ListFooterComponent={
-            isSending && !streamingMessageId ? (
-              <View style={styles.thinkingRow}>
-                <View
+                    AR
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setLanguage("en")}
                   style={[
-                    styles.thinkingAvatar,
-                    { backgroundColor: colors.primaryContainer },
+                    styles.langBtn,
+                    language === "en" && { backgroundColor: colors.primary },
                   ]}
                 >
-                  <Ionicons
-                    name="sparkles"
-                    size={15}
-                    color={colors.onPrimaryContainer}
-                  />
-                </View>
-                <View
+                  <Text
+                    style={[
+                      styles.langText,
+                      {
+                        color:
+                          language === "en"
+                            ? colors.onPrimary
+                            : colors.onSurfaceVariant,
+                      },
+                    ]}
+                  >
+                    EN
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* New Chat Button */}
+              <TouchableOpacity
+                onPress={handleNewChat}
+                disabled={isSending || messages.length === 0}
+                accessibilityLabel="Start new chat"
+                style={[
+                  styles.iconBtn,
+                  {
+                    backgroundColor: colors.surfaceVariant,
+                    opacity: messages.length === 0 ? 0.45 : 1,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name="create-outline"
+                  size={18}
+                  color={colors.primary}
+                />
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {/* Context & Voice Reply Bar */}
+          <View
+            style={[
+              styles.contextBar,
+              {
+                backgroundColor: colors.surface,
+                borderBottomColor: colors.outlineVariant,
+              },
+            ]}
+          >
+            {hasSecretWallets ? (
+              <TouchableOpacity
+                onPress={toggleIncludeSecretVaults}
+                style={styles.contextPill}
+              >
+                <Ionicons
+                  name={
+                    includeSecretVaults
+                      ? "lock-open-outline"
+                      : "lock-closed-outline"
+                  }
+                  size={14}
+                  color={
+                    includeSecretVaults
+                      ? colors.primary
+                      : colors.onSurfaceVariant
+                  }
+                />
+                <Text
                   style={[
-                    styles.thinkingBubble,
+                    styles.contextBarText,
                     {
-                      backgroundColor: colors.surface,
-                      borderColor: colors.outlineVariant,
+                      color: includeSecretVaults
+                        ? colors.primary
+                        : colors.onSurfaceVariant,
                     },
                   ]}
                 >
-                  <ActivityIndicator size="small" color={colors.primary} />
-                  <Text
-                    style={[
-                      styles.thinkingText,
-                      { color: colors.onSurfaceVariant },
-                    ]}
-                  >
-                    {statusText}
-                  </Text>
-                </View>
-              </View>
-            ) : null
-          }
-        />
-
-        {/* Active Voice Recording Strip */}
-        {isRecording ? (
-          <View
-            style={[
-              styles.recordingStrip,
-              {
-                backgroundColor: colors.errorContainer,
-                borderTopColor: colors.error,
-              },
-            ]}
-          >
-            <View style={styles.recordingLeft}>
-              <View
-                style={[styles.recordingDot, { backgroundColor: colors.error }]}
-              />
-              <View style={{ flex: 1 }}>
+                  {includeSecretVaults ? "Vaults included" : "Vaults hidden"}
+                </Text>
+              </TouchableOpacity>
+            ) : (
+              <View style={styles.contextPill}>
+                <Ionicons
+                  name="shield-checkmark-outline"
+                  size={14}
+                  color={colors.onSurfaceVariant}
+                />
                 <Text
                   style={[
-                    styles.recordingTitle,
-                    { color: colors.onErrorContainer },
+                    styles.contextBarText,
+                    { color: colors.onSurfaceVariant },
                   ]}
                 >
-                  Recording voice note • {formatRecTime(recordingSeconds)}
-                </Text>
-                <Text
-                  style={[
-                    styles.recordingHint,
-                    { color: colors.onErrorContainer },
-                  ]}
-                >
-                  Speak naturally — tap Send when done
+                  Local SQLite verified
                 </Text>
               </View>
-            </View>
+            )}
 
             <TouchableOpacity
-              onPress={handleCancelVoiceRecording}
-              style={styles.cancelRecBtn}
-              accessibilityLabel="Cancel voice recording"
-            >
-              <Ionicons
-                name="trash-outline"
-                size={18}
-                color={colors.onErrorContainer}
-              />
-            </TouchableOpacity>
-          </View>
-        ) : null}
-
-        {/* Composer Input Bar (Vertically Centered TextInput) */}
-        <View
-          style={[
-            styles.composerOuter,
-            {
-              backgroundColor: colors.surface,
-              borderTopColor: colors.outlineVariant,
-              paddingBottom: Math.max(insets.bottom, 12),
-            },
-          ]}
-        >
-          <View
-            style={[
-              styles.inputWrap,
-              {
-                backgroundColor: colors.background,
-                borderColor: isRecording ? colors.error : colors.outlineVariant,
-              },
-            ]}
-          >
-            {/* Mic Button */}
-            <TouchableOpacity
-              onPress={handleToggleVoiceRecording}
-              disabled={isSending}
-              activeOpacity={0.8}
-              accessibilityLabel={
-                isRecording ? "Stop and send voice note" : "Record voice note"
-              }
+              onPress={toggleVoiceReplies}
+              activeOpacity={0.75}
               style={[
-                styles.micButton,
+                styles.voiceTogglePill,
                 {
-                  backgroundColor: isRecording
-                    ? colors.error
+                  backgroundColor: voiceRepliesEnabled
+                    ? colors.primaryContainer
                     : colors.surfaceVariant,
                 },
               ]}
             >
               <Ionicons
-                name={isRecording ? "stop" : "mic-outline"}
-                size={19}
-                color={isRecording ? colors.onError : colors.primary}
-              />
-            </TouchableOpacity>
-
-            <TextInput
-              value={isRecording ? `Recording ${formatRecTime(recordingSeconds)}...` : inputText}
-              onChangeText={setInputText}
-              placeholder="Ask about your finances..."
-              placeholderTextColor={colors.onSurfaceVariant}
-              multiline
-              maxLength={600}
-              editable={!isSending && !isRecording}
-              textAlignVertical="center"
-              style={[
-                styles.textInput,
-                { color: isRecording ? colors.error : colors.onBackground },
-              ]}
-              returnKeyType="send"
-              blurOnSubmit={false}
-              onSubmitEditing={() => {
-                if (canSend) sendMessage();
-              }}
-            />
-
-            <TouchableOpacity
-              onPress={() =>
-                isRecording ? handleToggleVoiceRecording() : sendMessage()
-              }
-              disabled={!canSend && !isRecording}
-              activeOpacity={0.8}
-              accessibilityLabel="Send message"
-              style={[
-                styles.sendButton,
-                {
-                  backgroundColor:
-                    canSend || isRecording
-                      ? colors.primary
-                      : colors.surfaceVariant,
-                },
-              ]}
-            >
-              <Ionicons
-                name="arrow-up"
-                size={20}
+                name={
+                  voiceRepliesEnabled
+                    ? "volume-high-outline"
+                    : "volume-mute-outline"
+                }
+                size={14}
                 color={
-                  canSend || isRecording
-                    ? colors.onPrimary
+                  voiceRepliesEnabled
+                    ? colors.onPrimaryContainer
                     : colors.onSurfaceVariant
                 }
               />
+              <Text
+                style={[
+                  styles.voiceToggleText,
+                  {
+                    color: voiceRepliesEnabled
+                      ? colors.onPrimaryContainer
+                      : colors.onSurfaceVariant,
+                  },
+                ]}
+              >
+                {voiceRepliesEnabled ? "Voice reply: ON" : "Voice reply: OFF"}
+              </Text>
             </TouchableOpacity>
           </View>
-        </View>
-      </KeyboardAvoidingView>
 
-      {/* Gemini-Style Left Drawer with Recents & Pinned Limits Panel */}
-      <AiChatDrawer
-        visible={showDrawer}
-        sessions={sessions}
-        activeSessionId={activeSessionId}
-        quota={quotaSummary}
-        onClose={() => setShowDrawer(false)}
-        onSelectSession={handleSelectSession}
-        onNewChat={handleNewChat}
-        onDeleteSession={handleDeleteSession}
-        onClearAll={handleClearAllSessions}
-        onResetQuota={handleResetQuota}
-      />
-    </View>
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === "ios" ? "padding" : "height"}
+            keyboardVerticalOffset={0}
+          >
+            {/* Chat Feed / Empty Starter State */}
+            <FlatList
+              ref={listRef}
+              data={messages}
+              keyExtractor={(item) => item.id}
+              contentContainerStyle={[
+                styles.listContent,
+                messages.length === 0 && styles.emptyListContent,
+              ]}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              renderItem={({ item, index }) => {
+                const isLast = index === messages.length - 1;
+                const isPlayingThis = playingMessageId === item.id;
+                const isStreamingThisText = streamingMessageId === item.id;
+                const isStreamingThisVoice =
+                  streamingVoiceMessageId === item.id;
+                return (
+                  <AiChatBubble
+                    message={item}
+                    isLastMessage={isLast}
+                    showFollowUps={
+                      isLast && !isSending && !isStreamingThisText
+                    }
+                    disabled={isSending}
+                    isStreamingText={isStreamingThisText}
+                    isStreamingVoice={isStreamingThisVoice}
+                    isPlayingAudio={isPlayingThis}
+                    isLoadingSpeech={loadingSpeechMessageId === item.id}
+                    playbackPositionMs={
+                      isPlayingThis ? playbackPositionMs : 0
+                    }
+                    playbackDurationMs={
+                      isPlayingThis
+                        ? playbackDurationMs
+                        : item.audioDurationMs || 0
+                    }
+                    onTogglePlayVoice={handleTogglePlayVoice}
+                    onSeekVoice={handleSeekVoice}
+                    onSkipVoice={handleSkipVoice}
+                    onRetry={handleRetryMessage}
+                    onSelectFollowUp={(prompt) => sendMessage(prompt)}
+                  />
+                );
+              }}
+              ListEmptyComponent={
+                <View style={styles.emptyWrap}>
+                  <View
+                    style={[
+                      styles.heroIcon,
+                      { backgroundColor: colors.primaryContainer },
+                    ]}
+                  >
+                    <Ionicons
+                      name="sparkles"
+                      size={28}
+                      color={colors.onPrimaryContainer}
+                    />
+                  </View>
+                  <Text
+                    style={[styles.heroTitle, { color: colors.onBackground }]}
+                  >
+                    Ask Financy AI
+                  </Text>
+                  <Text
+                    style={[
+                      styles.heroSubtitle,
+                      { color: colors.onSurfaceVariant },
+                    ]}
+                  >
+                    Type or record a voice note about your spending, budgets,
+                    wallets, or debts. Replies stream live in{" "}
+                    {isArabicReply ? "Egyptian Arabic" : "English"}.
+                  </Text>
+
+                  <View style={styles.startersContainer}>
+                    <Text
+                      style={[
+                        styles.startersLabel,
+                        { color: colors.onSurfaceVariant },
+                      ]}
+                    >
+                      SUGGESTED QUESTIONS
+                    </Text>
+                    {starterPrompts.map((prompt, idx) => (
+                      <TouchableOpacity
+                        key={`starter_${idx}`}
+                        activeOpacity={0.78}
+                        disabled={isSending || isRecording}
+                        onPress={() => sendMessage(prompt)}
+                        style={[
+                          styles.starterChip,
+                          {
+                            backgroundColor: colors.surface,
+                            borderColor: colors.outlineVariant,
+                          },
+                        ]}
+                      >
+                        <Ionicons
+                          name="chatbubble-ellipses-outline"
+                          size={16}
+                          color={colors.primary}
+                        />
+                        <Text
+                          style={[
+                            styles.starterText,
+                            {
+                              color: colors.onBackground,
+                              textAlign: isArabicReply ? "right" : "left",
+                              writingDirection: isArabicReply ? "rtl" : "ltr",
+                            },
+                          ]}
+                        >
+                          {prompt}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </View>
+              }
+              ListFooterComponent={
+                isSending && !streamingMessageId ? (
+                  <View style={styles.thinkingRow}>
+                    <View
+                      style={[
+                        styles.thinkingAvatar,
+                        { backgroundColor: colors.primaryContainer },
+                      ]}
+                    >
+                      <Ionicons
+                        name="sparkles"
+                        size={15}
+                        color={colors.onPrimaryContainer}
+                      />
+                    </View>
+                    <View
+                      style={[
+                        styles.thinkingBubble,
+                        {
+                          backgroundColor: colors.surface,
+                          borderColor: colors.outlineVariant,
+                        },
+                      ]}
+                    >
+                      <ActivityIndicator size="small" color={colors.primary} />
+                      <Text
+                        style={[
+                          styles.thinkingText,
+                          { color: colors.onSurfaceVariant },
+                        ]}
+                      >
+                        {statusText}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null
+              }
+            />
+
+            {/* Active Voice Recording Strip */}
+            {isRecording ? (
+              <View
+                style={[
+                  styles.recordingStrip,
+                  {
+                    backgroundColor: colors.errorContainer,
+                    borderTopColor: colors.error,
+                  },
+                ]}
+              >
+                <View style={styles.recordingLeft}>
+                  <View
+                    style={[
+                      styles.recordingDot,
+                      { backgroundColor: colors.error },
+                    ]}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text
+                      style={[
+                        styles.recordingTitle,
+                        { color: colors.onErrorContainer },
+                      ]}
+                    >
+                      Recording voice note • {formatRecTime(recordingSeconds)}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.recordingHint,
+                        { color: colors.onErrorContainer },
+                      ]}
+                    >
+                      Speak naturally — tap Send when done
+                    </Text>
+                  </View>
+                </View>
+
+                <TouchableOpacity
+                  onPress={handleCancelVoiceRecording}
+                  style={styles.cancelRecBtn}
+                  accessibilityLabel="Cancel voice recording"
+                >
+                  <Ionicons
+                    name="trash-outline"
+                    size={18}
+                    color={colors.onErrorContainer}
+                  />
+                </TouchableOpacity>
+              </View>
+            ) : null}
+
+            {/* Composer Input Bar */}
+            <View
+              style={[
+                styles.composerOuter,
+                {
+                  backgroundColor: colors.surface,
+                  borderTopColor: colors.outlineVariant,
+                  paddingBottom: Math.max(insets.bottom, 12),
+                },
+              ]}
+            >
+              <View
+                style={[
+                  styles.inputWrap,
+                  {
+                    backgroundColor: colors.background,
+                    borderColor: isRecording
+                      ? colors.error
+                      : colors.outlineVariant,
+                  },
+                ]}
+              >
+                <TouchableOpacity
+                  onPress={handleToggleVoiceRecording}
+                  disabled={isSending}
+                  activeOpacity={0.8}
+                  accessibilityLabel={
+                    isRecording
+                      ? "Stop and send voice note"
+                      : "Record voice note"
+                  }
+                  style={[
+                    styles.micButton,
+                    {
+                      backgroundColor: isRecording
+                        ? colors.error
+                        : colors.surfaceVariant,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name={isRecording ? "stop" : "mic-outline"}
+                    size={19}
+                    color={isRecording ? colors.onError : colors.primary}
+                  />
+                </TouchableOpacity>
+
+                <TextInput
+                  value={
+                    isRecording
+                      ? `Recording ${formatRecTime(recordingSeconds)}...`
+                      : inputText
+                  }
+                  onChangeText={setInputText}
+                  placeholder="Ask about your finances..."
+                  placeholderTextColor={colors.onSurfaceVariant}
+                  multiline
+                  maxLength={600}
+                  editable={!isSending && !isRecording}
+                  textAlignVertical="center"
+                  style={[
+                    styles.textInput,
+                    {
+                      color: isRecording ? colors.error : colors.onBackground,
+                    },
+                  ]}
+                  returnKeyType="send"
+                  blurOnSubmit={false}
+                  onSubmitEditing={() => {
+                    if (canSend) sendMessage();
+                  }}
+                />
+
+                <TouchableOpacity
+                  onPress={() =>
+                    isRecording ? handleToggleVoiceRecording() : sendMessage()
+                  }
+                  disabled={!canSend && !isRecording}
+                  activeOpacity={0.8}
+                  accessibilityLabel="Send message"
+                  style={[
+                    styles.sendButton,
+                    {
+                      backgroundColor:
+                        canSend || isRecording
+                          ? colors.primary
+                          : colors.surfaceVariant,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name="arrow-up"
+                    size={20}
+                    color={
+                      canSend || isRecording
+                        ? colors.onPrimary
+                        : colors.onSurfaceVariant
+                    }
+                  />
+                </TouchableOpacity>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
+        </Animated.View>
+      </View>
+    </GestureDetector>
   );
 };
 
 const styles = StyleSheet.create({
-  container: {
+  viewport: {
     flex: 1,
+    overflow: "hidden",
+  },
+  fullScreenLayer: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    left: 0,
+  },
+  chatLayerEdge: {
+    borderLeftWidth: StyleSheet.hairlineWidth,
   },
   header: {
     flexDirection: "row",

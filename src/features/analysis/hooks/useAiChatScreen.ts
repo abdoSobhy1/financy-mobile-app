@@ -1032,6 +1032,7 @@ export function useAiChatScreen() {
 
   return {
     periodFilter,
+    setPeriodFilter,
     language,
     setLanguage,
     includeSecretVaults,
