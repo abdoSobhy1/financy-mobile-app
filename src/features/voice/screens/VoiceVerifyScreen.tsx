@@ -19,6 +19,9 @@ export const VoiceVerifyScreen: React.FC = () => {
     source,
     summary,
     rawText,
+    imageUri,
+    audioUri,
+    isAiParsed,
     parsedTransactions,
     editingIndex,
     setEditingIndex,
@@ -69,7 +72,7 @@ export const VoiceVerifyScreen: React.FC = () => {
         <View style={{ width: 36 }} />
       </View>
 
-      <VoiceReviewEntries source={source} parsedTransactions={parsedTransactions} summary={summary} totalAmount={totalAmount} itemsSum={itemsSum} discount={discount} rawText={rawText} handleEnhanceWithAI={handleEnhanceWithAI} isEnhancingAI={isEnhancingAI} categoriesMap={categoriesMap} handleEdit={handleEdit} handleRemove={handleRemove} handleAddAnotherVoice={handleAddAnotherVoice} setEditData={setEditData} setEditingIndex={setEditingIndex} />
+      <VoiceReviewEntries source={source} parsedTransactions={parsedTransactions} summary={summary} totalAmount={totalAmount} itemsSum={itemsSum} discount={discount} rawText={rawText} imageUri={imageUri} audioUri={audioUri} isAiParsed={isAiParsed} handleEnhanceWithAI={handleEnhanceWithAI} isEnhancingAI={isEnhancingAI} categoriesMap={categoriesMap} handleEdit={handleEdit} handleRemove={handleRemove} handleAddAnotherVoice={handleAddAnotherVoice} setEditData={setEditData} setEditingIndex={setEditingIndex} />
 
       {/* Footer Actions */}
       <View

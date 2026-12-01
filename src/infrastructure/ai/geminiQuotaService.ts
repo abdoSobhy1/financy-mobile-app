@@ -100,6 +100,7 @@ export interface ModelUsageRecord {
   requestCount: number;
   isRateLimited: boolean;
   rateLimitedAt?: string; // ISO date string
+  cooldownUntil?: string; // ISO date string for short RPM/TPM cooldowns
   lastUsedAt?: string; // ISO date string
   lastError?: string;
 }
@@ -152,8 +153,29 @@ export async function getDailyGeminiUsage(referenceDate?: Date): Promise<GeminiD
   return freshUsage;
 }
 
+const RPM_COOLDOWN_MS = 65 * 1000;
+
 /**
- * Checks if a specific model has exceeded its usage limit today.
+ * Returns true if the 429 error explicitly refers to a short per-minute (RPM/TPM)
+ * limit rather than a daily (RPD) quota exhaustion.
+ */
+export function isPerMinuteRateLimitError(message?: string): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  if (lower.includes("per day") || lower.includes("daily") || lower.includes("rpd")) {
+    return false;
+  }
+  return (
+    lower.includes("per minute") ||
+    lower.includes("requests per minute") ||
+    lower.includes("tokens per minute") ||
+    /\brpm\b/.test(lower) ||
+    /\btpm\b/.test(lower)
+  );
+}
+
+/**
+ * Checks if a specific model has exceeded its usage limit today (or is in active RPM cooldown).
  */
 export async function isModelRateLimitedToday(
   model: string,
@@ -161,11 +183,21 @@ export async function isModelRateLimitedToday(
 ): Promise<boolean> {
   const usage = await getDailyGeminiUsage(referenceDate);
   const normalized = model.toLowerCase().trim();
-  return Boolean(usage.models[normalized]?.isRateLimited);
+  const record = usage.models[normalized];
+  if (!record) return false;
+  if (record.isRateLimited) return true;
+  if (record.cooldownUntil) {
+    const until = Date.parse(record.cooldownUntil);
+    if (!Number.isNaN(until) && until > Date.now()) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
- * Flags a model as rate-limited for today in AsyncStorage.
+ * Flags a model as rate-limited in AsyncStorage.
+ * Temporary RPM/TPM bursts get a short cooldown; daily quota exhaustion locks the model for today.
  */
 export async function markModelRateLimited(
   model: string,
@@ -176,12 +208,14 @@ export async function markModelRateLimited(
   const usage = await getDailyGeminiUsage(referenceDate);
   const normalized = model.toLowerCase().trim();
   const existing = usage.models[normalized] || { requestCount: 0, isRateLimited: false };
+  const isShortRpm = isPerMinuteRateLimitError(errorMessage);
 
   usage.date = today;
   usage.models[normalized] = {
     ...existing,
-    isRateLimited: true,
+    isRateLimited: isShortRpm ? existing.isRateLimited : true,
     rateLimitedAt: new Date().toISOString(),
+    cooldownUntil: isShortRpm ? new Date(Date.now() + RPM_COOLDOWN_MS).toISOString() : undefined,
     lastError: errorMessage,
   };
 
@@ -238,8 +272,18 @@ export async function getAvailableGeminiModels(
     }
   }
 
-  // Filter out models that are flagged as rate-limited today
-  const available = candidateChain.filter((m) => !usage.models[m]?.isRateLimited);
+  // Filter out models that are flagged as rate-limited today or in an active short RPM cooldown
+  const now = Date.now();
+  const available = candidateChain.filter((m) => {
+    const record = usage.models[m];
+    if (!record) return true;
+    if (record.isRateLimited) return false;
+    if (record.cooldownUntil) {
+      const until = Date.parse(record.cooldownUntil);
+      if (!Number.isNaN(until) && until > now) return false;
+    }
+    return true;
+  });
   return available;
 }
 

@@ -30,7 +30,6 @@ function restoreTransactionDates(
 
 /** Owns screen state and actions; rendering stays in VoiceVerifyScreen. */
 export function useVoiceVerifyScreen() {
-
   const navigation = useNavigation<NavigationProp>();
   const route = useRoute<VoiceVerifyRouteProp>();
   const dispatch = useDispatch<AppDispatch>();
@@ -43,8 +42,10 @@ export function useVoiceVerifyScreen() {
       ? new Date(route.params.receiptSummary.date)
       : undefined,
   }));
-  const rawText = route.params?.rawText || "";
+  const [rawText, setRawText] = useState(route.params?.rawText || "");
   const imageUri = route.params?.imageUri;
+  const audioUri = route.params?.audioUri;
+  const [isAiParsed, setIsAiParsed] = useState<boolean>(Boolean(route.params?.parsedByAI));
 
   const [parsedTransactions, setParsedTransactions] = useState<ParsedTransaction[]>(
     restoreTransactionDates(route.params.parsedTransactions || [])
@@ -60,6 +61,18 @@ export function useVoiceVerifyScreen() {
       setParsedTransactions(restoreTransactionDates(route.params.parsedTransactions));
     }
   }, [route.params?.parsedTransactions]);
+
+  useEffect(() => {
+    if (route.params?.rawText !== undefined) {
+      setRawText(route.params.rawText);
+    }
+  }, [route.params?.rawText]);
+
+  useEffect(() => {
+    if (route.params?.parsedByAI !== undefined) {
+      setIsAiParsed(Boolean(route.params.parsedByAI));
+    }
+  }, [route.params?.parsedByAI]);
 
   useEffect(() => {
     if (route.params?.receiptSummary) {
@@ -93,6 +106,12 @@ export function useVoiceVerifyScreen() {
   const budgets = useMemo(() => Object.values(budgetsMap), [budgetsMap]);
   const transactionsMap = useSelector((state: RootState) => state.transactions.items);
   const transactions = useMemo(() => Object.values(transactionsMap), [transactionsMap]);
+
+  const resolveDescription = (description?: string, categoryId?: string) => {
+    const trimmed = (description || "").trim();
+    if (trimmed) return trimmed;
+    return (categoryId ? categoriesMap[categoryId]?.name : "") || "";
+  };
 
   const itemsSum = useMemo(
     () => sumMoney(parsedTransactions, (t) => t.amount || 0),
@@ -134,13 +153,14 @@ export function useVoiceVerifyScreen() {
   // ── Confirm all individual transactions ──────────────────────────────
   const handleConfirmAll = async () => {
     try {
+      const now = new Date();
       const promises = parsedTransactions.map((t) =>
         dispatch(
           addTransaction({
             amount: (t.amount || 0).toString(),
             type: t.type || "expense",
-            description: t.description || "",
-            date: t.date || summary?.date || new Date(),
+            description: resolveDescription(t.description, t.categoryId),
+            date: source === "ocr" ? now : (t.date || summary?.date || now),
             categoryId: t.categoryId || "",
             budgetId: t.budgetId,
             note: t.note || (summary?.merchant ? `From: ${summary.merchant}` : ""),
@@ -158,20 +178,26 @@ export function useVoiceVerifyScreen() {
   // ── Save as 1 combined transaction ──────────────────────────────────
   const handleSaveAsSingle = async () => {
     try {
+      const now = new Date();
       const singleAmount = totalAmount;
-      const merchant =
-        summary?.merchant || parsedTransactions[0]?.description || "Receipt Total";
-      const itemsListNote = parsedTransactions
-        .map((t) => `• ${t.description || "Item"}: ${formatCurrency(t.amount || 0)}`)
-        .join("\n");
       const firstCatId = parsedTransactions.find((t) => t.categoryId)?.categoryId || "";
+      const merchant =
+        summary?.merchant?.trim() ||
+        resolveDescription(parsedTransactions[0]?.description, firstCatId) ||
+        "Receipt Total";
+      const itemsListNote = parsedTransactions
+        .map((t) => {
+          const itemLabel = resolveDescription(t.description, t.categoryId) || "Item";
+          return `• ${itemLabel}: ${formatCurrency(t.amount || 0)}`;
+        })
+        .join("\n");
 
       await dispatch(
         addTransaction({
           amount: singleAmount.toString(),
           type: summary?.type || parsedTransactions[0]?.type || "expense",
           description: merchant,
-          date: summary?.date || parsedTransactions[0]?.date || new Date(),
+          date: source === "ocr" ? now : (summary?.date || parsedTransactions[0]?.date || now),
           categoryId: firstCatId,
           note: `Receipt items (${parsedTransactions.length}):\n${itemsListNote}`,
         })
@@ -207,6 +233,7 @@ export function useVoiceVerifyScreen() {
   const saveEdit = () => {
     if (editingIndex === null) return;
     const amountVal = parseFloat(editData.amount);
+    const resolvedDescription = resolveDescription(editData.description, editData.categoryId);
 
     if (editingIndex >= parsedTransactions.length) {
       // Adding a new manual item
@@ -214,11 +241,11 @@ export function useVoiceVerifyScreen() {
         ...prev,
         {
           amount: isNaN(amountVal) ? 0 : amountVal,
-          description: editData.description || "New Item",
+          description: resolvedDescription || "New Item",
           categoryId: editData.categoryId,
           budgetId: editData.budgetId,
           confidence: 1.0,
-          rawText: editData.description,
+          rawText: resolvedDescription,
           type: editData.type,
           date: new Date(),
         },
@@ -228,7 +255,7 @@ export function useVoiceVerifyScreen() {
       updated[editingIndex] = {
         ...updated[editingIndex],
         amount: isNaN(amountVal) ? updated[editingIndex].amount : amountVal,
-        description: editData.description,
+        description: resolvedDescription,
         categoryId: editData.categoryId,
         type: editData.type,
         budgetId: editData.budgetId,
@@ -269,24 +296,40 @@ export function useVoiceVerifyScreen() {
     }
 
     setIsEnhancingAI(true);
-    let geminiRequestStarted = false;
+    let geminiSucceeded = false;
     try {
       const voiceText = rawText || parsedTransactions.map((t) => t.rawText).filter(Boolean).join(" و ");
 
-      if (source === "voice" || (!imageUri && voiceText && source !== "ocr")) {
-        // Voice transcription AI re-parsing with Gemini
-        geminiRequestStarted = usesGeminiQuota;
-        const newParsed = await AIService.parseVoiceWithAI(
-          voiceText,
-          categoriesMap,
-          transactions,
-          budgets
-        );
+      if (source === "voice" || (!imageUri && (audioUri || voiceText) && source !== "ocr")) {
+        let newParsed: ParsedTransaction[];
+        if (audioUri) {
+          const audioResult = await AIService.parseVoiceAudioWithAI(
+            audioUri,
+            categoriesMap,
+            transactions,
+            budgets,
+            voiceText,
+          );
+          newParsed = audioResult.transactions;
+          if (audioResult.transcript) {
+            setRawText(audioResult.transcript);
+          }
+        } else {
+          newParsed = await AIService.parseVoiceWithAI(
+            voiceText,
+            categoriesMap,
+            transactions,
+            budgets,
+          );
+        }
+
         if (newParsed && newParsed.length > 0) {
+          geminiSucceeded = usesGeminiQuota;
           setParsedTransactions(newParsed);
+          setIsAiParsed(true);
           showSuccess(`AI extracted ${newParsed.length} transaction${newParsed.length !== 1 ? "s" : ""}!`);
         } else {
-          showError("AI could not detect transactions from the transcript");
+          showError("AI could not detect transactions from the recording");
         }
         return;
       }
@@ -294,42 +337,45 @@ export function useVoiceVerifyScreen() {
       // OCR Image / Text enhancement
       let aiResult: any;
       if (imageUri) {
-        // Send the actual resized image (1080w max) directly to Gemini Vision!
-        geminiRequestStarted = usesGeminiQuota;
         aiResult = await AIService.parseReceiptImageWithAI(imageUri, categoriesMap);
       } else if (rawText) {
-        geminiRequestStarted = usesGeminiQuota;
         aiResult = await AIService.parseReceiptWithAI(rawText, categoriesMap);
       } else {
         showError("No receipt image or text found to analyze");
-        setIsEnhancingAI(false);
         return;
       }
 
       if (aiResult.items && aiResult.items.length > 0) {
-        const newParsed: ParsedTransaction[] = aiResult.items.map((it: any) => ({
-          amount: it.price,
-          type: aiResult.type || "expense",
-          description:
-            it.quantity && it.quantity > 1 ? `${it.quantity}x ${it.name}` : it.name,
-          date: aiResult.date || summary?.date || new Date(),
-          note: aiResult.description ? `From: ${aiResult.description}` : undefined,
-          confidence: 0.98,
-          rawText: `${it.name} ${it.price}`,
-          categoryId: detectCategory(it.name, categoriesMap, transactions) || it.categoryId,
-          quantity: it.quantity,
-          unitPrice: it.unitPrice,
-        }));
+        const now = new Date();
+        geminiSucceeded = usesGeminiQuota;
+        const newParsed: ParsedTransaction[] = aiResult.items.map((it: any) => {
+          const detectedCatId = detectCategory(it.name, categoriesMap, transactions) || it.categoryId;
+          const itemDesc =
+            it.quantity && it.quantity > 1 ? `${it.quantity}x ${it.name}` : it.name;
+          return {
+            amount: it.price,
+            type: aiResult.type || "expense",
+            description: resolveDescription(itemDesc, detectedCatId),
+            date: now,
+            note: aiResult.description ? `From: ${aiResult.description}` : undefined,
+            confidence: 0.98,
+            rawText: `${it.name} ${it.price}`,
+            categoryId: detectedCatId,
+            quantity: it.quantity,
+            unitPrice: it.unitPrice,
+          };
+        });
         setParsedTransactions(newParsed);
         setSummary((prev: any) => ({
           ...prev,
           merchant: aiResult.description || prev?.merchant,
-          date: aiResult.date || prev?.date,
+          date: now,
           type: aiResult.type || prev?.type || "expense",
           discount: aiResult.discount || prev?.discount,
           totalAmount: aiResult.amount,
           itemsSum: aiResult.itemsSum,
         }));
+        setIsAiParsed(true);
         showSuccess(`AI Vision extracted ${newParsed.length} items!`);
       } else {
         showError("AI could not detect items");
@@ -337,7 +383,7 @@ export function useVoiceVerifyScreen() {
     } catch (err: any) {
       showError(err?.message || "AI enhancement failed");
     } finally {
-      if (geminiRequestStarted) {
+      if (geminiSucceeded) {
         await consumeOcrQuota().catch((error) =>
           console.warn("[VoiceVerify] Failed to update Gemini request quota:", error),
         );
@@ -345,11 +391,15 @@ export function useVoiceVerifyScreen() {
       setIsEnhancingAI(false);
     }
   };
+
   return {
     navigation,
     source,
     summary,
     rawText,
+    imageUri,
+    audioUri,
+    isAiParsed,
     parsedTransactions,
     editingIndex,
     setEditingIndex,
@@ -372,7 +422,7 @@ export function useVoiceVerifyScreen() {
     handleEdit,
     saveEdit,
     handleRemove,
-    handleEnhanceWithAI
+    handleEnhanceWithAI,
   };
 }
 

@@ -35,6 +35,18 @@ export interface PreparedImage {
   height?: number;
 }
 
+export interface PreparedAudio {
+  base64: string;
+  mimeType: string;
+}
+
+export type PreparedMedia = PreparedImage | PreparedAudio;
+
+export interface VoiceAudioAIResult {
+  transactions: ParsedTransaction[];
+  transcript: string;
+}
+
 interface AIExtractedSingle {
   amount?: number;
   type?: "income" | "expense";
@@ -71,11 +83,11 @@ export async function isOnline(): Promise<boolean> {
   }
 }
 
-// ── Image Preprocessor (Cap at 1080w max / 1920h max, preserve aspect ratio) ─
+// ── Image Preprocessor (Cap at 1024w max / 1600h max, preserve aspect ratio) ─
 
 export async function prepareReceiptImage(imageUri: string): Promise<PreparedImage> {
-  const MAX_WIDTH = 1080;
-  const MAX_HEIGHT = 1920;
+  const MAX_WIDTH = 1024;
+  const MAX_HEIGHT = 1600;
 
   try {
     const { manipulateAsync, SaveFormat } = await import("expo-image-manipulator");
@@ -112,12 +124,12 @@ export async function prepareReceiptImage(imageUri: string): Promise<PreparedIma
         });
       }
     } else {
-      // If dimensions could not be read, cap width at 1080 (expo auto-calculates height)
+      // If dimensions could not be read, cap width at 1024 (expo auto-calculates height)
       actions.push({ resize: { width: MAX_WIDTH } });
     }
 
     const result = await manipulateAsync(imageUri, actions, {
-      compress: 0.85,
+      compress: 0.75,
       format: SaveFormat.JPEG,
       base64: true,
     });
@@ -141,12 +153,168 @@ export async function prepareReceiptImage(imageUri: string): Promise<PreparedIma
   return { base64, mimeType: "image/jpeg" };
 }
 
-// ── Helper: Call LLM (Text or Multimodal Vision) ─────────────────────────
+function detectAudioMimeType(audioUri: string): string {
+  const clean = audioUri.split("?")[0].toLowerCase();
+  if (clean.endsWith(".mp3")) return "audio/mp3";
+  if (clean.endsWith(".m4a") || clean.endsWith(".mp4")) return "audio/mp4";
+  if (clean.endsWith(".aac")) return "audio/aac";
+  if (clean.endsWith(".ogg")) return "audio/ogg";
+  if (clean.endsWith(".webm")) return "audio/webm";
+  if (clean.endsWith(".flac")) return "audio/flac";
+  if (clean.endsWith(".caf")) return "audio/x-caf";
+  return "audio/wav";
+}
+
+export async function prepareVoiceAudio(audioUri: string): Promise<PreparedAudio> {
+  const base64 = await FileSystem.readAsStringAsync(audioUri, {
+    encoding: FileSystem.EncodingType.Base64,
+  });
+  if (!base64) {
+    throw new Error("Voice recording file is empty.");
+  }
+  const approxBytes = Math.floor((base64.length * 3) / 4);
+  if (approxBytes > 6.5 * 1024 * 1024) {
+    throw new Error("Voice recording is too long to analyze. Please keep recordings under 1 minute.");
+  }
+  return {
+    base64,
+    mimeType: detectAudioMimeType(audioUri),
+  };
+}
+
+function buildGeminiGenerationConfig(model: string, includeThinking = true): Record<string, unknown> {
+  const generationConfig: Record<string, unknown> = {
+    responseMimeType: "application/json",
+    temperature: 0.1,
+  };
+  if (includeThinking) {
+    if (model.startsWith("gemini-3")) {
+      generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+    } else if (model.startsWith("gemini-2.5")) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+  }
+  return generationConfig;
+}
+
+function extractGeminiResponseText(data: any): string | undefined {
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return undefined;
+  const nonThought = parts
+    .filter((part: any) => !part?.thought && typeof part?.text === "string" && part.text.trim().length > 0)
+    .map((part: any) => part.text);
+  if (nonThought.length > 0) return nonThought.join("\n").trim();
+  const fallback = parts
+    .filter((part: any) => typeof part?.text === "string" && part.text.trim().length > 0)
+    .map((part: any) => part.text);
+  return fallback.length > 0 ? fallback.join("\n").trim() : undefined;
+}
+
+function isRetryableGeminiStatus(status: number): boolean {
+  return status === 429 || status === 404 || status === 408 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+function parseDatePreservingCurrentTime(dateStr?: string | null): Date {
+  const now = new Date();
+  if (!dateStr) return now;
+  const trimmed = String(dateStr).trim();
+  const isoDateOnly = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoDateOnly) {
+    const year = parseInt(isoDateOnly[1], 10);
+    const month = parseInt(isoDateOnly[2], 10) - 1;
+    const day = parseInt(isoDateOnly[3], 10);
+    const localDate = new Date(
+      year,
+      month,
+      day,
+      now.getHours(),
+      now.getMinutes(),
+      now.getSeconds(),
+      now.getMilliseconds(),
+    );
+    if (!isNaN(localDate.getTime())) {
+      return localDate;
+    }
+  }
+  const parsed = new Date(trimmed);
+  if (!isNaN(parsed.getTime())) {
+    if (
+      parsed.getUTCHours() === 0 &&
+      parsed.getUTCMinutes() === 0 &&
+      parsed.getUTCSeconds() === 0 &&
+      parsed.getUTCMilliseconds() === 0
+    ) {
+      return new Date(
+        parsed.getUTCFullYear(),
+        parsed.getUTCMonth(),
+        parsed.getUTCDate(),
+        now.getHours(),
+        now.getMinutes(),
+        now.getSeconds(),
+        now.getMilliseconds(),
+      );
+    }
+    return parsed;
+  }
+  return now;
+}
+
+// ── Helper: Call LLM (Text or Multimodal Vision/Audio) ───────────────────
+
+async function callDirectGeminiModel(
+  apiKey: string,
+  model: string,
+  parts: any[],
+  includeThinking = true,
+): Promise<{ text?: string; retryable?: boolean; rateLimited?: boolean; errorMessage?: string }> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts }],
+        generationConfig: buildGeminiGenerationConfig(model, includeThinking),
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      const errMsg = errJson.error?.message || `Gemini API error ${res.status}`;
+      if (includeThinking && res.status === 400 && /thinking/i.test(errMsg)) {
+        return callDirectGeminiModel(apiKey, model, parts, false);
+      }
+      if (isRateLimitError(res.status, errJson.error, errMsg)) {
+        return { retryable: true, rateLimited: true, errorMessage: errMsg };
+      }
+      return {
+        retryable: isRetryableGeminiStatus(res.status),
+        rateLimited: false,
+        errorMessage: `Gemini (${model}) error ${res.status}: ${errMsg}`,
+      };
+    }
+    const data = await res.json();
+    const text = extractGeminiResponseText(data);
+    if (!text) {
+      return { retryable: true, errorMessage: `Empty response from ${model}` };
+    }
+    return { text };
+  } catch (err: any) {
+    clearTimeout(timeoutId);
+    if (err.name === "AbortError") {
+      return { retryable: true, errorMessage: `${model} timed out (30s)` };
+    }
+    return { retryable: true, errorMessage: err.message || "Network error" };
+  }
+}
 
 async function callChatModel(
   systemPrompt: string,
   userPrompt: string,
-  imageInput?: PreparedImage
+  mediaInput?: PreparedMedia
 ): Promise<string> {
   const config = await getAIConfig();
   const apiKey = config.apiKey ? config.apiKey.trim() : "";
@@ -166,71 +334,102 @@ async function callChatModel(
       { text: `${systemPrompt}\n\n[USER INSTRUCTION]:\n${userPrompt}` },
     ];
 
-    if (imageInput && imageInput.base64) {
+    if (mediaInput && mediaInput.base64) {
       parts.push({
         inlineData: {
-          mimeType: imageInput.mimeType,
-          data: imageInput.base64,
+          mimeType: mediaInput.mimeType,
+          data: mediaInput.base64,
         },
       });
     }
 
     let lastError: Error | null = null;
 
-    for (const model of candidateModels) {
-      try {
-        let text: string | undefined;
-        if (apiKey) {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 15000);
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-          const res = await fetch(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ role: "user", parts }],
-              generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
-            }),
-            signal: controller.signal,
-          });
-          clearTimeout(timeoutId);
-          if (!res.ok) {
-            const errJson = await res.json().catch(() => ({}));
-            const errMsg = errJson.error?.message || `Gemini API error ${res.status}`;
-            if (isRateLimitError(res.status, errJson.error, errMsg)) {
-              await markModelRateLimited(model, errMsg);
-              lastError = new Error(`Model ${model} daily quota exceeded: ${errMsg}`);
-              continue;
-            }
-            throw new Error(errMsg);
-          }
-          const data = await res.json();
-          text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-        } else {
-          const response = await generateWithHostedGemini(model, [{ role: "user", parts }]);
-          text = response.text;
+    if (apiKey) {
+      for (const model of candidateModels) {
+        const result = await callDirectGeminiModel(apiKey, model, parts);
+        if (result.text) {
+          await recordModelSuccess(model);
+          return result.text;
         }
-
-        if (!text) {
-          throw new Error(`Empty response from ${model}`);
+        if (result.rateLimited) {
+          await markModelRateLimited(model, result.errorMessage);
         }
-
-        // Successfully received valid response! Record success and return
-        await recordModelSuccess(model);
-        return text;
-      } catch (err: any) {
-        const hostedQuotaLimit = err.code === "resource-exhausted";
-        const hostedModelRateLimit = hostedQuotaLimit && err.details?.model === model;
-        if (hostedModelRateLimit) await markModelRateLimited(model, err.message);
-        const errMsg = hostedModelRateLimit
-          ? `${model} daily quota reached`
-          : err.name === "AbortError" ? "Request timed out (20s)" : err.message || "Network error";
+        const errMsg = result.errorMessage || `Model ${model} failed`;
         console.warn(`[AIService] Request failed with model ${model}: ${errMsg}`);
+        lastError = new Error(errMsg);
+        if (result.retryable) continue;
+        throw lastError;
+      }
+
+      throw lastError || new Error("Failed to get response from any Gemini model.");
+    }
+
+    // Hosted Gemini Gateway (Worker tries models server-side in a single media upload;
+    // client also falls back if an older single-model worker deployment responds with retryable failure)
+    for (let i = 0; i < candidateModels.length; i += 1) {
+      const remainingModels = candidateModels.slice(i);
+      const primaryModel = remainingModels[0];
+      try {
+        const response = await generateWithHostedGemini(remainingModels, [{ role: "user", parts }]);
+        if (Array.isArray(response.rateLimitedModels)) {
+          for (const limitedModel of response.rateLimitedModels) {
+            await markModelRateLimited(limitedModel, "Quota exceeded (429)");
+          }
+        }
+        const usedModel = response.model || primaryModel;
+        if (!response.text) {
+          throw new Error(`Empty response from ${usedModel}`);
+        }
+        await recordModelSuccess(usedModel);
+        return response.text;
+      } catch (err: any) {
+        if (Array.isArray(err.details?.rateLimitedModels)) {
+          for (const limitedModel of err.details.rateLimitedModels) {
+            await markModelRateLimited(
+              limitedModel,
+              err.details?.rateLimitReasons?.[limitedModel] || err.message,
+            );
+          }
+        }
+
+        const hostedQuotaLimit = err.code === "resource-exhausted";
+        const hostedModelRateLimit = hostedQuotaLimit && err.details?.model === primaryModel;
+        if (hostedModelRateLimit) {
+          await markModelRateLimited(primaryModel, err.message);
+        }
+
+        const errMsg = hostedModelRateLimit
+          ? `${primaryModel} quota reached`
+          : err.name === "AbortError"
+            ? "Request timed out"
+            : err.message || "Network error";
+        console.warn(`[AIService] Hosted request failed (${primaryModel}): ${errMsg}`);
         lastError = err;
-        if (hostedModelRateLimit) continue;
-        if (hostedQuotaLimit) throw err;
+
         if (err.code === "unauthenticated") {
           throw new Error("Sign in to use hosted Gemini, or add your own Gemini API key in Settings.");
+        }
+        if (hostedQuotaLimit && !hostedModelRateLimit && !Array.isArray(err.details?.rateLimitedModels)) {
+          // User/global worker D1 daily limit reached
+          throw err;
+        }
+        // If worker already tried server-side fallback (returns upstreamStatus or rateLimitedModels list),
+        // don't re-upload the entire media payload in a client loop.
+        const workerHandledFallback =
+          Boolean(err.details?.upstreamStatus) ||
+          Array.isArray(err.details?.rateLimitedModels);
+        if (workerHandledFallback) {
+          throw err;
+        }
+
+        const canRetryNextModel =
+          hostedModelRateLimit ||
+          err.code === "unavailable" ||
+          err.code === "deadline-exceeded" ||
+          err.code === "upstream-error";
+        if (canRetryNextModel && i + 1 < candidateModels.length) {
+          continue;
         }
         throw err;
       }
@@ -241,8 +440,12 @@ async function callChatModel(
 
   // 2. Groq (Free: Llama 3.3 70B)
   if (config.provider === "groq" && apiKey) {
+    if (mediaInput && mediaInput.mimeType.startsWith("audio/")) {
+      throw new Error("Direct voice audio analysis requires Google Gemini.");
+    }
+    const imageInput = mediaInput;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
 
     let userContent: any = userPrompt;
     if (imageInput && imageInput.base64) {
@@ -296,8 +499,12 @@ async function callChatModel(
 
   // 3. OpenAI (GPT-4o-mini)
   if (config.provider === "openai" && apiKey) {
+    if (mediaInput && mediaInput.mimeType.startsWith("audio/")) {
+      throw new Error("Direct voice audio analysis requires Google Gemini.");
+    }
+    const imageInput = mediaInput;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 18000);
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
 
     let userContent: any = userPrompt;
     if (imageInput && imageInput.base64) {
@@ -402,7 +609,7 @@ export async function parseWithAI(rawText: string): Promise<ParsedTransaction> {
       amount: extracted.amount ?? undefined,
       type: (extracted.type as TransactionType) ?? "expense",
       description: extracted.description ?? undefined,
-      date: extracted.date ? new Date(extracted.date) : new Date(),
+      date: parseDatePreservingCurrentTime(extracted.date),
       categoryHint: extracted.categoryHint ?? undefined,
       confidence: Math.min(fieldsFound / 3 + 0.2, 1),
       rawText,
@@ -596,13 +803,7 @@ function buildOcrResultFromExtracted(
     grandTotal = itemsSum;
   }
 
-  let parsedDate: Date | undefined;
-  if (extracted.date) {
-    const d = new Date(extracted.date);
-    if (!isNaN(d.getTime())) {
-      parsedDate = d;
-    }
-  }
+  const now = new Date();
 
   const debugReport: OcrDebugReport = {
     totalLines: items.length,
@@ -612,7 +813,7 @@ function buildOcrResultFromExtracted(
     computedItemsSum: itemsSum,
     discount: extracted.discount || undefined,
     merchant: extracted.merchant || undefined,
-    date: parsedDate,
+    date: now,
     type: extracted.type || "expense",
     items,
     unrecognizedLines: [],
@@ -628,12 +829,13 @@ function buildOcrResultFromExtracted(
   return {
     amount: grandTotal,
     description: extracted.merchant || undefined,
-    date: parsedDate,
+    date: now,
     type: extracted.type || "expense",
     items,
     itemsSum,
     discount: extracted.discount || undefined,
     isMultiEntry: items.length > 1,
+    parsedByAI: true,
     rawText: rawTextSource,
     confidence: 0.98,
     debugReport,
@@ -716,30 +918,53 @@ const VOICE_ANALYSIS_SYSTEM_PROMPT = `أنت مساعد مالي ذكي متخص
   ]
 }`;
 
-export async function parseVoiceWithAI(
-  rawText: string,
-  categories: Record<string, Category> = {},
-  transactions: any[] = [],
-  budgets: any[] = []
-): Promise<ParsedTransaction[]> {
-  const online = await isOnline();
-  if (!online) {
-    throw new Error("No internet connection for AI enhancement");
-  }
+const VOICE_AUDIO_ANALYSIS_SYSTEM_PROMPT = `أنت مساعد مالي ذكي متخصص في الاستماع للتسجيلات الصوتية (بالعربية المصرية أو العربية أو الإنجليزية) واستخراج كل معاملة مالية مذكورة فيها بدقة.
+قد يحتوي التسجيل على معاملة واحدة أو عدة معاملات منفصلة (مثل: "صرفت 50 سوبرماركت و 20 مواصلات وكمان 100 بنزين").
 
-  const userPrompt = `حلل هذا النص الصوتي واستخرج المعاملات المالية منه:\n\n"${rawText}"`;
-  const content = await callChatModel(VOICE_ANALYSIS_SYSTEM_PROMPT, userPrompt);
-  const cleaned = cleanJsonContent(content);
+قواعد الاستخراج:
+1. استمع للتسجيل الصوتي مباشرة واكتب ما قيل في حقل "transcript".
+2. استخرج كل معاملة كعنصر مستقل في مصفوفة "transactions".
+3. لكل معاملة استخرج:
+   - "amount": رقم المبلغ كقيمة رقمية (مثل 50 أو 150.5). إذا لم يُذكر مبلغ ضع 0.
+   - "type": "expense" أو "income" (المصروف هو الافتراضي، والدخل للمعاملات مثل: استلمت، راتب، قبضت، مكسب، تحويل لي).
+   - "description": وصف واضح ونظيف للمعاملة (اسم المكان أو السلعة أو الغرض مثل: "سوبرماركت"، "بنزين"، "قهوة") بدون إضافة كلمات زائدة مثل "صرفت" أو "دفعت". إذا لم يذكر المتحدث وصفًا محددًا، اتركه "" (نص فارغ).
+   - "date": تاريخ المعاملة بصيغة "YYYY-MM-DD" إذا ذكر تاريخ معين فقط، أو null إذا لم يذكر تاريخ محدد.
 
+تنبيه هام جداً:
+- لا تقم بتخمين أو وضع أي حقل للفئات (Categories). سيتم تحديد الفئات تلقائياً بواسطة نظام الحسابات الخاص بنا.
+- أعد النتيجة كـ JSON فقط (بدون أي علامات markdown أو شرح إضافي) بالشكل التالي:
+{
+  "transcript": "النص المنطوق في التسجيل",
+  "transactions": [
+    {
+      "amount": 150,
+      "type": "expense",
+      "description": "سوبرماركت",
+      "date": null
+    }
+  ]
+}`;
+
+function buildParsedVoiceTransactions(
+  cleanedJson: string,
+  fallbackRawText: string,
+  categories: Record<string, Category>,
+  transactions: any[],
+  budgets: any[],
+): { transactions: ParsedTransaction[]; transcript: string } {
   let extractedItems: Array<{
     amount?: number | string;
     type?: string;
-    description?: string;
+    description?: string | null;
     date?: string | null;
   }> = [];
+  let aiTranscript = "";
 
   try {
-    const parsedJson = JSON.parse(cleaned);
+    const parsedJson = JSON.parse(cleanedJson);
+    if (typeof parsedJson.transcript === "string") {
+      aiTranscript = parsedJson.transcript.trim();
+    }
     if (Array.isArray(parsedJson.transactions)) {
       extractedItems = parsedJson.transactions;
     } else if (Array.isArray(parsedJson.items)) {
@@ -748,14 +973,15 @@ export async function parseVoiceWithAI(
       extractedItems = [parsedJson];
     }
   } catch (parseErr) {
-    console.error("[AIService] Failed to parse JSON from AI response:", cleaned);
+    console.error("[AIService] Failed to parse JSON from AI response:", cleanedJson);
     throw new Error("Failed to interpret AI response as transactions");
   }
 
   if (extractedItems.length === 0) {
-    throw new Error("AI could not detect any transactions in the transcript");
+    throw new Error("AI could not detect any transactions in the recording");
   }
 
+  const effectiveRawText = aiTranscript || fallbackRawText;
   const resultList: ParsedTransaction[] = [];
   const budgetsList = Array.isArray(budgets) ? budgets : Object.values(budgets);
 
@@ -763,10 +989,13 @@ export async function parseVoiceWithAI(
     const rawAmt = typeof item.amount === "number" ? item.amount : parseFloat(String(item.amount || "0"));
     const amount = isNaN(rawAmt) ? 0 : rawAmt;
     const type: TransactionType = item.type === "income" ? "income" : "expense";
-    const description = (item.description || "").trim() || rawText.trim();
+    const explicitDescription = (item.description || "").trim();
 
     // Category detection: strictly through local category algorithm, NOT the AI!
-    const categoryId = detectCategory(description, categories, transactions);
+    const categoryLookupText = explicitDescription || effectiveRawText;
+    const categoryId = detectCategory(categoryLookupText, categories, transactions);
+    const categoryName = categoryId ? categories[categoryId]?.name || "" : "";
+    const description = explicitDescription || categoryName;
 
     // Budget matching based on detected category
     let budgetId: string | undefined;
@@ -791,13 +1020,7 @@ export async function parseVoiceWithAI(
       }
     }
 
-    let parsedDate: Date = new Date();
-    if (item.date) {
-      const d = new Date(item.date);
-      if (!isNaN(d.getTime())) {
-        parsedDate = d;
-      }
-    }
+    const parsedDate = parseDatePreservingCurrentTime(item.date);
 
     resultList.push({
       amount,
@@ -807,18 +1030,64 @@ export async function parseVoiceWithAI(
       categoryId,
       budgetId,
       confidence: 0.98,
-      rawText: `${description} ${amount > 0 ? amount : ""}`.trim() || rawText,
+      rawText: `${description} ${amount > 0 ? amount : ""}`.trim() || effectiveRawText,
     });
   }
 
-  return resultList;
+  return {
+    transactions: resultList,
+    transcript: effectiveRawText,
+  };
+}
+
+export async function parseVoiceWithAI(
+  rawText: string,
+  categories: Record<string, Category> = {},
+  transactions: any[] = [],
+  budgets: any[] = []
+): Promise<ParsedTransaction[]> {
+  const online = await isOnline();
+  if (!online) {
+    throw new Error("No internet connection for AI enhancement");
+  }
+
+  const userPrompt = `حلل هذا النص الصوتي واستخرج المعاملات المالية منه:\n\n"${rawText}"`;
+  const content = await callChatModel(VOICE_ANALYSIS_SYSTEM_PROMPT, userPrompt);
+  const cleaned = cleanJsonContent(content);
+  return buildParsedVoiceTransactions(cleaned, rawText, categories, transactions, budgets).transactions;
+}
+
+export async function parseVoiceAudioWithAI(
+  audioUri: string,
+  categories: Record<string, Category> = {},
+  transactions: any[] = [],
+  budgets: any[] = [],
+  fallbackTranscript = ""
+): Promise<VoiceAudioAIResult> {
+  const online = await isOnline();
+  if (!online) {
+    throw new Error("No internet connection for AI voice analysis");
+  }
+
+  const preparedAudio = await prepareVoiceAudio(audioUri);
+  const userPrompt =
+    "استمع للتسجيل الصوتي المرفق واستخرج النص المنطوق وكل المعاملات المالية المذكورة فيه بدقة.";
+  const content = await callChatModel(
+    VOICE_AUDIO_ANALYSIS_SYSTEM_PROMPT,
+    userPrompt,
+    preparedAudio
+  );
+  const cleaned = cleanJsonContent(content);
+  return buildParsedVoiceTransactions(cleaned, fallbackTranscript, categories, transactions, budgets);
 }
 
 export const AIService = {
   isOnline,
   prepareReceiptImage,
+  prepareVoiceAudio,
   parseWithAI,
   parseVoiceWithAI,
+  parseVoiceAudioWithAI,
   parseReceiptWithAI,
   parseReceiptImageWithAI,
   isReceiptMetadataOrTotal,

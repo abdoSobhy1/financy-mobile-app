@@ -48,7 +48,7 @@ export function VoiceEntryEditorModal({ editingIndex, setEditingIndex, parsedTra
           style={[styles.input, { backgroundColor: colors.surfaceVariant, color: colors.onBackground }]}
           value={editData.description}
           onChangeText={(t) => setEditData((prev) => ({ ...prev, description: t }))}
-          placeholder="What did you buy?"
+          placeholder="Optional — defaults to category name"
           placeholderTextColor={colors.onSurfaceVariant + "88"}
         />
 

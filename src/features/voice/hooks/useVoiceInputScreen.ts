@@ -17,12 +17,20 @@ type NavigationProp = StackNavigationProp<TransactionStackParamList>;
 type VoiceInputRouteProp = RouteProp<TransactionStackParamList, "VoiceInput">;
 
 const SILENCE_TIMEOUT_MS = 4500;
-
 const INITIAL_SILENCE_TIMEOUT_MS = 10000;
+const AUDIO_END_WAIT_MS = 650;
+
+function supportsAudioRecording(): boolean {
+  try {
+    const mod = ExpoSpeechRecognitionModule as any;
+    return typeof mod?.supportsRecording === "function" && Boolean(mod.supportsRecording());
+  } catch {
+    return false;
+  }
+}
 
 /** Owns screen state and actions; rendering stays in VoiceInputScreen. */
 export function useVoiceInputScreen() {
-
   const navigation = useNavigation<NavigationProp>();
   const route = useRoute<VoiceInputRouteProp>();
   const existingTransactions = (route.params as any)?.existingTransactions || [];
@@ -31,6 +39,7 @@ export function useVoiceInputScreen() {
   const [transcript, setTranscript] = useState("");
   const [isOffline, setIsOffline] = useState(false);
 
+  const categoriesMap = useSelector((state: RootState) => state.categories.items);
   const categories = useSelector(selectAllCategories);
   const budgetsMap = useSelector((state: RootState) => state.budgets.items);
   const budgets = Object.values(budgetsMap);
@@ -40,8 +49,14 @@ export function useVoiceInputScreen() {
   const transcriptRef = useRef("");
   const finalizedSegmentsRef = useRef("");
   const interimSegmentRef = useRef("");
+  const audioUriRef = useRef<string | null>(null);
+  const audioEndedRef = useRef(false);
+  const recordingEnabledRef = useRef(false);
+  const pendingProcessRef = useRef(false);
+  const isProcessingRef = useRef(false);
   const isNavigatingRef = useRef(false);
   const silenceTimeoutRef = useRef<any>(null);
+  const audioWaitTimeoutRef = useRef<any>(null);
 
   // Animation values
   const pulseAnim = useSharedValue(1);
@@ -52,38 +67,108 @@ export function useVoiceInputScreen() {
   const fifthBar = useSharedValue(8);
   const barHeights = [firstBar, secondBar, thirdBar, fourthBar, fifthBar];
 
-  const processTranscript = async (finalTranscript: string) => {
-    if (isNavigatingRef.current) return;
+  const clearSilenceTimeout = () => {
+    if (silenceTimeoutRef.current) {
+      clearTimeout(silenceTimeoutRef.current);
+      silenceTimeoutRef.current = null;
+    }
+  };
 
-    stopAnimations();
+  const clearAudioWaitTimeout = () => {
+    if (audioWaitTimeoutRef.current) {
+      clearTimeout(audioWaitTimeoutRef.current);
+      audioWaitTimeoutRef.current = null;
+    }
+  };
+
+  const processRecording = () => {
+    if (isNavigatingRef.current || isProcessingRef.current) return;
+
+    pendingProcessRef.current = false;
     clearSilenceTimeout();
+    clearAudioWaitTimeout();
+    stopAnimations();
 
-    const textToProcess = finalTranscript.trim();
+    const textToProcess = transcriptRef.current.trim();
+    const audioUri = audioUriRef.current;
+
+    if (!audioUri && !textToProcess) {
+      if (existingTransactions.length > 0) {
+        isNavigatingRef.current = true;
+        navigation.replace("VoiceVerify", { parsedTransactions: existingTransactions });
+      } else {
+        isNavigatingRef.current = true;
+        navigation.goBack();
+      }
+      return;
+    }
+
+    isProcessingRef.current = true;
+
+    // Default: parse locally for instant results, and pass audioUri to VoiceVerify
+    // so tapping "Re-parse with AI" sends the actual recording to Gemini Cloud.
     if (textToProcess) {
       isNavigatingRef.current = true;
       const categoriesList = categories.map((c) => ({ id: c.id, name: c.name }));
       const parsed = parseVoiceInput(textToProcess, categoriesList, undefined, budgets, transactions);
 
       if (parsed && parsed.length > 0) {
-        // Merge with any existing transactions passed from VoiceVerify
-        // Always use replace to keep a flat navigation stack
-        const merged = [...existingTransactions, ...parsed];
-        navigation.replace("VoiceVerify", { parsedTransactions: merged, rawText: textToProcess });
-        return;
-      } else {
-        // Fallback: create draft transaction with transcribed description so user input is never lost
-        const fallbackTx: ParsedTransaction = {
-          amount: 0,
-          type: "expense",
-          description: textToProcess,
-          date: new Date(),
-          confidence: 0.5,
+        const normalizedParsed = parsed.map((tx) => ({
+          ...tx,
+          description:
+            tx.description?.trim() ||
+            (tx.categoryId ? categoriesMap[tx.categoryId]?.name : "") ||
+            "",
+        }));
+        const merged = [...existingTransactions, ...normalizedParsed];
+        navigation.replace("VoiceVerify", {
+          parsedTransactions: merged,
+          source: "voice",
           rawText: textToProcess,
-        };
-        const merged = [...existingTransactions, fallbackTx];
-        navigation.replace("VoiceVerify", { parsedTransactions: merged, rawText: textToProcess });
+          audioUri: audioUri || undefined,
+          parsedByAI: false,
+        });
         return;
       }
+
+      const fallbackTx: ParsedTransaction = {
+        amount: 0,
+        type: "expense",
+        description: textToProcess,
+        date: new Date(),
+        confidence: 0.5,
+        rawText: textToProcess,
+      };
+      const merged = [...existingTransactions, fallbackTx];
+      navigation.replace("VoiceVerify", {
+        parsedTransactions: merged,
+        source: "voice",
+        rawText: textToProcess,
+        audioUri: audioUri || undefined,
+        parsedByAI: false,
+      });
+      return;
+    }
+
+    // Recording exists even if local STT produced no transcript: user can press "Re-parse with AI"
+    if (audioUri) {
+      isNavigatingRef.current = true;
+      const draftTx: ParsedTransaction = {
+        amount: 0,
+        type: "expense",
+        description: "",
+        date: new Date(),
+        confidence: 0.2,
+        rawText: "",
+      };
+      navigation.replace("VoiceVerify", {
+        parsedTransactions: [...existingTransactions, draftTx],
+        source: "voice",
+        rawText: "",
+        audioUri,
+        parsedByAI: false,
+      });
+      return;
     }
 
     if (existingTransactions.length > 0) {
@@ -95,11 +180,21 @@ export function useVoiceInputScreen() {
     }
   };
 
-  const clearSilenceTimeout = () => {
-    if (silenceTimeoutRef.current) {
-      clearTimeout(silenceTimeoutRef.current);
-      silenceTimeoutRef.current = null;
+  const scheduleProcessAfterAudioEnd = () => {
+    if (isNavigatingRef.current || isProcessingRef.current) return;
+    pendingProcessRef.current = true;
+
+    if (!recordingEnabledRef.current || audioEndedRef.current) {
+      processRecording();
+      return;
     }
+
+    clearAudioWaitTimeout();
+    audioWaitTimeoutRef.current = setTimeout(() => {
+      if (pendingProcessRef.current && !isProcessingRef.current) {
+        processRecording();
+      }
+    }, AUDIO_END_WAIT_MS);
   };
 
   const resetSilenceTimeout = (durationMs = SILENCE_TIMEOUT_MS) => {
@@ -114,12 +209,29 @@ export function useVoiceInputScreen() {
     resetSilenceTimeout(INITIAL_SILENCE_TIMEOUT_MS);
   });
 
+  useSpeechRecognitionEvent("audiostart", (event: any) => {
+    if (event?.uri) {
+      audioUriRef.current = event.uri;
+    }
+  });
+
+  useSpeechRecognitionEvent("audioend", (event: any) => {
+    if (event?.uri) {
+      audioUriRef.current = event.uri;
+    }
+    audioEndedRef.current = true;
+    if (pendingProcessRef.current) {
+      clearAudioWaitTimeout();
+      processRecording();
+    }
+  });
+
   useSpeechRecognitionEvent("end", () => {
     setIsListening(false);
     clearSilenceTimeout();
     stopAnimations();
-    if (transcriptRef.current.trim()) {
-      processTranscript(transcriptRef.current);
+    if (transcriptRef.current.trim() || audioUriRef.current || pendingProcessRef.current) {
+      scheduleProcessAfterAudioEnd();
     }
   });
 
@@ -127,15 +239,12 @@ export function useVoiceInputScreen() {
     const incomingRaw = event.results[0]?.transcript || "";
     const incoming = incomingRaw.trim();
     if (!incoming) {
-      // Do not wipe or reset state if recognizer emits an empty result
       return;
     }
 
     const isFinal = Boolean(event.isFinal);
     const finalized = finalizedSegmentsRef.current.trim();
 
-    // Determine if incoming transcript is cumulative (iOS / some engines where whole speech is returned)
-    // or segmented (Android continuous EXTRA_SEGMENTED_SESSION where each segment returns only new words)
     const normalizedFinal = finalized.replace(/[.,!?:;،؟\s]+$/, "").trim();
     const isCumulative =
       normalizedFinal.length > 0 &&
@@ -146,7 +255,6 @@ export function useVoiceInputScreen() {
     let currentFullText = "";
 
     if (isCumulative) {
-      // Cumulative stream: incoming already contains previous speech
       currentFullText = incoming;
       if (isFinal) {
         finalizedSegmentsRef.current = incoming;
@@ -155,7 +263,6 @@ export function useVoiceInputScreen() {
         interimSegmentRef.current = incoming;
       }
     } else {
-      // Segmented stream: incoming covers only the new segment and must be appended to finalized speech
       if (isFinal) {
         const updatedFinalized = finalized ? `${finalized} ${incoming}` : incoming;
         finalizedSegmentsRef.current = updatedFinalized;
@@ -170,26 +277,26 @@ export function useVoiceInputScreen() {
     transcriptRef.current = currentFullText;
     setTranscript(currentFullText);
 
-    // Reset silence timeout whenever we receive new recognized speech
     resetSilenceTimeout(SILENCE_TIMEOUT_MS);
   });
 
   useSpeechRecognitionEvent("error", (event) => {
     console.warn("Speech recognition error:", event.error, event.message);
 
-    // If speech was already captured, do not discard it on error (e.g. timeout or network)
-    if (transcriptRef.current.trim()) {
+    if (transcriptRef.current.trim() || audioUriRef.current) {
       setIsListening(false);
       clearSilenceTimeout();
       stopAnimations();
-      processTranscript(transcriptRef.current);
+      scheduleProcessAfterAudioEnd();
       return;
     }
 
-    // If online recognition failed due to network before any speech, fallback to on-device offline recognition
     if (event.error === "network" && !isOffline) {
       setIsOffline(true);
       try {
+        const canRecord = supportsAudioRecording();
+        recordingEnabledRef.current = canRecord;
+        audioEndedRef.current = false;
         ExpoSpeechRecognitionModule.start({
           lang: "ar-EG",
           interimResults: true,
@@ -197,12 +304,13 @@ export function useVoiceInputScreen() {
           continuous: true,
           requiresOnDeviceRecognition: true,
           addsPunctuation: true,
+          ...(canRecord ? { recordingOptions: { persist: true } } : {}),
           androidIntentOptions: {
             EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 5000,
             EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 5000,
             EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS: 30000,
           },
-        });
+        } as any);
         return;
       } catch (err) {
         console.warn("Fallback on-device speech recognition failed:", err);
@@ -258,11 +366,18 @@ export function useVoiceInputScreen() {
         return;
       }
 
+      const canRecord = supportsAudioRecording();
+      recordingEnabledRef.current = canRecord;
+      audioUriRef.current = null;
+      audioEndedRef.current = false;
+      pendingProcessRef.current = false;
+      isProcessingRef.current = false;
+      isNavigatingRef.current = false;
+
       setTranscript("");
       transcriptRef.current = "";
       finalizedSegmentsRef.current = "";
       interimSegmentRef.current = "";
-      isNavigatingRef.current = false;
 
       startAnimations();
 
@@ -273,12 +388,13 @@ export function useVoiceInputScreen() {
         continuous: true,
         requiresOnDeviceRecognition: offline,
         addsPunctuation: true,
+        ...(canRecord ? { recordingOptions: { persist: true } } : {}),
         androidIntentOptions: {
           EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 5000,
           EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 5000,
           EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS: 30000,
         },
-      });
+      } as any);
     } catch (error) {
       console.error("[VoiceInput] Start error:", error);
       stopAnimations();
@@ -294,26 +410,26 @@ export function useVoiceInputScreen() {
       } catch (e) { }
       stopAnimations();
       clearSilenceTimeout();
+      clearAudioWaitTimeout();
     };
   }, [startListening]);
 
   const handleStop = async () => {
     clearSilenceTimeout();
+    pendingProcessRef.current = true;
     try {
       await ExpoSpeechRecognitionModule.stop();
     } catch (e) { }
-    processTranscript(transcriptRef.current);
+    scheduleProcessAfterAudioEnd();
   };
 
   const handleContentPress = () => {
     if (isListening) {
       handleStop();
+    } else if (transcriptRef.current.trim() || audioUriRef.current) {
+      scheduleProcessAfterAudioEnd();
     } else {
-      if (transcriptRef.current.trim()) {
-        processTranscript(transcriptRef.current);
-      } else {
-        startListening();
-      }
+      startListening();
     }
   };
 
@@ -321,12 +437,16 @@ export function useVoiceInputScreen() {
     transform: [{ scale: pulseAnim.value }],
     opacity: 1.2 - pulseAnim.value,
   }));
+
   const handleClose = () => {
     isNavigatingRef.current = true;
+    pendingProcessRef.current = false;
     transcriptRef.current = "";
     finalizedSegmentsRef.current = "";
     interimSegmentRef.current = "";
+    audioUriRef.current = null;
     clearSilenceTimeout();
+    clearAudioWaitTimeout();
     try {
       ExpoSpeechRecognitionModule.stop();
     } catch (e) { }
@@ -344,7 +464,7 @@ export function useVoiceInputScreen() {
     isOffline,
     barHeights,
     handleContentPress,
-    ringAnimStyle
+    ringAnimStyle,
   };
 }
 

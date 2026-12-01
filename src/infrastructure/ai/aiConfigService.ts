@@ -173,15 +173,73 @@ export async function testAIConnection(
   const { provider, apiKey } = config;
 
   if (provider === "gemini" && !apiKey?.trim()) {
-    try {
-      const { testHostedGeminiConnection } = require("./geminiGateway");
-      return await testHostedGeminiConnection(config.model || "gemini-3.6-flash");
-    } catch (err: any) {
-      const message = err.code === "unauthenticated"
-        ? "Sign in to use hosted Gemini, or add your own Gemini API key."
-        : err.message || "Hosted Gemini is unavailable. Check the Cloudflare Worker deployment.";
-      return { success: false, message };
+    const preferred = config.model ? config.model.toLowerCase().trim() : "gemini-3.6-flash";
+    const available = await getAvailableGeminiModels(preferred);
+    const candidates = available.length > 0 ? available : [preferred];
+    const { testHostedGeminiConnection } = require("./geminiGateway");
+
+    let lastErr = "";
+    for (let i = 0; i < candidates.length; i += 1) {
+      const remainingModels = candidates.slice(i);
+      const currentModel = remainingModels[0];
+      try {
+        const res = await testHostedGeminiConnection(remainingModels);
+        if (Array.isArray(res.rateLimitedModels)) {
+          for (const limited of res.rateLimitedModels) {
+            await markModelRateLimited(limited, "Quota exceeded (429)");
+          }
+        }
+        const activeModel = res.model || currentModel;
+        await recordModelSuccess(activeModel);
+        const isDevOwner = isInfiniteOcrUserSync();
+        const fallbackNote = activeModel !== preferred ? ` (Auto-fallback from ${preferred})` : "";
+        return {
+          success: true,
+          message: isDevOwner
+            ? `Hosted Google Gemini connected successfully! 🚀\nUsing: ${activeModel}${fallbackNote}`
+            : "Hosted Google Gemini connection successful! 🚀",
+        };
+      } catch (err: any) {
+        if (Array.isArray(err.details?.rateLimitedModels)) {
+          for (const limited of err.details.rateLimitedModels) {
+            await markModelRateLimited(
+              limited,
+              err.details?.rateLimitReasons?.[limited] || err.message,
+            );
+          }
+          return {
+            success: false,
+            message: err.message || "Hosted Gemini is unavailable. Check the Cloudflare Worker deployment.",
+          };
+        }
+        const isModelRateLimit = err.code === "resource-exhausted" && err.details?.model === currentModel;
+        if (isModelRateLimit) {
+          await markModelRateLimited(currentModel, err.message);
+        }
+        if (err.code === "unauthenticated") {
+          return {
+            success: false,
+            message: "Sign in to use hosted Gemini, or add your own Gemini API key.",
+          };
+        }
+        if (err.code === "resource-exhausted" && !isModelRateLimit) {
+          return { success: false, message: err.message || "Daily hosted AI limit reached." };
+        }
+        lastErr = err.message || "Hosted Gemini is unavailable.";
+        const canRetryNext =
+          isModelRateLimit ||
+          err.code === "unavailable" ||
+          err.code === "deadline-exceeded" ||
+          err.code === "upstream-error";
+        if (!canRetryNext) {
+          return { success: false, message: lastErr };
+        }
+      }
     }
+    return {
+      success: false,
+      message: lastErr || "Hosted Gemini is unavailable. Check the Cloudflare Worker deployment.",
+    };
   }
 
   if (!apiKey || !apiKey.trim()) {
@@ -190,37 +248,48 @@ export async function testAIConnection(
 
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
 
     if (provider === "gemini") {
+      clearTimeout(timeoutId);
       const preferred = config.model ? config.model.toLowerCase().trim() : "gemini-3.6-flash";
       const available = await getAvailableGeminiModels(preferred);
       const candidates = available.length > 0 ? available : [preferred];
 
       let lastErr = "";
       for (const model of candidates) {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 8000);
+        const modelController = new AbortController();
+        const modelTimeoutId = setTimeout(() => modelController.abort(), 15000);
         try {
+          const generationConfig: Record<string, unknown> = {
+            temperature: 0,
+            maxOutputTokens: 16,
+          };
+          if (model.startsWith("gemini-3")) {
+            generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+          } else if (model.startsWith("gemini-2.5")) {
+            generationConfig.thinkingConfig = { thinkingBudget: 0 };
+          }
           const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey.trim()}`;
           const res = await fetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               contents: [{ parts: [{ text: "Respond with the word OK." }] }],
+              generationConfig,
             }),
-            signal: controller.signal,
+            signal: modelController.signal,
           });
-          clearTimeout(timeoutId);
-          const data = await res.json();
+          clearTimeout(modelTimeoutId);
+          const data = await res.json().catch(() => ({}));
           if (!res.ok) {
             const err = data.error?.message || `HTTP ${res.status}`;
             if (isRateLimitError(res.status, data.error, err)) {
               await markModelRateLimited(model, err);
-              lastErr = `${model} daily quota reached`;
+              lastErr = `${model} quota reached`;
               continue; // Try next fallback model
             }
-            lastErr = `${model} error: ${err}`;
+            lastErr = `${model} error (${res.status}): ${err}`;
             continue;
           }
           await recordModelSuccess(model);
@@ -233,7 +302,7 @@ export async function testAIConnection(
               : "Google Gemini connection successful! 🚀",
           };
         } catch (err: any) {
-          clearTimeout(timeoutId);
+          clearTimeout(modelTimeoutId);
           lastErr = err.name === "AbortError" ? `${model} timed out` : err.message || "Network error";
         }
       }

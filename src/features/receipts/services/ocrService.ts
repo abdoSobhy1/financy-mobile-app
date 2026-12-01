@@ -84,6 +84,7 @@ export interface OcrReceiptResult {
   confidence: number;
   isMultiEntry?: boolean;
   isInstaPay?: boolean;
+  parsedByAI?: boolean;
   debugReport?: OcrDebugReport;
 }
 
@@ -1229,82 +1230,75 @@ export async function scanReceiptFile(
     asset.mimeType.startsWith("image/") ||
     /\.(jpg|jpeg|png|webp|bmp)$/i.test(asset.name || asset.uri);
 
-  // Priority 1: If online and an AI API key is configured, send the resized image directly to Gemini Vision!
-  // It caps at 1080w / 1920h max while strictly preserving aspect ratio.
-  let hostedVisionFailed = false;
+  const canAttemptCloudAI = async () => {
+    const online = await AIService.isOnline();
+    if (!online) return false;
+    const config = await getAIConfig();
+    const hasGeminiGateway = config.provider === "gemini" && !config.apiKey;
+    const hasPersonalKey = Boolean(config.apiKey && config.apiKey.trim().length > 5);
+    if (!hasGeminiGateway && !hasPersonalKey) return false;
+    if (config.provider === "gemini") {
+      return await canUseGemini();
+    }
+    return true;
+  };
+
+  // Priority 1 (Default): Send receipt images directly to Gemini Vision API!
+  let visionAttemptFailed = false;
   if (isImage) {
-    let usedHostedVision = false;
     try {
-      const online = await AIService.isOnline();
-      const config = await getAIConfig();
-      const hasGeminiGateway = config.provider === "gemini" && !config.apiKey;
-      const hasPersonalKey = Boolean(config.apiKey && config.apiKey.trim().length > 5);
-      if (online && (hasGeminiGateway || hasPersonalKey) && await canUseGemini()) {
-        usedHostedVision = hasGeminiGateway;
+      if (await canAttemptCloudAI()) {
         geminiRequestMade = true;
-        let visionResult: OcrReceiptResult;
-        try {
-          visionResult = await AIService.parseReceiptImageWithAI(asset.uri, categories);
-        } finally {
-          await markQuotaConsumed();
-        }
+        const visionResult = await AIService.parseReceiptImageWithAI(asset.uri, categories);
         const hasRecognizedItems = Boolean(visionResult?.items?.length);
         const hasRecognizedAmount = Number.isFinite(visionResult?.amount) && (visionResult?.amount || 0) > 0;
         if (visionResult && (hasRecognizedItems || hasRecognizedAmount)) {
-          return visionResult;
+          await markQuotaConsumed();
+          return {
+            ...visionResult,
+            date: new Date(),
+            parsedByAI: true,
+          };
         }
       }
     } catch (visionErr) {
-      hostedVisionFailed = usedHostedVision;
+      visionAttemptFailed = true;
       console.warn("[OCRService] Vision AI scan failed, falling back to local OCR:", visionErr);
     }
   }
 
-  // Priority 2: Local on-device OCR + regex parser (Offline fallback)
+  // Priority 2: Extract text locally (needed for non-image documents or offline/AI fallback)
   const rawText = await extractTextFromFile(asset);
-  let result = parseReceiptText(rawText, categories, asset.name);
 
-  // Priority 3: Hybrid Cloud AI Text Fallback
-  // If local regex confidence is low, or multi-item lines exist that regex couldn't decipher
-  const hasMultiplePriceLines =
-    rawText.split(/\r?\n/).filter((l) => /\d/.test(l)).length >= 3;
-  const needsAIFallback =
-    !result.isInstaPay &&
-    (result.confidence < 0.65 ||
-      ((!result.items || result.items.length <= 1) && hasMultiplePriceLines) ||
-      (result.debugReport &&
-        result.debugReport.unrecognizedLinesCount >= 4 &&
-        result.debugReport.unrecognizedLinesCount > (result.items?.length || 0)));
-
-  if (needsAIFallback && !hostedVisionFailed && !geminiRequestMade) {
+  // For non-image documents (e.g. PDF/text), still default to Cloud AI API first when available
+  if (!isImage && !visionAttemptFailed && !geminiRequestMade && rawText.trim().length > 0) {
     try {
-      const isNetOnline = await AIService.isOnline();
-      if (isNetOnline && await canUseGemini()) {
+      if (await canAttemptCloudAI()) {
         geminiRequestMade = true;
-        let aiReceipt: OcrReceiptResult | null;
-        try {
-          aiReceipt = await AIService.parseReceiptWithAI(rawText, categories);
-        } finally {
+        const aiReceipt = await AIService.parseReceiptWithAI(rawText, categories);
+        const hasRecognizedItems = Boolean(aiReceipt?.items?.length);
+        const hasRecognizedAmount = Number.isFinite(aiReceipt?.amount) && (aiReceipt?.amount || 0) > 0;
+        if (aiReceipt && (hasRecognizedItems || hasRecognizedAmount)) {
           await markQuotaConsumed();
-        }
-        if (aiReceipt && aiReceipt.items && aiReceipt.items.length > 0) {
-          result = aiReceipt;
-        } else if (aiReceipt && aiReceipt.amount) {
-          result = {
-            ...result,
-            amount: aiReceipt.amount,
-            description: aiReceipt.description || result.description,
-            date: aiReceipt.date || result.date,
-            confidence: Math.max(result.confidence, aiReceipt.confidence),
+          return {
+            ...aiReceipt,
+            date: new Date(),
+            parsedByAI: true,
           };
         }
       }
     } catch (e) {
-      console.warn("[OCRService] Hybrid AI fallback skipped:", e);
+      console.warn("[OCRService] Cloud AI document parse failed, falling back to local OCR:", e);
     }
   }
 
-  return result;
+  // Fallback: Local on-device OCR + regex parser
+  const result = parseReceiptText(rawText, categories, asset.name);
+  return {
+    ...result,
+    date: new Date(),
+    parsedByAI: false,
+  };
 }
 
 export function generateItemizedNote(items: OcrReceiptItem[]): string {

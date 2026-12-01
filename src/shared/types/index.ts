@@ -257,6 +257,8 @@ export type TransactionStackParamList = {
     };
     rawText?: string;
     imageUri?: string;
+    audioUri?: string;
+    parsedByAI?: boolean;
   };
 };
 

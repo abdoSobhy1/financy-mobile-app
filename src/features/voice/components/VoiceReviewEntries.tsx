@@ -16,6 +16,9 @@ interface VoiceReviewEntriesProps {
   itemsSum: VoiceVerifyScreenController["itemsSum"];
   discount: VoiceVerifyScreenController["discount"];
   rawText: VoiceVerifyScreenController["rawText"];
+  imageUri: VoiceVerifyScreenController["imageUri"];
+  audioUri: VoiceVerifyScreenController["audioUri"];
+  isAiParsed: VoiceVerifyScreenController["isAiParsed"];
   handleEnhanceWithAI: VoiceVerifyScreenController["handleEnhanceWithAI"];
   isEnhancingAI: VoiceVerifyScreenController["isEnhancingAI"];
   categoriesMap: VoiceVerifyScreenController["categoriesMap"];
@@ -26,7 +29,7 @@ interface VoiceReviewEntriesProps {
   setEditingIndex: VoiceVerifyScreenController["setEditingIndex"];
 
 }
-export function VoiceReviewEntries({ source, parsedTransactions, summary, totalAmount, itemsSum, discount, rawText, handleEnhanceWithAI, isEnhancingAI, categoriesMap, handleEdit, handleRemove, handleAddAnotherVoice, setEditData, setEditingIndex }: VoiceReviewEntriesProps) {
+export function VoiceReviewEntries({ source, parsedTransactions, summary, totalAmount, itemsSum, discount, rawText, imageUri, audioUri, isAiParsed, handleEnhanceWithAI, isEnhancingAI, categoriesMap, handleEdit, handleRemove, handleAddAnotherVoice, setEditData, setEditingIndex }: VoiceReviewEntriesProps) {
   const { colors, typography } = useAppTheme();
 
   return (<ScrollView contentContainerStyle={styles.scrollContent}>
@@ -85,8 +88,8 @@ export function VoiceReviewEntries({ source, parsedTransactions, summary, totalA
           ) : null}
         </View>
 
-        {/* Re-parse with AI Action */}
-        {rawText ? (
+        {/* Re-parse with AI Action (hidden if result already came from AI) */}
+        {!isAiParsed && (imageUri || rawText) ? (
           <TouchableOpacity
             style={[
               styles.inspectBtn,
@@ -117,7 +120,7 @@ export function VoiceReviewEntries({ source, parsedTransactions, summary, totalA
     )}
 
     {/* Voice Spoken Transcript & AI Re-parse Banner */}
-    {source === "voice" && (rawText || parsedTransactions.length > 0) && (
+    {source === "voice" && (rawText || (!isAiParsed && (audioUri || parsedTransactions.length > 0))) && (
       <Card
         variant="elevated"
         style={StyleSheet.flatten([
@@ -134,7 +137,7 @@ export function VoiceReviewEntries({ source, parsedTransactions, summary, totalA
           <View style={styles.dateBadge}>
             <Ionicons name="sparkles-outline" size={14} color={colors.primary} />
             <Text style={[typography.label, { color: colors.primary, marginLeft: 4, fontWeight: "600" }]}>
-              Gemini AI
+              {isAiParsed ? "Parsed by Gemini AI" : "Gemini AI"}
             </Text>
           </View>
         </View>
@@ -143,39 +146,41 @@ export function VoiceReviewEntries({ source, parsedTransactions, summary, totalA
           <Text
             style={[
               typography.bodyMedium,
-              { color: colors.onSurface, marginTop: 10, marginBottom: 12, lineHeight: 22, fontStyle: "italic" },
+              { color: colors.onSurface, marginTop: 10, marginBottom: isAiParsed ? 4 : 12, lineHeight: 22, fontStyle: "italic" },
             ]}>
             "{rawText}"
           </Text>
         ) : null}
 
-        <TouchableOpacity
-          style={[
-            styles.inspectBtn,
-            {
-              backgroundColor: colors.primaryContainer,
-              marginTop: rawText ? 0 : 8,
-              justifyContent: "center",
-              paddingHorizontal: 14,
-              paddingVertical: 10,
-              borderRadius: 10,
-            },
-          ]}
-          onPress={handleEnhanceWithAI}
-          disabled={isEnhancingAI}>
-          {isEnhancingAI ? (
-            <ActivityIndicator size="small" color={colors.onPrimaryContainer} />
-          ) : (
-            <Ionicons name="sparkles" size={18} color={colors.onPrimaryContainer} />
-          )}
-          <Text
+        {!isAiParsed && (audioUri || rawText || parsedTransactions.length > 0) ? (
+          <TouchableOpacity
             style={[
-              typography.label,
-              { color: colors.onPrimaryContainer, fontWeight: "700", marginLeft: 8 },
-            ]}>
-            {isEnhancingAI ? "Analyzing with Gemini AI..." : "Re-parse with AI"}
-          </Text>
-        </TouchableOpacity>
+              styles.inspectBtn,
+              {
+                backgroundColor: colors.primaryContainer,
+                marginTop: rawText ? 0 : 8,
+                justifyContent: "center",
+                paddingHorizontal: 14,
+                paddingVertical: 10,
+                borderRadius: 10,
+              },
+            ]}
+            onPress={handleEnhanceWithAI}
+            disabled={isEnhancingAI}>
+            {isEnhancingAI ? (
+              <ActivityIndicator size="small" color={colors.onPrimaryContainer} />
+            ) : (
+              <Ionicons name="sparkles" size={18} color={colors.onPrimaryContainer} />
+            )}
+            <Text
+              style={[
+                typography.label,
+                { color: colors.onPrimaryContainer, fontWeight: "700", marginLeft: 8 },
+              ]}>
+              {isEnhancingAI ? "Analyzing with Gemini AI..." : "Re-parse with AI"}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
       </Card>
     )}
 
@@ -228,7 +233,7 @@ export function VoiceReviewEntries({ source, parsedTransactions, summary, totalA
                 <Text
                   style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "600" }]}
                   numberOfLines={2}>
-                  {tx.description || "Item"}
+                  {tx.description?.trim() || category?.name || "Item"}
                 </Text>
 
                 {/* Quantity & Unit Price details */}

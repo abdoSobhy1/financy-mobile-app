@@ -5,13 +5,36 @@ interface GatewayErrorBody {
   error?: string;
   message?: string;
   model?: string;
+  upstreamStatus?: number;
+  rateLimitedModels?: string[];
+  rateLimitReasons?: Record<string, string>;
+}
+
+export interface GeminiGatewayErrorDetails {
+  model?: string;
+  upstreamStatus?: number;
+  rateLimitedModels?: string[];
+  rateLimitReasons?: Record<string, string>;
+}
+
+export interface HostedGeminiGenerateResponse {
+  text: string;
+  model?: string;
+  rateLimitedModels?: string[];
+}
+
+export interface HostedGeminiTestResponse {
+  success: boolean;
+  message: string;
+  model?: string;
+  rateLimitedModels?: string[];
 }
 
 export class GeminiGatewayError extends Error {
   code: string;
-  details?: { model?: string };
+  details?: GeminiGatewayErrorDetails;
 
-  constructor(message: string, code: string, details?: { model?: string }) {
+  constructor(message: string, code: string, details?: GeminiGatewayErrorDetails) {
     super(message);
     this.name = "GeminiGatewayError";
     this.code = code;
@@ -19,7 +42,7 @@ export class GeminiGatewayError extends Error {
   }
 }
 
-async function callWorker<T>(body: object): Promise<T> {
+async function callWorker<T>(body: object, timeoutMs = 50000): Promise<T> {
   const endpoint = process.env.EXPO_PUBLIC_GEMINI_WORKER_URL?.trim();
   if (!endpoint) {
     throw new GeminiGatewayError(
@@ -41,7 +64,7 @@ async function callWorker<T>(body: object): Promise<T> {
 
   const token = await user.getIdToken();
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 25000);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
     response = await fetch(endpoint, {
@@ -61,23 +84,40 @@ async function callWorker<T>(body: object): Promise<T> {
   } finally {
     clearTimeout(timeoutId);
   }
-  const result = await response.json().catch(() => ({})) as GatewayErrorBody & T;
+  const result = (await response.json().catch(() => ({}))) as GatewayErrorBody & T;
 
   if (!response.ok) {
+    const details: GeminiGatewayErrorDetails = {};
+    if (result.model) details.model = result.model;
+    if (typeof result.upstreamStatus === "number") details.upstreamStatus = result.upstreamStatus;
+    if (Array.isArray(result.rateLimitedModels) && result.rateLimitedModels.length > 0) {
+      details.rateLimitedModels = result.rateLimitedModels;
+    }
+    if (result.rateLimitReasons && typeof result.rateLimitReasons === "object") {
+      details.rateLimitReasons = result.rateLimitReasons;
+    }
     throw new GeminiGatewayError(
-      result.message || "The hosted Gemini request failed.",
-      result.error || "unavailable",
-      result.model ? { model: result.model } : undefined,
+      result.message || `Hosted Gemini request failed (HTTP ${response.status}).`,
+      result.error || (response.status === 504 ? "deadline-exceeded" : "unavailable"),
+      Object.keys(details).length > 0 ? details : undefined,
     );
   }
 
   return result;
 }
 
-export function generateWithHostedGemini(model: string, contents: unknown[]) {
-  return callWorker<{ text: string }>({ action: "generate", model, contents });
+export function generateWithHostedGemini(models: string | string[], contents: unknown[]) {
+  const modelList = Array.isArray(models) ? models : [models];
+  return callWorker<HostedGeminiGenerateResponse>(
+    { action: "generate", model: modelList[0], models: modelList, contents },
+    50000,
+  );
 }
 
-export function testHostedGeminiConnection(model: string) {
-  return callWorker<{ success: boolean; message: string }>({ action: "test", model });
+export function testHostedGeminiConnection(models: string | string[]) {
+  const modelList = Array.isArray(models) ? models : [models];
+  return callWorker<HostedGeminiTestResponse>(
+    { action: "test", model: modelList[0], models: modelList },
+    25000,
+  );
 }

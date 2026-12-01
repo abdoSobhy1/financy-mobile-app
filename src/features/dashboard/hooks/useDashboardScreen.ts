@@ -216,6 +216,7 @@ export function useDashboardScreen() {
 
   const handleScanComplete = useCallback(
     (ocrResult: OcrReceiptResult, assetUri: string) => {
+      const now = new Date();
       const parsedItems: ParsedTransaction[] =
         ocrResult.items && ocrResult.items.length > 0
           ? ocrResult.items.map((it) => ({
@@ -225,7 +226,7 @@ export function useDashboardScreen() {
                 it.quantity && it.quantity > 1
                   ? `${it.quantity}x ${it.name}`
                   : it.name,
-              date: ocrResult.date || new Date(),
+              date: now,
               note: ocrResult.description
                 ? `From: ${ocrResult.description}`
                 : undefined,
@@ -240,8 +241,8 @@ export function useDashboardScreen() {
                 {
                   amount: ocrResult.amount,
                   type: ocrResult.type || "expense",
-                  description: ocrResult.description || "Receipt Purchase",
-                  date: ocrResult.date || new Date(),
+                  description: ocrResult.description || "",
+                  date: now,
                   confidence: ocrResult.confidence || 0.8,
                   rawText: ocrResult.rawText?.slice(0, 50) || "",
                   categoryId: ocrResult.categoryId,
@@ -252,7 +253,7 @@ export function useDashboardScreen() {
       navigation.navigate("VoiceVerify", {
         parsedTransactions: parsedItems.map((item) => ({
           ...item,
-          date: item.date?.toISOString(),
+          date: now.toISOString(),
         })),
         source: "ocr",
         receiptSummary: {
@@ -261,11 +262,12 @@ export function useDashboardScreen() {
           totalAmount: ocrResult.amount,
           itemsSum: ocrResult.itemsSum,
           discount: ocrResult.discount,
-          date: ocrResult.date?.toISOString(),
+          date: now.toISOString(),
           unrecognizedLines: ocrResult.debugReport?.unrecognizedLines,
         },
         rawText: ocrResult.rawText,
         imageUri: assetUri,
+        parsedByAI: Boolean(ocrResult.parsedByAI),
       });
     },
     [navigation],
