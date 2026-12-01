@@ -565,7 +565,7 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    paddingHorizontal: 20,
+    paddingHorizontal: 16,
   },
   topBar: {
     flexDirection: "row",
@@ -770,47 +770,47 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 12,
+    gap: 8,
     paddingTop: 6,
   },
   limitsPill: {
     flex: 1,
-    borderRadius: 20,
+    borderRadius: 18,
     borderWidth: 1,
-    paddingHorizontal: 13,
-    paddingVertical: 9,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
     gap: 2,
   },
   limitsPillTop: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    gap: 5,
   },
   limitsPillTitle: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: "700",
     flexShrink: 1,
   },
   ownerDotPill: {
-    paddingHorizontal: 7,
+    paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 999,
   },
   ownerDotText: {
-    fontSize: 10,
+    fontSize: 9.5,
     fontWeight: "700",
   },
   limitsPillSub: {
-    fontSize: 11,
+    fontSize: 10.5,
   },
   floatingChatPill: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 8,
-    height: 52,
-    paddingHorizontal: 22,
-    borderRadius: 26,
+    gap: 6,
+    height: 46,
+    paddingHorizontal: 15,
+    borderRadius: 23,
     elevation: 4,
     shadowColor: "#000",
     shadowOpacity: 0.25,
@@ -818,7 +818,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 3 },
   },
   floatingChatText: {
-    fontSize: 15.5,
+    fontSize: 14.5,
     fontWeight: "700",
   },
 });

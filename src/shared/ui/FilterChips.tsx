@@ -1,5 +1,5 @@
 import React from "react";
-import { ScrollView, TouchableOpacity, Text, StyleSheet, ViewStyle } from "react-native";
+import { ScrollView, TouchableOpacity, Text, StyleSheet, ViewStyle, View } from "react-native";
 import { useAppTheme } from "../theme/ThemeProvider";
 
 interface FilterChipsProps {
@@ -20,54 +20,62 @@ export const FilterChips: React.FC<FilterChipsProps> = ({
   const { colors, typography } = useAppTheme();
 
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      style={[styles.scrollView, style]}
-      contentContainerStyle={[styles.contentContainer, contentContainerStyle]}
-    >
-      {options.map((f, index) => {
-        const isSelected = selected === f;
-        const isLast = index === options.length - 1;
-        return (
-          <TouchableOpacity
-            key={f}
-            onPress={() => onSelect(f)}
-            activeOpacity={0.75}
-            style={[
-              styles.filterChip,
-              isLast && styles.lastChip,
-              {
-                borderColor: isSelected ? colors.primaryContainer : colors.outlineVariant,
-                backgroundColor: isSelected ? colors.primaryContainer : colors.surface,
-              },
-            ]}
-          >
-            <Text
+    <View style={[styles.wrapper, style]}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.scrollView}
+        contentContainerStyle={[styles.contentContainer, contentContainerStyle]}
+      >
+        {options.map((f, index) => {
+          const isSelected = selected === f;
+          const isLast = index === options.length - 1;
+          return (
+            <TouchableOpacity
+              key={f}
+              onPress={() => onSelect(f)}
+              activeOpacity={0.75}
               style={[
-                typography.bodyMedium,
+                styles.filterChip,
+                isLast && styles.lastChip,
                 {
-                  color: isSelected ? colors.onPrimaryContainer : colors.onSurfaceVariant,
-                  fontWeight: isSelected ? "700" : "500",
+                  borderColor: isSelected ? colors.primaryContainer : colors.outlineVariant,
+                  backgroundColor: isSelected ? colors.primaryContainer : colors.surface,
                 },
               ]}
             >
-              {f}
-            </Text>
-          </TouchableOpacity>
-        );
-      })}
-    </ScrollView>
+              <Text
+                style={[
+                  typography.bodyMedium,
+                  {
+                    color: isSelected ? colors.onPrimaryContainer : colors.onSurfaceVariant,
+                    fontWeight: isSelected ? "700" : "500",
+                    includeFontPadding: false,
+                  },
+                ]}
+              >
+                {f}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
+  wrapper: {
+    flexGrow: 0,
+    flexShrink: 0,
+  },
   scrollView: {
     flexGrow: 0,
+    flexShrink: 0,
   },
   contentContainer: {
     alignItems: "center",
-    paddingVertical: 2,
+    paddingVertical: 4,
   },
   filterChip: {
     paddingHorizontal: 18,

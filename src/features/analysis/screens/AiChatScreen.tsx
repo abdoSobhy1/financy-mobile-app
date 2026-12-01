@@ -85,7 +85,8 @@ export const AiChatScreen: React.FC = () => {
   const { width: screenWidth } = useWindowDimensions();
   const listRef = useRef<FlatList<any>>(null);
 
-  // Full-screen Gemini Android Push-Slide Drawer animation (0 = closed, 1 = open)
+  // X/Twitter-style ~78% Push-Slide Drawer (pushes chat screen right with rounded corners & dimmed peek)
+  const drawerWidth = Math.min(Math.round(screenWidth * 0.78), 330);
   const drawerProgress = useSharedValue(0);
   const dragStartProgress = useSharedValue(0);
 
@@ -148,7 +149,7 @@ export const AiChatScreen: React.FC = () => {
           }
         })
         .onUpdate((e) => {
-          const next = dragStartProgress.value + e.translationX / screenWidth;
+          const next = dragStartProgress.value + e.translationX / drawerWidth;
           drawerProgress.value = Math.min(1, Math.max(0, next));
         })
         .onEnd((e) => {
@@ -167,18 +168,23 @@ export const AiChatScreen: React.FC = () => {
     [
       drawerProgress,
       dragStartProgress,
-      screenWidth,
+      drawerWidth,
       dismissKeyboardJS,
       syncDrawerOpenJS,
     ],
   );
 
   const drawerAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: (drawerProgress.value - 1) * screenWidth }],
+    transform: [{ translateX: (drawerProgress.value - 1) * drawerWidth }],
   }));
 
   const chatAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: drawerProgress.value * screenWidth }],
+    transform: [{ translateX: drawerProgress.value * drawerWidth }],
+    borderRadius: drawerProgress.value * 26,
+  }));
+
+  const scrimAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: drawerProgress.value * 0.42,
   }));
 
   const lastMessageLen = messages[messages.length - 1]?.text?.length || 0;
@@ -203,12 +209,12 @@ export const AiChatScreen: React.FC = () => {
           translucent
         />
 
-        {/* Layer 1: Full-Screen Gemini Android Drawer (slides in from left while pushing chat right) */}
+        {/* Layer 1: X/Twitter-style ~78% Push Drawer */}
         <Animated.View
           pointerEvents={showDrawer ? "auto" : "none"}
           style={[
             styles.fullScreenLayer,
-            { width: screenWidth },
+            { width: drawerWidth },
             drawerAnimatedStyle,
           ]}
         >
@@ -228,16 +234,15 @@ export const AiChatScreen: React.FC = () => {
           />
         </Animated.View>
 
-        {/* Layer 2: Main Financy AI Chat Screen (pushed smoothly right when drawer opens) */}
+        {/* Layer 2: Main Financy AI Chat Screen (pushed right with rounded corners & peeking sliver) */}
         <Animated.View
-          pointerEvents={showDrawer ? "none" : "auto"}
           style={[
             styles.fullScreenLayer,
             styles.chatLayerEdge,
             {
               width: screenWidth,
               backgroundColor: colors.background,
-              borderLeftColor: colors.outlineVariant,
+              borderColor: colors.outlineVariant,
               paddingTop: insets.top,
             },
             chatAnimatedStyle,
@@ -787,6 +792,19 @@ export const AiChatScreen: React.FC = () => {
               </View>
             </View>
           </KeyboardAvoidingView>
+
+          {/* Dimmed tap-to-close scrim over the peeking chat screen when drawer is open */}
+          <Animated.View
+            pointerEvents={showDrawer ? "auto" : "none"}
+            style={[styles.chatScrim, scrimAnimatedStyle]}
+          >
+            <TouchableOpacity
+              style={{ flex: 1 }}
+              activeOpacity={1}
+              onPress={() => animateDrawer(false)}
+              accessibilityLabel="Close drawer"
+            />
+          </Animated.View>
         </Animated.View>
       </View>
     </GestureDetector>
@@ -797,6 +815,7 @@ const styles = StyleSheet.create({
   viewport: {
     flex: 1,
     overflow: "hidden",
+    backgroundColor: "#000000",
   },
   fullScreenLayer: {
     position: "absolute",
@@ -806,6 +825,15 @@ const styles = StyleSheet.create({
   },
   chatLayerEdge: {
     borderLeftWidth: StyleSheet.hairlineWidth,
+    overflow: "hidden",
+  },
+  chatScrim: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: "#000000",
   },
   header: {
     flexDirection: "row",
