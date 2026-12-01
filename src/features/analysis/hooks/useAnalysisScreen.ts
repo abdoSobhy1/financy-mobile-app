@@ -1,8 +1,9 @@
 import { useNavigation } from "@react-navigation/native";
 import { endOfMonth, startOfMonth, subMonths } from "date-fns";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { useAnalysisData } from "./useAnalysisData";
+import { useAiAnalysis } from "./useAiAnalysis";
 
 export function useAnalysisScreen() {
 
@@ -11,7 +12,7 @@ export function useAnalysisScreen() {
   const [filter, setFilter] = useState<"This Month" | "Last Month" | "3 Months">("This Month");
   const [selectedSliceIndex, setSelectedSliceIndex] = useState<number | null>(null);
 
-  const getDateRange = () => {
+  const dateRange = useMemo(() => {
     const now = new Date();
     if (filter === "This Month") {
       return { startDate: startOfMonth(now), endDate: endOfMonth(now) };
@@ -20,13 +21,15 @@ export function useAnalysisScreen() {
       const lastMonth = subMonths(now, 1);
       return { startDate: startOfMonth(lastMonth), endDate: endOfMonth(lastMonth) };
     }
-    if (filter === "3 Months") {
-      return { startDate: startOfMonth(subMonths(now, 2)), endDate: endOfMonth(now) };
-    }
-    return {};
-  };
+    return { startDate: startOfMonth(subMonths(now, 2)), endDate: endOfMonth(now) };
+  }, [filter]);
 
-  const { data: analyticsData } = useAnalysisData(getDateRange());
+  const { data: analyticsData } = useAnalysisData(dateRange);
+  const aiAnalysis = useAiAnalysis({
+    filter,
+    startDate: dateRange.startDate,
+    endDate: dateRange.endDate,
+  });
 
   const onRefresh = () => {
     setRefreshing(true);
@@ -34,7 +37,20 @@ export function useAnalysisScreen() {
   };
 
   const { summary, categoryBreakdown, monthlyTrends, budgetUsage } = analyticsData;
-  return { navigation, refreshing, filter, setFilter, selectedSliceIndex, setSelectedSliceIndex, onRefresh, summary, categoryBreakdown, monthlyTrends, budgetUsage };
+  return {
+    navigation,
+    refreshing,
+    filter,
+    setFilter,
+    selectedSliceIndex,
+    setSelectedSliceIndex,
+    onRefresh,
+    summary,
+    categoryBreakdown,
+    monthlyTrends,
+    budgetUsage,
+    aiAnalysis,
+  };
 }
 
 export type AnalysisScreenController = ReturnType<typeof useAnalysisScreen>;

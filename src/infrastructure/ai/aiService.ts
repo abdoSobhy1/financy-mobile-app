@@ -1081,6 +1081,19 @@ export async function parseVoiceAudioWithAI(
   return buildParsedVoiceTransactions(cleaned, fallbackTranscript, categories, transactions, budgets);
 }
 
+export async function generateStructuredAIResponse(
+  systemPrompt: string,
+  userPrompt: string
+): Promise<string> {
+  const online = await isOnline();
+  if (!online) {
+    throw new Error("No internet connection for AI analysis.");
+  }
+
+  const content = await callChatModel(systemPrompt, userPrompt);
+  return cleanJsonContent(content);
+}
+
 export const AIService = {
   isOnline,
   prepareReceiptImage,
@@ -1090,5 +1103,6 @@ export const AIService = {
   parseVoiceAudioWithAI,
   parseReceiptWithAI,
   parseReceiptImageWithAI,
+  generateStructuredAIResponse,
   isReceiptMetadataOrTotal,
 };

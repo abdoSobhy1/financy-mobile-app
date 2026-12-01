@@ -196,6 +196,7 @@ for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-life
 }
 require("../tests/unit/geminiQuotaService.test.ts");
 require("../tests/unit/aiConfigService.test.ts");
+require("../tests/unit/aiAnalysis.test.ts");
 require("../tests/unit/calculateWalletBalances.test.ts");
 require("../tests/unit/transactionCalculationsAndFilters.test.ts");
 require("../tests/unit/ocrService.test.ts");

@@ -1,0 +1,329 @@
+import assert from "node:assert/strict";
+import {
+  buildFinancialContext,
+} from "../../src/features/analysis/model/financialContextBuilder";
+import {
+  clearAiAnalysisCache,
+  getCachedAiAnalysis,
+  parseAiAnalysisResponse,
+  saveCachedAiAnalysis,
+} from "../../src/features/analysis/services/aiAnalysisService";
+import type {
+  Budget,
+  Category,
+  Debt,
+  DebtPayment,
+  Transaction,
+  WalletAccount,
+} from "../../src/shared/types";
+
+async function run() {
+  console.log("Running aiAnalysis unit tests...");
+
+  const wallets: WalletAccount[] = [
+    {
+      id: "w_cash",
+      name: "Cash",
+      type: "cash",
+      icon: "cash-outline",
+      color: "teal",
+      initialBalance: 1000,
+      isSecret: false,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+    {
+      id: "w_secret",
+      name: "Emergency Vault",
+      type: "cash",
+      icon: "lock-closed-outline",
+      color: "gray",
+      initialBalance: 50000,
+      isSecret: true,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+  ];
+
+  const categories: Category[] = [
+    {
+      id: "cat_salary",
+      name: "Salary",
+      type: "income",
+      entryCount: 1,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: 1,
+    },
+    {
+      id: "cat_food",
+      name: "Food",
+      type: "expense",
+      entryCount: 4,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: 1,
+    },
+    {
+      id: "cat_tech",
+      name: "Electronics",
+      type: "expense",
+      entryCount: 1,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: 1,
+    },
+  ];
+
+  const budgets: Budget[] = [
+    {
+      id: "b_food",
+      name: "Monthly Food",
+      amount: 1000,
+      currentBalance: 0,
+      categoryId: "cat_food",
+      resetDay: 1,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      syncUpdatedAt: 1,
+    },
+  ];
+
+  const debts: Debt[] = [
+    {
+      id: "d_installment",
+      name: "CIB Installment",
+      type: "i_owe",
+      totalAmount: 12000,
+      currentBalance: 9000,
+      minimumPayment: 1000,
+      dueDate: "2026-12-20T00:00:00.000Z",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      syncUpdatedAt: 1,
+    },
+  ];
+
+  const debtPayments: DebtPayment[] = [
+    {
+      id: "dp_1",
+      debtId: "d_installment",
+      amount: 3000,
+      date: "2026-11-20T00:00:00.000Z",
+      paymentDate: "2026-11-20T00:00:00.000Z",
+      principal: 3000,
+      interest: 0,
+      createdAt: "2026-11-20T00:00:00.000Z",
+      updatedAt: 1,
+    },
+  ];
+
+  const transactions: Transaction[] = [
+    {
+      id: "t_salary",
+      amount: 10000,
+      type: "income",
+      categoryId: "cat_salary",
+      accountId: "w_cash",
+      description: "Monthly salary",
+      date: "2026-12-01T10:00:00.000Z",
+      createdAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: 1,
+    },
+    {
+      id: "t_food_1",
+      amount: 200,
+      type: "expense",
+      categoryId: "cat_food",
+      budgetId: "b_food",
+      accountId: "w_cash",
+      description: "Groceries",
+      date: "2026-12-02T10:00:00.000Z",
+      createdAt: "2026-12-02T10:00:00.000Z",
+      updatedAt: 1,
+    },
+    {
+      id: "t_food_2",
+      amount: 250,
+      type: "expense",
+      categoryId: "cat_food",
+      budgetId: "b_food",
+      accountId: "w_cash",
+      description: "Supermarket",
+      date: "2026-12-04T10:00:00.000Z",
+      createdAt: "2026-12-04T10:00:00.000Z",
+      updatedAt: 1,
+    },
+    {
+      id: "t_food_3",
+      amount: 300,
+      type: "expense",
+      categoryId: "cat_food",
+      budgetId: "b_food",
+      accountId: "w_cash",
+      description: "Dinner",
+      date: "2026-12-06T10:00:00.000Z",
+      createdAt: "2026-12-06T10:00:00.000Z",
+      updatedAt: 1,
+    },
+    {
+      id: "t_anomaly",
+      amount: 3500,
+      type: "expense",
+      categoryId: "cat_tech",
+      accountId: "w_cash",
+      description: "New Monitor",
+      date: "2026-12-08T10:00:00.000Z",
+      createdAt: "2026-12-08T10:00:00.000Z",
+      updatedAt: 1,
+    },
+    // Secret wallet expense (excluded by default)
+    {
+      id: "t_secret",
+      amount: 4000,
+      type: "expense",
+      categoryId: "cat_tech",
+      accountId: "w_secret",
+      description: "Secret purchase",
+      date: "2026-12-09T10:00:00.000Z",
+      createdAt: "2026-12-09T10:00:00.000Z",
+      updatedAt: 1,
+    },
+    // Transfer & Balance adjustment (always excluded from spending totals)
+    {
+      id: "t_transfer",
+      amount: 500,
+      type: "transfer",
+      accountId: "w_cash",
+      toAccountId: "w_secret",
+      description: "Transfer to vault",
+      date: "2026-12-09T11:00:00.000Z",
+      createdAt: "2026-12-09T11:00:00.000Z",
+      updatedAt: 1,
+    },
+    {
+      id: "t_adjust",
+      amount: 999,
+      type: "expense",
+      accountId: "w_cash",
+      description: "Balance adjustment",
+      date: "2026-12-09T12:00:00.000Z",
+      createdAt: "2026-12-09T12:00:00.000Z",
+      updatedAt: 1,
+    },
+    // Previous month expense for delta calculation
+    {
+      id: "t_prev_food",
+      amount: 500,
+      type: "expense",
+      categoryId: "cat_food",
+      accountId: "w_cash",
+      description: "Last month groceries",
+      date: "2026-11-15T10:00:00.000Z",
+      createdAt: "2026-11-15T10:00:00.000Z",
+      updatedAt: 1,
+    },
+  ];
+
+  // Test 1: Secret Vaults excluded by default, accurate totals & anomaly detection
+  const snapshotExcluded = buildFinancialContext({
+    periodLabel: "This Month",
+    startDate: new Date(2026, 11, 1, 0, 0, 0),
+    endDate: new Date(2026, 11, 31, 23, 59, 59),
+    transactions,
+    categories,
+    budgets,
+    debts,
+    debtPayments,
+    wallets,
+    currency: "EGP",
+    billingPeriodStartDay: 25,
+    includeSecretVaults: false,
+    referenceDate: new Date(2026, 11, 10, 12, 0, 0),
+  });
+
+  assert.equal(snapshotExcluded.summary.totalIncome, 10000);
+  assert.equal(snapshotExcluded.summary.totalExpenses, 4250);
+  assert.equal(snapshotExcluded.summary.netCashFlow, 5750);
+  assert.equal(snapshotExcluded.summary.savingsRatePercent, 57.5);
+  assert.equal(snapshotExcluded.privacy.excludedSecretWalletCount, 1);
+  assert.equal(snapshotExcluded.wallets.items.length, 1);
+  assert.equal(snapshotExcluded.debts.totalIOweRemaining, 9000);
+  assert.equal(snapshotExcluded.budgets[0].used, 750);
+  assert.equal(snapshotExcluded.budgets[0].status, "under");
+  assert.equal(snapshotExcluded.detectedAnomalies.length, 1);
+  assert.equal(snapshotExcluded.detectedAnomalies[0].description, "New Monitor");
+  assert.equal(
+    snapshotExcluded.topExpenseCategories.find((c) => c.name === "Food")?.changePercent,
+    50,
+  );
+  console.log("✓ Test 1: buildFinancialContext excludes secret vaults, transfers, and computes exact totals & anomalies");
+
+  // Test 2: Including Secret Vaults changes totals, wallet list, and dataFingerprint
+  const snapshotIncluded = buildFinancialContext({
+    periodLabel: "This Month",
+    startDate: new Date(2026, 11, 1, 0, 0, 0),
+    endDate: new Date(2026, 11, 31, 23, 59, 59),
+    transactions,
+    categories,
+    budgets,
+    debts,
+    debtPayments,
+    wallets,
+    currency: "EGP",
+    includeSecretVaults: true,
+    referenceDate: new Date(2026, 11, 10, 12, 0, 0),
+  });
+
+  assert.equal(snapshotIncluded.summary.totalExpenses, 8250);
+  assert.equal(snapshotIncluded.wallets.items.length, 2);
+  assert.notEqual(snapshotExcluded.dataFingerprint, snapshotIncluded.dataFingerprint);
+  console.log("✓ Test 2: includeSecretVaults updates snapshot totals and dataFingerprint");
+
+  // Test 3: parseAiAnalysisResponse handles fenced JSON & clamps fields safely
+  const parsed = parseAiAnalysisResponse(
+    `\`\`\`json
+    {
+      "healthStatus": "healthy",
+      "healthScore": 142,
+      "headline": "معدل ادخار ممتاز هذا الشهر",
+      "summary": "وفّرت 57.5% من دخلك حتى الآن.",
+      "forecastNote": "معدل الصرف اليومي متوازن.",
+      "insights": [
+        { "title": "مصروف غير معتاد", "detail": "شراء شاشة بـ 3,500 EGP يمثل الجزء الأكبر.", "tone": "warning", "metric": "3,500 EGP" },
+        { "title": "فائض إيجابي", "detail": "صافي التدفق النقدي +5,750 EGP.", "tone": "unknown_tone" }
+      ],
+      "actionItems": ["خصص 1,000 EGP لقسط CIB قبل 20 ديسمبر."]
+    }
+    \`\`\``,
+    {
+      periodLabel: "This Month",
+      language: "ar",
+      includeSecretVaults: false,
+      dataFingerprint: snapshotExcluded.dataFingerprint,
+    },
+  );
+
+  assert.equal(parsed.healthScore, 100);
+  assert.equal(parsed.healthStatus, "healthy");
+  assert.equal(parsed.insights.length, 2);
+  assert.equal(parsed.insights[0].tone, "warning");
+  assert.equal(parsed.insights[1].tone, "tip");
+  assert.equal(parsed.actionItems.length, 1);
+  console.log("✓ Test 3: parseAiAnalysisResponse safely parses fenced JSON and sanitizes scores/tones");
+
+  // Test 4: Local offline cache persistence & scoping
+  await clearAiAnalysisCache();
+  await saveCachedAiAnalysis(parsed);
+  const cachedAr = await getCachedAiAnalysis("This Month", "ar", false);
+  const cachedEn = await getCachedAiAnalysis("This Month", "en", false);
+  const cachedSecret = await getCachedAiAnalysis("This Month", "ar", true);
+
+  assert.equal(cachedAr?.headline, parsed.headline);
+  assert.equal(cachedEn, null);
+  assert.equal(cachedSecret, null);
+  await clearAiAnalysisCache();
+  console.log("✓ Test 4: Offline analysis cache scopes cleanly by period, language, and secret vault flag");
+
+  console.log("All aiAnalysis unit tests passed successfully! ✨");
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

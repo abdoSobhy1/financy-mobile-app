@@ -1,5 +1,5 @@
 import React from "react";
-import { ScrollView, TouchableOpacity, Text, StyleSheet, ViewStyle, View } from "react-native";
+import { ScrollView, TouchableOpacity, Text, StyleSheet, ViewStyle } from "react-native";
 import { useAppTheme } from "../theme/ThemeProvider";
 
 interface FilterChipsProps {
@@ -7,15 +7,28 @@ interface FilterChipsProps {
   selected: string;
   onSelect: (option: string) => void;
   style?: ViewStyle;
+  contentContainerStyle?: ViewStyle;
 }
 
-export const FilterChips: React.FC<FilterChipsProps> = ({ options, selected, onSelect, style }) => {
-  const { colors, typography, spacing } = useAppTheme();
+export const FilterChips: React.FC<FilterChipsProps> = ({
+  options,
+  selected,
+  onSelect,
+  style,
+  contentContainerStyle,
+}) => {
+  const { colors, typography } = useAppTheme();
 
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={style}>
-      {options.map((f) => {
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      style={[styles.scrollView, style]}
+      contentContainerStyle={[styles.contentContainer, contentContainerStyle]}
+    >
+      {options.map((f, index) => {
         const isSelected = selected === f;
+        const isLast = index === options.length - 1;
         return (
           <TouchableOpacity
             key={f}
@@ -23,6 +36,7 @@ export const FilterChips: React.FC<FilterChipsProps> = ({ options, selected, onS
             activeOpacity={0.75}
             style={[
               styles.filterChip,
+              isLast && styles.lastChip,
               {
                 borderColor: isSelected ? colors.primaryContainer : colors.outlineVariant,
                 backgroundColor: isSelected ? colors.primaryContainer : colors.surface,
@@ -43,12 +57,18 @@ export const FilterChips: React.FC<FilterChipsProps> = ({ options, selected, onS
           </TouchableOpacity>
         );
       })}
-      <View style={{ width: spacing.lg }} />
     </ScrollView>
   );
 };
 
 const styles = StyleSheet.create({
+  scrollView: {
+    flexGrow: 0,
+  },
+  contentContainer: {
+    alignItems: "center",
+    paddingVertical: 2,
+  },
   filterChip: {
     paddingHorizontal: 18,
     paddingVertical: 9,
@@ -57,5 +77,8 @@ const styles = StyleSheet.create({
     marginRight: 10,
     alignItems: "center",
     justifyContent: "center",
+  },
+  lastChip: {
+    marginRight: 0,
   },
 });

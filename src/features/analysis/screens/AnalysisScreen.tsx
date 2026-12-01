@@ -1,3 +1,4 @@
+import { AiInsightsCard } from "../components/AiInsightsCard";
 import { SpendingBreakdown } from "../components/SpendingBreakdown";
 import { CashFlowTrend } from "../components/CashFlowTrend";
 import { BudgetHealth } from "../components/BudgetHealth";
@@ -12,7 +13,7 @@ import { FilterChips, useTabBarHeight } from "../../../shared/ui";
 import { AppHeader } from "../../../shared/ui/AppHeader";
 
 export const AnalysisScreen: React.FC = () => {
-  const { navigation, refreshing, filter, setFilter, selectedSliceIndex, setSelectedSliceIndex, onRefresh, summary, categoryBreakdown, monthlyTrends, budgetUsage } = useAnalysisScreen();
+  const { navigation, refreshing, filter, setFilter, selectedSliceIndex, setSelectedSliceIndex, onRefresh, summary, categoryBreakdown, monthlyTrends, budgetUsage, aiAnalysis } = useAnalysisScreen();
   const insets = useSafeAreaInsets();
   const {
     colors,
@@ -38,9 +39,10 @@ export const AnalysisScreen: React.FC = () => {
           setFilter(f as any);
         }}
         style={{
-          marginBottom: spacing.lg,
+          marginBottom: spacing.md,
+        }}
+        contentContainerStyle={{
           paddingHorizontal: spacing.lg,
-          maxHeight: 44,
         }}
       />
 
@@ -57,6 +59,7 @@ export const AnalysisScreen: React.FC = () => {
           paddingBottom: tabBarHeight,
         }}
         showsVerticalScrollIndicator={false}>
+        <AiInsightsCard aiAnalysis={aiAnalysis} />
         <SpendingBreakdown
           categoryBreakdown={categoryBreakdown}
           summary={summary}
