@@ -1,7 +1,9 @@
 import { useNavigation } from "@react-navigation/native";
-import { endOfMonth, startOfMonth, subMonths } from "date-fns";
 import { useCallback, useMemo, useState } from "react";
+import { useSelector } from "react-redux";
+import type { RootState } from "../../../app/store";
 
+import { getBillingCycleRangeForFilter } from "../model/financialContextBuilder";
 import { useAnalysisData } from "./useAnalysisData";
 import { useAiAnalysis } from "./useAiAnalysis";
 
@@ -11,18 +13,14 @@ export function useAnalysisScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [filter, setFilter] = useState<"This Month" | "Last Month" | "3 Months">("This Month");
   const [selectedSliceIndex, setSelectedSliceIndex] = useState<number | null>(null);
+  const billingPeriodStartDay = useSelector(
+    (state: RootState) => state.settings?.data?.billingPeriodStartDay ?? 1,
+  );
 
-  const dateRange = useMemo(() => {
-    const now = new Date();
-    if (filter === "This Month") {
-      return { startDate: startOfMonth(now), endDate: endOfMonth(now) };
-    }
-    if (filter === "Last Month") {
-      const lastMonth = subMonths(now, 1);
-      return { startDate: startOfMonth(lastMonth), endDate: endOfMonth(lastMonth) };
-    }
-    return { startDate: startOfMonth(subMonths(now, 2)), endDate: endOfMonth(now) };
-  }, [filter]);
+  const dateRange = useMemo(
+    () => getBillingCycleRangeForFilter(filter, billingPeriodStartDay),
+    [filter, billingPeriodStartDay],
+  );
 
   const { data: analyticsData } = useAnalysisData(dateRange);
   const aiAnalysis = useAiAnalysis({

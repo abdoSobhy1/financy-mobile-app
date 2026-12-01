@@ -42,6 +42,7 @@ export const AiChatScreen: React.FC = () => {
     speakingMessageId,
     loadingSpeechMessageId,
     sendMessage,
+    handleRetryMessage,
     handleToggleVoiceRecording,
     handleCancelVoiceRecording,
     toggleVoiceReplies,
@@ -341,6 +342,7 @@ export const AiChatScreen: React.FC = () => {
               isSpeaking={speakingMessageId === item.id}
               isLoadingSpeech={loadingSpeechMessageId === item.id}
               onToggleSpeak={handleToggleSpeakMessage}
+              onRetry={handleRetryMessage}
               onSelectFollowUp={(prompt) => sendMessage(prompt)}
             />
           )}

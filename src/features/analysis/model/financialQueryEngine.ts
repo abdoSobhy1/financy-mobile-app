@@ -6,6 +6,7 @@ import {
   parseISO,
   startOfDay,
   startOfMonth,
+  subDays,
   subMonths,
 } from "date-fns";
 import type {
@@ -18,6 +19,7 @@ import type {
 } from "../../../shared/types";
 import {
   addMoney,
+  getDateRangeForBillingPeriod,
   isWalletRelatedTransaction,
   normalizeMoney,
   roundToTwo,
@@ -38,6 +40,7 @@ export interface FinancialQueryDataset {
   debtPayments: DebtPayment[];
   wallets: WalletAccount[];
   currency: string;
+  billingPeriodStartDay?: number;
   includeSecretVaults: boolean;
   referenceDate?: Date;
 }
@@ -340,28 +343,59 @@ export function executeFinancialQuery(
         count: number;
       }> = [];
 
-      for (let i = months - 1; i >= 0; i -= 1) {
-        const mStart = startOfMonth(subMonths(refDate, i));
-        const mEnd = endOfMonth(mStart);
-        const mTxs = base.filter((tx) => {
-          const d = safeParseDate(tx.date);
-          return d !== null && d >= mStart && d <= mEnd;
-        });
-        const income = sumMoney(
-          mTxs.filter((t) => t.type === "income"),
-          (t) => t.amount,
-        );
-        const expenses = sumMoney(
-          mTxs.filter((t) => t.type === "expense"),
-          (t) => t.amount,
-        );
-        series.push({
-          month: format(mStart, "MMM yyyy"),
-          income,
-          expenses,
-          net: subtractMoney(income, expenses),
-          count: mTxs.length,
-        });
+      const safeBillingDay = Math.min(31, Math.max(1, Math.floor(dataset.billingPeriodStartDay || 1)));
+      if (safeBillingDay !== 1) {
+        const cycles: Array<{ start: Date; end: Date }> = [];
+        let cursor = getDateRangeForBillingPeriod(safeBillingDay, refDate);
+        for (let i = 0; i < months; i += 1) {
+          cycles.unshift(cursor);
+          cursor = getDateRangeForBillingPeriod(safeBillingDay, subDays(cursor.start, 1));
+        }
+        for (const cycle of cycles) {
+          const mTxs = base.filter((tx) => {
+            const d = safeParseDate(tx.date);
+            return d !== null && d >= cycle.start && d <= cycle.end;
+          });
+          const income = sumMoney(
+            mTxs.filter((t) => t.type === "income"),
+            (t) => t.amount,
+          );
+          const expenses = sumMoney(
+            mTxs.filter((t) => t.type === "expense"),
+            (t) => t.amount,
+          );
+          series.push({
+            month: `${format(cycle.start, "MMM d")}–${format(cycle.end, "MMM d")}`,
+            income,
+            expenses,
+            net: subtractMoney(income, expenses),
+            count: mTxs.length,
+          });
+        }
+      } else {
+        for (let i = months - 1; i >= 0; i -= 1) {
+          const mStart = startOfMonth(subMonths(refDate, i));
+          const mEnd = endOfMonth(mStart);
+          const mTxs = base.filter((tx) => {
+            const d = safeParseDate(tx.date);
+            return d !== null && d >= mStart && d <= mEnd;
+          });
+          const income = sumMoney(
+            mTxs.filter((t) => t.type === "income"),
+            (t) => t.amount,
+          );
+          const expenses = sumMoney(
+            mTxs.filter((t) => t.type === "expense"),
+            (t) => t.amount,
+          );
+          series.push({
+            month: format(mStart, "MMM yyyy"),
+            income,
+            expenses,
+            net: subtractMoney(income, expenses),
+            count: mTxs.length,
+          });
+        }
       }
 
       return {
@@ -390,11 +424,14 @@ export function executeFinancialQuery(
           isSecret: isSecretWallet(w),
         }));
 
-      const monthStart = startOfMonth(refDate);
-      const monthEnd = endOfMonth(refDate);
+      const safeBillingDay = Math.min(31, Math.max(1, Math.floor(dataset.billingPeriodStartDay || 1)));
+      const cycleRange =
+        safeBillingDay !== 1
+          ? getDateRangeForBillingPeriod(safeBillingDay, refDate)
+          : { start: startOfMonth(refDate), end: endOfMonth(refDate) };
       const monthExpenses = eligible.filter((tx) => {
         const d = safeParseDate(tx.date);
-        return tx.type === "expense" && d !== null && d >= monthStart && d <= monthEnd;
+        return tx.type === "expense" && d !== null && d >= cycleRange.start && d <= cycleRange.end;
       });
 
       const budgets = dataset.budgets

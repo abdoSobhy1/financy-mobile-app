@@ -30,6 +30,7 @@ export interface AiChatMessage {
   toolsUsed?: FinancialQueryToolName[];
   createdAt: string;
   isError?: boolean;
+  retryPrompt?: string;
 }
 
 export interface AiChatSession {
@@ -104,6 +105,7 @@ function buildChatSystemPrompt(
 
   return `You are Financy AI, a personal financial assistant with direct read access to the user's pre-computed local financial data.
 Today's date: ${snapshot.generatedForDate}. Currency: ${snapshot.currency}.
+Payday billing cycle start day: Day ${snapshot.period.billingPeriodStartDay} of each month (current payday cycle runs from ${snapshot.period.startDate} to ${snapshot.period.endDate}, with ${snapshot.period.daysUntilPayday} days left until the next payday).
 Active analytics period: "${snapshot.period.label}" (${snapshot.period.startDate} to ${snapshot.period.endDate}).
 Available category names: ${JSON.stringify(categoryNames.slice(0, 30))}.
 

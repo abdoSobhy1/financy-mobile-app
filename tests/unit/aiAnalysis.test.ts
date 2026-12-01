@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   buildFinancialContext,
+  getBillingCycleRangeForFilter,
 } from "../../src/features/analysis/model/financialContextBuilder";
 import {
   clearAiAnalysisCache,
@@ -319,6 +320,57 @@ async function run() {
   assert.equal(cachedSecret, null);
   await clearAiAnalysisCache();
   console.log("✓ Test 4: Offline analysis cache scopes cleanly by period, language, and secret vault flag");
+
+  // Test 5: Payday billing cycle alignment (e.g., billingPeriodStartDay = 28 on Dec 1 includes Nov 29 salary)
+  const dec1 = new Date(2026, 11, 1, 12, 0, 0);
+  const paydayRange = getBillingCycleRangeForFilter("This Month", 28, dec1);
+  assert.equal(paydayRange.startDate.getMonth(), 10); // November
+  assert.equal(paydayRange.startDate.getDate(), 28);
+  assert.equal(paydayRange.endDate.getMonth(), 11); // December
+  assert.equal(paydayRange.endDate.getDate(), 27);
+
+  const nov29SalarySnapshot = buildFinancialContext({
+    periodLabel: "This Month",
+    startDate: paydayRange.startDate,
+    endDate: paydayRange.endDate,
+    transactions: [
+      {
+        id: "sal_nov29",
+        amount: 18000,
+        type: "income",
+        categoryId: "cat_salary",
+        accountId: "w_cash",
+        description: "المرتب",
+        date: "2026-11-29T10:00:00.000Z",
+        createdAt: "2026-11-29T10:00:00.000Z",
+        updatedAt: 1,
+      },
+      {
+        id: "exp_dec1",
+        amount: 1089,
+        type: "expense",
+        categoryId: "cat_food",
+        accountId: "w_cash",
+        description: "أكل",
+        date: "2026-12-01T10:00:00.000Z",
+        createdAt: "2026-12-01T10:00:00.000Z",
+        updatedAt: 1,
+      },
+    ],
+    categories,
+    budgets: [],
+    debts: [],
+    debtPayments: [],
+    wallets,
+    currency: "EGP",
+    billingPeriodStartDay: 28,
+    includeSecretVaults: false,
+    referenceDate: dec1,
+  });
+  assert.equal(nov29SalarySnapshot.summary.totalIncome, 18000);
+  assert.equal(nov29SalarySnapshot.summary.totalExpenses, 1089);
+  assert.equal(nov29SalarySnapshot.period.daysUntilPayday, 27);
+  console.log("✓ Test 5: Payday billing cycle includes Nov 29 salary inside Dec 1 current cycle");
 
   console.log("All aiAnalysis unit tests passed successfully! ✨");
 }

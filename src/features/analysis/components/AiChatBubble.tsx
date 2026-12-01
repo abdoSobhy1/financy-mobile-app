@@ -18,6 +18,7 @@ interface AiChatBubbleProps {
   isSpeaking?: boolean;
   isLoadingSpeech?: boolean;
   onToggleSpeak?: (message: AiChatMessage) => void;
+  onRetry?: (message: AiChatMessage) => void;
   onSelectFollowUp: (prompt: string) => void;
 }
 
@@ -32,6 +33,7 @@ export function AiChatBubble({
   isSpeaking = false,
   isLoadingSpeech = false,
   onToggleSpeak,
+  onRetry,
   onSelectFollowUp,
 }: AiChatBubbleProps) {
   const { colors } = useAppTheme();
@@ -188,6 +190,26 @@ export function AiChatBubble({
             isRtl={isRtl}
             style={styles.assistantText}
           />
+
+          {message.isError && onRetry ? (
+            <TouchableOpacity
+              onPress={() => onRetry(message)}
+              disabled={disabled}
+              activeOpacity={0.8}
+              style={[
+                styles.retryBtn,
+                {
+                  backgroundColor: colors.error,
+                  opacity: disabled ? 0.6 : 1,
+                },
+              ]}
+            >
+              <Ionicons name="refresh" size={15} color={colors.onError} />
+              <Text style={[styles.retryBtnText, { color: colors.onError }]}>
+                Retry
+              </Text>
+            </TouchableOpacity>
+          ) : null}
 
           {message.highlights && message.highlights.length > 0 ? (
             <View style={styles.highlightsWrap}>
@@ -348,6 +370,20 @@ const styles = StyleSheet.create({
   assistantText: {
     fontSize: 15,
     lineHeight: 24,
+  },
+  retryBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+    marginTop: 12,
+  },
+  retryBtnText: {
+    fontSize: 13,
+    fontWeight: "700",
   },
   highlightsWrap: {
     flexDirection: "row",

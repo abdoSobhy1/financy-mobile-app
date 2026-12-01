@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigation, useRoute } from "@react-navigation/native";
-import { endOfMonth, startOfMonth, subMonths } from "date-fns";
 import { useSelector } from "react-redux";
 import { createSelector } from "@reduxjs/toolkit";
 import {
@@ -23,6 +22,7 @@ import { walletService } from "../../wallets/services/walletService";
 import { isSecretWallet } from "../../wallets/model/walletVisibility";
 import {
   buildFinancialContext,
+  getBillingCycleRangeForFilter,
   type AnalysisPeriodFilter,
 } from "../model/financialContextBuilder";
 import {
@@ -80,16 +80,21 @@ export interface AiChatRouteParams {
   initialPrompt?: string;
 }
 
-function getDateRangeForFilter(filter: AnalysisPeriodFilter) {
-  const now = new Date();
-  if (filter === "Last Month") {
-    const last = subMonths(now, 1);
-    return { startDate: startOfMonth(last), endDate: endOfMonth(last) };
+function formatChatErrorMessage(err: any): string {
+  const raw = String(err?.message || "").trim();
+  if (
+    /UnknownHostException|Unable to resolve host|Network request failed|Failed to fetch|network/i.test(
+      raw,
+    )
+  ) {
+    return "Couldn't reach the AI server. Check your internet connection and tap Retry.";
   }
-  if (filter === "3 Months") {
-    return { startDate: startOfMonth(subMonths(now, 2)), endDate: endOfMonth(now) };
+  if (/timed out|timeout|deadline-exceeded/i.test(raw)) {
+    return "The AI request timed out. Tap Retry to try again.";
   }
-  return { startDate: startOfMonth(now), endDate: endOfMonth(now) };
+  return (
+    raw || "Could not reach Financy AI right now. Check your connection and tap Retry."
+  );
 }
 
 function supportsAudioRecording(): boolean {
@@ -221,8 +226,8 @@ export function useAiChatScreen() {
   const billingPeriodStartDay = settingsData?.billingPeriodStartDay || 1;
 
   const dateRange = useMemo(
-    () => getDateRangeForFilter(periodFilter),
-    [periodFilter],
+    () => getBillingCycleRangeForFilter(periodFilter, billingPeriodStartDay),
+    [periodFilter, billingPeriodStartDay],
   );
 
   const snapshot = useMemo(
@@ -266,6 +271,7 @@ export function useAiChatScreen() {
       debtPayments,
       wallets,
       currency,
+      billingPeriodStartDay,
       includeSecretVaults,
     }),
     [
@@ -276,6 +282,7 @@ export function useAiChatScreen() {
       debtPayments,
       wallets,
       currency,
+      billingPeriodStartDay,
       includeSecretVaults,
     ],
   );
@@ -378,22 +385,43 @@ export function useAiChatScreen() {
   }, [handleStopSpeaking]);
 
   const sendMessage = useCallback(
-    async (rawText?: string, options?: { fromVoice?: boolean }) => {
+    async (
+      rawText?: string,
+      options?: {
+        fromVoice?: boolean;
+        replaceErrorMessageId?: string;
+        reuseExistingUserMessage?: boolean;
+      },
+    ) => {
       const textToSend = (rawText ?? inputText).trim();
       if (!textToSend || isSending) return;
 
       await handleStopSpeaking();
 
       const currentSession = activeSessionRef.current;
-      const userMsg: AiChatMessage = {
-        id: `user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        role: "user",
-        text: textToSend,
-        createdAt: new Date().toISOString(),
-      };
+      let baseMessages = currentSession.messages;
+      if (options?.replaceErrorMessageId) {
+        baseMessages = baseMessages.filter(
+          (m) => m.id !== options.replaceErrorMessageId,
+        );
+      }
 
-      const historyBeforeSend = currentSession.messages;
-      const nextMessages = [...historyBeforeSend, userMsg];
+      const historyBeforeSend = options?.reuseExistingUserMessage
+        ? baseMessages.slice(0, -1)
+        : baseMessages;
+
+      const nextMessages: AiChatMessage[] = options?.reuseExistingUserMessage
+        ? baseMessages
+        : [
+            ...baseMessages,
+            {
+              id: `user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              role: "user",
+              text: textToSend,
+              createdAt: new Date().toISOString(),
+            },
+          ];
+
       const sessionWithUser: AiChatSession = {
         ...currentSession,
         periodFilter,
@@ -435,7 +463,6 @@ export function useAiChatScreen() {
           .then((updatedList) => setSessions(updatedList))
           .catch(() => {});
 
-        // Speak reply automatically if Voice Reply mode is ON (or user spoke to the AI with voice mode on)
         if (
           (voiceRepliesEnabledRef.current || options?.fromVoice) &&
           !assistantMsg.isError &&
@@ -447,12 +474,11 @@ export function useAiChatScreen() {
         const errorMsg: AiChatMessage = {
           id: `err_${Date.now()}`,
           role: "assistant",
-          text:
-            err?.message ||
-            "Could not reach Financy AI right now. Check your connection and retry.",
+          text: formatChatErrorMessage(err),
           language: "en",
           createdAt: new Date().toISOString(),
           isError: true,
+          retryPrompt: textToSend,
         };
         const failedSession: AiChatSession = {
           ...sessionWithUser,
@@ -479,6 +505,36 @@ export function useAiChatScreen() {
       dataset,
       speakMessage,
     ],
+  );
+
+  const handleRetryMessage = useCallback(
+    (errorMessage: AiChatMessage) => {
+      if (isSending) return;
+      const messages = activeSessionRef.current.messages;
+      const errIdx = messages.findIndex((m) => m.id === errorMessage.id);
+      let promptToRetry = errorMessage.retryPrompt?.trim() || "";
+      let precedingUserMatches = false;
+
+      if (errIdx > 0) {
+        for (let i = errIdx - 1; i >= 0; i -= 1) {
+          if (messages[i].role === "user") {
+            if (!promptToRetry) {
+              promptToRetry = messages[i].text.trim();
+            }
+            precedingUserMatches =
+              errIdx === messages.length - 1 && i === errIdx - 1;
+            break;
+          }
+        }
+      }
+
+      if (!promptToRetry) return;
+      sendMessage(promptToRetry, {
+        replaceErrorMessageId: errorMessage.id,
+        reuseExistingUserMessage: precedingUserMatches,
+      }).catch(() => {});
+    },
+    [isSending, sendMessage],
   );
 
   // Voice recording completion handler
@@ -730,6 +786,7 @@ export function useAiChatScreen() {
     speakingMessageId,
     loadingSpeechMessageId,
     sendMessage,
+    handleRetryMessage,
     handleToggleVoiceRecording,
     handleCancelVoiceRecording,
     toggleVoiceReplies,

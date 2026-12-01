@@ -168,12 +168,61 @@ function calcPercentChange(current: number, previous: number): number | null {
   return roundToTwo(((current - previous) / previous) * 100);
 }
 
+export function getBillingCycleRangeForFilter(
+  periodLabel: AnalysisPeriodFilter,
+  billingPeriodStartDay = 1,
+  referenceDate: Date = new Date(),
+): { startDate: Date; endDate: Date } {
+  const safeStartDay = Math.min(31, Math.max(1, Math.floor(billingPeriodStartDay || 1)));
+  if (safeStartDay === 1) {
+    if (periodLabel === "Last Month") {
+      const prev = subMonths(referenceDate, 1);
+      return { startDate: startOfMonth(prev), endDate: endOfMonth(prev) };
+    }
+    if (periodLabel === "3 Months") {
+      return {
+        startDate: startOfMonth(subMonths(referenceDate, 2)),
+        endDate: endOfMonth(referenceDate),
+      };
+    }
+    return {
+      startDate: startOfMonth(referenceDate),
+      endDate: endOfMonth(referenceDate),
+    };
+  }
+
+  const currentCycle = getDateRangeForBillingPeriod(safeStartDay, referenceDate);
+  if (periodLabel === "This Month") {
+    return { startDate: currentCycle.start, endDate: currentCycle.end };
+  }
+  const previousCycle = getDateRangeForBillingPeriod(
+    safeStartDay,
+    subDays(currentCycle.start, 1),
+  );
+  if (periodLabel === "Last Month") {
+    return { startDate: previousCycle.start, endDate: previousCycle.end };
+  }
+  const twoCyclesAgo = getDateRangeForBillingPeriod(
+    safeStartDay,
+    subDays(previousCycle.start, 1),
+  );
+  return { startDate: twoCyclesAgo.start, endDate: currentCycle.end };
+}
+
 function getPreviousWindow(
   periodLabel: AnalysisPeriodFilter,
   startDate: Date,
   endDate: Date,
+  billingPeriodStartDay: number,
 ): { start: Date; end: Date } {
   if (periodLabel === "This Month" || periodLabel === "Last Month") {
+    const safeStartDay = Math.min(31, Math.max(1, Math.floor(billingPeriodStartDay || 1)));
+    if (safeStartDay !== 1) {
+      const candidate = getDateRangeForBillingPeriod(safeStartDay, subDays(startDate, 1));
+      if (candidate.end < startDate) {
+        return candidate;
+      }
+    }
     const prevMonth = subMonths(startDate, 1);
     return { start: startOfMonth(prevMonth), end: endOfMonth(prevMonth) };
   }
@@ -246,7 +295,12 @@ export function buildFinancialContext(
     return d !== null && d >= startDate && d <= endDate;
   });
 
-  const prevWindow = getPreviousWindow(periodLabel, startDate, endDate);
+  const prevWindow = getPreviousWindow(
+    periodLabel,
+    startDate,
+    endDate,
+    billingPeriodStartDay,
+  );
   const prevPeriodTransactions = eligibleTransactions.filter((tx) => {
     const d = safeParseDate(tx.date);
     return d !== null && d >= prevWindow.start && d <= prevWindow.end;
@@ -388,29 +442,59 @@ export function buildFinancialContext(
     .sort((a, b) => b.amount - a.amount)
     .slice(0, 5);
 
-  // 6-month trend
+  // 6-cycle / 6-month trend (aligned with billingPeriodStartDay)
   const monthlyTrends: FinancialContextSnapshot["monthlyTrends"] = [];
-  for (let i = 5; i >= 0; i -= 1) {
-    const mStart = startOfMonth(subMonths(referenceDate, i));
-    const mEnd = endOfMonth(mStart);
-    const monthTxs = eligibleTransactions.filter((tx) => {
-      const d = safeParseDate(tx.date);
-      return d !== null && d >= mStart && d <= mEnd;
-    });
-    const mIncome = sumMoney(
-      monthTxs.filter((t) => t.type === "income"),
-      (t) => t.amount,
-    );
-    const mExpenses = sumMoney(
-      monthTxs.filter((t) => t.type === "expense"),
-      (t) => t.amount,
-    );
-    monthlyTrends.push({
-      month: format(mStart, "MMM yyyy"),
-      income: mIncome,
-      expenses: mExpenses,
-      net: subtractMoney(mIncome, mExpenses),
-    });
+  const safeBillingDay = Math.min(31, Math.max(1, Math.floor(billingPeriodStartDay || 1)));
+  if (safeBillingDay !== 1) {
+    const cycles: Array<{ start: Date; end: Date }> = [];
+    let cursor = getDateRangeForBillingPeriod(safeBillingDay, referenceDate);
+    for (let i = 0; i < 6; i += 1) {
+      cycles.unshift(cursor);
+      cursor = getDateRangeForBillingPeriod(safeBillingDay, subDays(cursor.start, 1));
+    }
+    for (const cycle of cycles) {
+      const cycleTxs = eligibleTransactions.filter((tx) => {
+        const d = safeParseDate(tx.date);
+        return d !== null && d >= cycle.start && d <= cycle.end;
+      });
+      const mIncome = sumMoney(
+        cycleTxs.filter((t) => t.type === "income"),
+        (t) => t.amount,
+      );
+      const mExpenses = sumMoney(
+        cycleTxs.filter((t) => t.type === "expense"),
+        (t) => t.amount,
+      );
+      monthlyTrends.push({
+        month: `${format(cycle.start, "MMM d")}–${format(cycle.end, "MMM d")}`,
+        income: mIncome,
+        expenses: mExpenses,
+        net: subtractMoney(mIncome, mExpenses),
+      });
+    }
+  } else {
+    for (let i = 5; i >= 0; i -= 1) {
+      const mStart = startOfMonth(subMonths(referenceDate, i));
+      const mEnd = endOfMonth(mStart);
+      const monthTxs = eligibleTransactions.filter((tx) => {
+        const d = safeParseDate(tx.date);
+        return d !== null && d >= mStart && d <= mEnd;
+      });
+      const mIncome = sumMoney(
+        monthTxs.filter((t) => t.type === "income"),
+        (t) => t.amount,
+      );
+      const mExpenses = sumMoney(
+        monthTxs.filter((t) => t.type === "expense"),
+        (t) => t.amount,
+      );
+      monthlyTrends.push({
+        month: format(mStart, "MMM yyyy"),
+        income: mIncome,
+        expenses: mExpenses,
+        net: subtractMoney(mIncome, mExpenses),
+      });
+    }
   }
 
   // Budgets
