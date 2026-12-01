@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -40,8 +41,10 @@ interface AiChatDrawerProps {
   sessions: AiChatSession[];
   activeSessionId: string;
   periodFilter: AnalysisPeriodFilter;
+  language: "ar" | "en";
   quota: DrawerQuotaSummary | null;
   voiceOptions: AiVoiceOption[];
+  cachedSampleKeys: string[];
   selectedVoiceName: string;
   previewingVoiceName: string | null;
   onClose: () => void;
@@ -69,8 +72,10 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
   sessions,
   activeSessionId,
   periodFilter,
+  language,
   quota,
   voiceOptions,
+  cachedSampleKeys,
   selectedVoiceName,
   previewingVoiceName,
   onClose,
@@ -90,6 +95,11 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
   const [limitsExpanded, setLimitsExpanded] = useState(false);
   const [periodMenuOpen, setPeriodMenuOpen] = useState(false);
   const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
+
+  const cachedSampleSet = useMemo(
+    () => new Set(cachedSampleKeys),
+    [cachedSampleKeys],
+  );
 
   const filteredSessions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -286,10 +296,18 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
         </TouchableOpacity>
 
         {voiceMenuOpen ? (
-          <View style={styles.voiceChipsWrap}>
+          <ScrollView
+            style={styles.voiceScroll}
+            contentContainerStyle={styles.voiceChipsWrap}
+            nestedScrollEnabled
+            showsVerticalScrollIndicator={false}
+          >
             {voiceOptions.map((voice) => {
               const isSelected = voice.name === selectedVoiceName;
               const isPreviewing = voice.name === previewingVoiceName;
+              const isCached = cachedSampleSet.has(
+                `${voice.name.toLowerCase()}:${language}`,
+              );
               return (
                 <TouchableOpacity
                   key={voice.name}
@@ -316,12 +334,20 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
                     />
                   ) : (
                     <Ionicons
-                      name={isSelected ? "volume-high" : "play-outline"}
+                      name={
+                        isSelected
+                          ? "volume-high"
+                          : isCached
+                            ? "play"
+                            : "cloud-download-outline"
+                      }
                       size={13}
                       color={
                         isSelected
                           ? colors.onPrimaryContainer
-                          : colors.onSurfaceVariant
+                          : isCached
+                            ? colors.primary
+                            : colors.onSurfaceVariant
                       }
                     />
                   )}
@@ -352,7 +378,7 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
                 </TouchableOpacity>
               );
             })}
-          </View>
+          </ScrollView>
         ) : null}
 
         <TouchableOpacity
@@ -745,6 +771,9 @@ const styles = StyleSheet.create({
   periodChipText: {
     fontSize: 12.5,
     fontWeight: "600",
+  },
+  voiceScroll: {
+    maxHeight: 196,
   },
   voiceChipsWrap: {
     flexDirection: "row",

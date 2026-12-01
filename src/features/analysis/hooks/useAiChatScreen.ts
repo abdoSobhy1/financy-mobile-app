@@ -50,6 +50,8 @@ import {
   DEFAULT_AI_VOICE_NAME,
   cancelVoiceRecording,
   createLiveVoiceStreamer,
+  getCachedVoiceOptions,
+  getCachedVoiceSampleKeys,
   getSelectedVoiceName,
   getVoicePlaybackStatus,
   getVoiceReplyPreference,
@@ -64,6 +66,8 @@ import {
   startVoiceRecording,
   stopAiSpeech,
   stopVoiceRecording,
+  syncVoiceCatalogIfStale,
+  type AiVoiceOption,
 } from "../services/aiVoiceService";
 
 const EMPTY_RECORD: Record<string, never> = {};
@@ -183,6 +187,9 @@ export function useAiChatScreen() {
 
   // Voice playback & progressive streaming voice state
   const [voiceRepliesEnabled, setVoiceRepliesEnabledState] = useState(false);
+  const [voiceOptions, setVoiceOptions] =
+    useState<AiVoiceOption[]>(AI_VOICE_OPTIONS);
+  const [cachedSampleKeys, setCachedSampleKeys] = useState<string[]>([]);
   const [selectedVoiceName, setSelectedVoiceNameState] = useState(
     DEFAULT_AI_VOICE_NAME,
   );
@@ -270,27 +277,49 @@ export function useAiChatScreen() {
       getAiChatSessions(),
       getVoiceReplyPreference(),
       getSelectedVoiceName(),
+      getCachedVoiceOptions(),
+      getCachedVoiceSampleKeys(),
     ])
-      .then(([prefs, savedSessions, voicePref, savedVoice]) => {
-        if (!active) return;
-        setLanguageState(prefs.language);
-        setIncludeSecretVaultsState(prefs.includeSecretVaults);
-        setVoiceRepliesEnabledState(voicePref);
-        setSelectedVoiceNameState(savedVoice);
-        setSessions(savedSessions);
+      .then(
+        ([
+          prefs,
+          savedSessions,
+          voicePref,
+          savedVoice,
+          cachedVoices,
+          sampleKeys,
+        ]) => {
+          if (!active) return;
+          setLanguageState(prefs.language);
+          setIncludeSecretVaultsState(prefs.includeSecretVaults);
+          setVoiceRepliesEnabledState(voicePref);
+          setSelectedVoiceNameState(savedVoice);
+          setVoiceOptions(cachedVoices);
+          setCachedSampleKeys(sampleKeys);
+          setSessions(savedSessions);
 
-        if (savedSessions.length > 0 && !params.initialPrompt) {
-          setActiveSession(savedSessions[0]);
-        } else {
-          setActiveSession(
-            createEmptyChatSession(
-              params.initialPeriod || "This Month",
-              prefs.language,
-            ),
-          );
-        }
-        setHistoryLoaded(true);
-      })
+          if (savedSessions.length > 0 && !params.initialPrompt) {
+            setActiveSession(savedSessions[0]);
+          } else {
+            setActiveSession(
+              createEmptyChatSession(
+                params.initialPeriod || "This Month",
+                prefs.language,
+              ),
+            );
+          }
+          setHistoryLoaded(true);
+
+          // Weekly silent background check for new Gemini voices
+          syncVoiceCatalogIfStale()
+            .then((syncRes) => {
+              if (active && syncRes && syncRes.voices.length > 0) {
+                setVoiceOptions(syncRes.voices);
+              }
+            })
+            .catch(() => {});
+        },
+      )
       .catch(() => {
         if (active) setHistoryLoaded(true);
       });
@@ -455,11 +484,18 @@ export function useAiChatScreen() {
       setPreviewingVoiceName(voiceName);
 
       try {
-        await previewAiVoice(
+        const previewRes = await previewAiVoice(
           voiceName,
           languageRef.current,
           () => speechTokenRef.current !== myToken,
         );
+        if (previewRes?.cacheKey) {
+          setCachedSampleKeys((prev) =>
+            prev.includes(previewRes.cacheKey)
+              ? prev
+              : [...prev, previewRes.cacheKey],
+          );
+        }
       } catch (err: any) {
         if (speechTokenRef.current === myToken) {
           showError(err?.message || "Could not play voice sample right now.");
@@ -1106,7 +1142,8 @@ export function useAiChatScreen() {
     isRecording,
     recordingSeconds,
     voiceRepliesEnabled,
-    voiceOptions: AI_VOICE_OPTIONS,
+    voiceOptions,
+    cachedSampleKeys,
     selectedVoiceName,
     previewingVoiceName,
     handleSelectVoice,

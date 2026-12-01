@@ -36,6 +36,19 @@ export interface HostedGeminiTtsResponse {
   model?: string;
 }
 
+export interface HostedGeminiVoiceOption {
+  name: string;
+  label: string;
+  style: string;
+  gender: "F" | "M";
+}
+
+export interface HostedGeminiVoicesResponse {
+  voices: HostedGeminiVoiceOption[];
+  ttsModels: string[];
+  checkedAt: number;
+}
+
 export class GeminiGatewayError extends Error {
   code: string;
   details?: GeminiGatewayErrorDetails;
@@ -136,6 +149,13 @@ export function synthesizeWithHostedGemini(
   return callWorker<HostedGeminiTtsResponse>(
     { action: "tts", text, voiceName, language },
     30000,
+  );
+}
+
+export function fetchHostedGeminiVoices() {
+  return callWorker<HostedGeminiVoicesResponse>(
+    { action: "voices" },
+    15000,
   );
 }
 

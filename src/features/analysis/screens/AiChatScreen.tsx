@@ -60,6 +60,7 @@ export const AiChatScreen: React.FC = () => {
     recordingSeconds,
     voiceRepliesEnabled,
     voiceOptions,
+    cachedSampleKeys,
     selectedVoiceName,
     previewingVoiceName,
     handleSelectVoice,
@@ -226,8 +227,10 @@ export const AiChatScreen: React.FC = () => {
             sessions={sessions}
             activeSessionId={activeSessionId}
             periodFilter={periodFilter}
+            language={language}
             quota={quotaSummary}
             voiceOptions={voiceOptions}
+            cachedSampleKeys={cachedSampleKeys}
             selectedVoiceName={selectedVoiceName}
             previewingVoiceName={previewingVoiceName}
             onClose={() => animateDrawer(false)}

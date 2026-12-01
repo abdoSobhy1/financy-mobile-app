@@ -1,11 +1,24 @@
 import { NativeModules, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { synthesizeSpeechWithGemini } from "../../../infrastructure/ai/aiService";
+import {
+  fetchAvailableGeminiVoices,
+  synthesizeSpeechWithGemini,
+} from "../../../infrastructure/ai/aiService";
 import { stripMarkdownForSpeech } from "../model/markdownFormatter";
 import type { AiAnalysisLanguage } from "./aiAnalysisService";
 
 const VOICE_REPLY_PREF_KEY = "@financy_ai_voice_reply_enabled_v1";
 const VOICE_NAME_PREF_KEY = "@financy_ai_voice_name_v1";
+const VOICE_CATALOG_CACHE_KEY = "@financy_ai_voice_catalog_v1";
+const VOICE_CATALOG_LAST_CHECK_KEY = "@financy_ai_voice_catalog_checked_at_v1";
+const VOICE_SAMPLE_CACHE_KEY = "@financy_ai_voice_sample_cache_v1";
+const VOICE_CATALOG_CHECK_TTL_MS = 7 * 24 * 60 * 60 * 1000; // Check once per week
+
+interface CachedVoiceSampleEntry {
+  uri: string;
+  durationMs: number;
+  updatedAt: number;
+}
 
 export interface AiVoiceOption {
   name: string;
@@ -139,10 +152,176 @@ export async function saveVoiceReplyPreference(enabled: boolean): Promise<void> 
   }
 }
 
+export function getVoiceSampleCacheKey(
+  voiceName: string,
+  language: AiAnalysisLanguage,
+): string {
+  return `${voiceName.toLowerCase()}:${language}`;
+}
+
+function mergeVoiceOptions(
+  base: AiVoiceOption[],
+  incoming: AiVoiceOption[],
+): { merged: AiVoiceOption[]; addedCount: number } {
+  const result: AiVoiceOption[] = [];
+  const seen = new Set<string>();
+
+  for (const v of base) {
+    if (!v?.name || !/^[a-zA-Z]{2,20}$/.test(v.name)) continue;
+    const key = v.name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({
+      name: v.name,
+      label: v.label || v.name,
+      style: v.style || "Natural",
+      gender: v.gender === "M" ? "M" : "F",
+    });
+  }
+
+  let addedCount = 0;
+  for (const v of incoming) {
+    if (!v?.name || !/^[a-zA-Z]{2,20}$/.test(v.name)) continue;
+    const key = v.name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    addedCount += 1;
+    result.push({
+      name: v.name,
+      label: v.label || v.name,
+      style: v.style || "Natural",
+      gender: v.gender === "M" ? "M" : "F",
+    });
+  }
+
+  return { merged: result, addedCount };
+}
+
+export async function getCachedVoiceOptions(): Promise<AiVoiceOption[]> {
+  try {
+    const raw = await AsyncStorage.getItem(VOICE_CATALOG_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return mergeVoiceOptions(AI_VOICE_OPTIONS, parsed).merged;
+      }
+    }
+  } catch {
+  }
+  return AI_VOICE_OPTIONS;
+}
+
+export async function refreshAvailableVoices(): Promise<{
+  voices: AiVoiceOption[];
+  addedCount: number;
+  ttsModels: string[];
+}> {
+  const currentCached = await getCachedVoiceOptions();
+  const remote = await fetchAvailableGeminiVoices();
+  const { merged, addedCount } = mergeVoiceOptions(
+    currentCached,
+    remote.voices || [],
+  );
+  try {
+    await AsyncStorage.setItem(VOICE_CATALOG_CACHE_KEY, JSON.stringify(merged));
+    await AsyncStorage.setItem(VOICE_CATALOG_LAST_CHECK_KEY, String(Date.now()));
+  } catch {
+  }
+  return {
+    voices: merged,
+    addedCount,
+    ttsModels: remote.ttsModels || [],
+  };
+}
+
+/**
+ * Automatically checks for new Gemini TTS voices at most once every 7 days.
+ * Returns updated voices if a sync ran, or null if cache is still fresh / offline.
+ */
+export async function syncVoiceCatalogIfStale(): Promise<{
+  voices: AiVoiceOption[];
+  addedCount: number;
+} | null> {
+  try {
+    const [lastCheckedRaw, cachedCatalogRaw] = await Promise.all([
+      AsyncStorage.getItem(VOICE_CATALOG_LAST_CHECK_KEY),
+      AsyncStorage.getItem(VOICE_CATALOG_CACHE_KEY),
+    ]);
+    const lastCheckedAt = lastCheckedRaw ? Number(lastCheckedRaw) : 0;
+    const hasCachedCatalog = Boolean(cachedCatalogRaw);
+    if (
+      hasCachedCatalog &&
+      Number.isFinite(lastCheckedAt) &&
+      lastCheckedAt > 0 &&
+      Date.now() - lastCheckedAt < VOICE_CATALOG_CHECK_TTL_MS
+    ) {
+      return null;
+    }
+
+    const res = await refreshAvailableVoices();
+    return { voices: res.voices, addedCount: res.addedCount };
+  } catch {
+    // Offline or transient failure: stay on cached catalog and retry next open
+    return null;
+  }
+}
+
+async function readVoiceSampleCache(): Promise<
+  Record<string, CachedVoiceSampleEntry>
+> {
+  try {
+    const raw = await AsyncStorage.getItem(VOICE_SAMPLE_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, CachedVoiceSampleEntry>;
+    }
+  } catch {
+  }
+  return {};
+}
+
+async function writeVoiceSampleCache(
+  cache: Record<string, CachedVoiceSampleEntry>,
+): Promise<void> {
+  try {
+    await AsyncStorage.setItem(VOICE_SAMPLE_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+  }
+}
+
+export async function getCachedVoiceSampleKeys(): Promise<string[]> {
+  const cache = await readVoiceSampleCache();
+  return Object.keys(cache);
+}
+
+async function waitForFilePlaybackToFinish(
+  player: NativeVoicePlayer,
+  uri: string,
+  expectedDurationMs: number,
+  isCancelled?: () => boolean,
+): Promise<void> {
+  const maxWaitMs = Math.max(expectedDurationMs + 2500, 12000);
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < maxWaitMs) {
+    if (isCancelled?.()) return;
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    if (isCancelled?.()) return;
+    try {
+      const status = await player.getStatus();
+      if (!status.isPlaying || status.uri !== uri) {
+        return;
+      }
+    } catch {
+      return;
+    }
+  }
+}
+
 export async function getSelectedVoiceName(): Promise<string> {
   try {
     const raw = await AsyncStorage.getItem(VOICE_NAME_PREF_KEY);
-    if (raw && AI_VOICE_OPTIONS.some((v) => v.name === raw)) {
+    if (raw && /^[a-zA-Z]{2,20}$/.test(raw)) {
       return raw;
     }
   } catch {
@@ -161,24 +340,79 @@ export async function previewAiVoice(
   voiceName: string,
   language: AiAnalysisLanguage = "ar",
   isCancelled?: () => boolean,
-): Promise<void> {
+): Promise<{ fromCache: boolean; cacheKey: string }> {
+  const cacheKey = getVoiceSampleCacheKey(voiceName, language);
   const player = getVoicePlayer();
-  if (!player) return;
+  if (!player) return { fromCache: false, cacheKey };
 
+  // 1. Check local cached .wav sample first (instant & offline!)
+  const cache = await readVoiceSampleCache();
+  const cached = cache[cacheKey];
+  if (cached?.uri) {
+    try {
+      const started = await player.playFile(cached.uri, 0);
+      await waitForFilePlaybackToFinish(
+        player,
+        cached.uri,
+        started.durationMs || cached.durationMs || 4000,
+        isCancelled,
+      );
+      return { fromCache: true, cacheKey };
+    } catch {
+      // Cached file missing/corrupt on disk — remove stale entry and re-fetch
+      delete cache[cacheKey];
+      await writeVoiceSampleCache(cache);
+    }
+  }
+
+  if (isCancelled?.()) return { fromCache: false, cacheKey };
+
+  // 2. First time only: synthesize sample via Gemini TTS & cache permanently as .wav
   const sampleText =
     language === "ar"
       ? "أهلاً بيك! أنا مساعدك المالي في فاينانسي، وده صوتي الجديد."
       : "Hey there! I'm your Financy AI assistant, and this is how I sound.";
 
   const res = await synthesizeSpeechWithGemini(sampleText, language, voiceName);
-  if (isCancelled?.()) return;
+  if (isCancelled?.()) return { fromCache: false, cacheKey };
 
   const lowerMime = (res.mimeType || "").toLowerCase();
   const isPcm = lowerMime.includes("pcm") || lowerMime.includes("audio/l16");
   if (isPcm) {
-    await player.playPcmBase64(res.audioBase64, parseSampleRate(res.mimeType));
+    const sampleRate = parseSampleRate(res.mimeType);
+    const safeFileName = `voice_sample_${voiceName.toLowerCase()}_${language}.wav`;
+    try {
+      const saved = await player.savePcmChunksToWav(
+        [res.audioBase64],
+        sampleRate,
+        safeFileName,
+      );
+      cache[cacheKey] = {
+        uri: saved.uri,
+        durationMs: saved.durationMs,
+        updatedAt: Date.now(),
+      };
+      await writeVoiceSampleCache(cache);
+
+      if (isCancelled?.()) return { fromCache: false, cacheKey };
+      const started = await player.playFile(saved.uri, 0);
+      await waitForFilePlaybackToFinish(
+        player,
+        saved.uri,
+        started.durationMs || saved.durationMs || 4000,
+        isCancelled,
+      );
+      return { fromCache: false, cacheKey };
+    } catch {
+      // Fallback to direct PCM playback if saving WAV fails
+      if (!isCancelled?.()) {
+        await player.playPcmBase64(res.audioBase64, sampleRate);
+      }
+      return { fromCache: false, cacheKey };
+    }
   } else {
     await player.playAudioBase64(res.audioBase64, "wav");
+    return { fromCache: false, cacheKey };
   }
 }
 
