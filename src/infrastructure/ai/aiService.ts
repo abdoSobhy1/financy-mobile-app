@@ -19,6 +19,7 @@ import { detectCategory } from "../../features/voice/services/voiceParser";
 import { getAIConfig } from "./aiConfigService";
 import {
   generateWithHostedGemini,
+  streamWithHostedGemini,
   synthesizeWithHostedGemini,
 } from "./geminiGateway";
 import {
@@ -1328,6 +1329,261 @@ export async function generateConversationAIResponse(
   throw new Error("No AI provider configured. Add an API key in Settings or sign in for hosted Gemini.");
 }
 
+async function streamDirectGeminiConversation(
+  apiKey: string,
+  model: string,
+  contents: Array<{ role: "user" | "model"; parts: Array<any> }>,
+  onChunk: (delta: string) => void,
+  includeThinking = true,
+): Promise<{ text?: string; retryable?: boolean; rateLimited?: boolean; errorMessage?: string }> {
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.35,
+  };
+  if (includeThinking) {
+    if (model.startsWith("gemini-3")) {
+      generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+    } else if (model.startsWith("gemini-2.5")) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+  }
+
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${apiKey}`;
+    let seenIndex = 0;
+    let lineBuffer = "";
+    let fullText = "";
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try {
+          xhr.abort();
+        } catch {
+        }
+        resolve({ retryable: true, errorMessage: `${model} timed out (45s)` });
+      }
+    }, 45000);
+
+    const finish = (res: { text?: string; retryable?: boolean; rateLimited?: boolean; errorMessage?: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(res);
+    };
+
+    const parseSse = (rawNew: string) => {
+      lineBuffer += rawNew;
+      const lines = lineBuffer.split("\n");
+      lineBuffer = lines.pop() || "";
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(payload);
+          const chunkText = extractGeminiResponseText(parsed);
+          if (chunkText) {
+            fullText += chunkText;
+            onChunk(chunkText);
+          }
+        } catch {
+        }
+      }
+    };
+
+    xhr.open("POST", url, true);
+    xhr.setRequestHeader("Content-Type", "application/json");
+    xhr.onprogress = () => {
+      if (settled || xhr.status >= 400) return;
+      const current = xhr.responseText || "";
+      if (current.length > seenIndex) {
+        parseSse(current.slice(seenIndex));
+        seenIndex = current.length;
+      }
+    };
+    xhr.onload = () => {
+      if (settled) return;
+      if (xhr.status < 200 || xhr.status >= 300) {
+        let errJson: any = {};
+        try {
+          errJson = JSON.parse(xhr.responseText || "{}");
+        } catch {
+        }
+        const errMsg = errJson.error?.message || `Gemini API error ${xhr.status}`;
+        if (includeThinking && xhr.status === 400 && /thinking/i.test(errMsg)) {
+          clearTimeout(timer);
+          settled = true;
+          streamDirectGeminiConversation(apiKey, model, contents, onChunk, false).then(resolve);
+          return;
+        }
+        if (isRateLimitError(xhr.status, errJson.error, errMsg)) {
+          finish({ retryable: true, rateLimited: true, errorMessage: errMsg });
+          return;
+        }
+        finish({
+          retryable: isRetryableGeminiStatus(xhr.status),
+          rateLimited: false,
+          errorMessage: `Gemini (${model}) error ${xhr.status}: ${errMsg}`,
+        });
+        return;
+      }
+      const current = xhr.responseText || "";
+      if (current.length > seenIndex) {
+        parseSse(current.slice(seenIndex));
+      }
+      if (lineBuffer.trim()) parseSse("\n");
+      if (!fullText) {
+        finish({ retryable: true, errorMessage: `Empty response from ${model}` });
+        return;
+      }
+      finish({ text: fullText });
+    };
+    xhr.onerror = () => {
+      finish({ retryable: true, errorMessage: "Network error" });
+    };
+    xhr.send(JSON.stringify({ contents, generationConfig }));
+  });
+}
+
+export async function streamConversationAIResponse(
+  systemPrompt: string,
+  turns: AIChatTurn[],
+  options: {
+    onChunk: (delta: string) => void;
+    audioInput?: PreparedAudio;
+  },
+): Promise<string> {
+  const online = await isOnline();
+  if (!online) {
+    throw new Error("No internet connection for AI chat.");
+  }
+
+  const trimmedTurns = turns
+    .filter((t) => typeof t.content === "string" && t.content.trim().length > 0)
+    .slice(-14);
+
+  if (trimmedTurns.length === 0) {
+    throw new Error("Empty conversation.");
+  }
+
+  const config = await getAIConfig();
+  const apiKey = config.apiKey ? config.apiKey.trim() : "";
+
+  if (config.provider === "gemini") {
+    const preferredModel = config.model ? config.model.toLowerCase().trim() : "gemini-3.6-flash";
+    const candidateModels = await getAvailableGeminiModels(preferredModel);
+    if (candidateModels.length === 0) {
+      throw new Error(
+        "All free Google Gemini models have reached their daily usage limit today. Limits reset tomorrow, or you can switch AI providers in Settings.",
+      );
+    }
+
+    const geminiContents: Array<{ role: "user" | "model"; parts: Array<any> }> = [];
+    for (let idx = 0; idx < trimmedTurns.length; idx += 1) {
+      const turn = trimmedTurns[idx];
+      const geminiRole: "user" | "model" = turn.role === "assistant" ? "model" : "user";
+      const text =
+        idx === 0 && geminiRole === "user"
+          ? `${systemPrompt}\n\n[USER MESSAGE]:\n${turn.content}`
+          : turn.content;
+
+      const prev = geminiContents[geminiContents.length - 1];
+      if (prev && prev.role === geminiRole) {
+        prev.parts.push({ text });
+      } else {
+        geminiContents.push({ role: geminiRole, parts: [{ text }] });
+      }
+    }
+
+    if (geminiContents[0]?.role !== "user") {
+      geminiContents.unshift({
+        role: "user",
+        parts: [{ text: systemPrompt }],
+      });
+    }
+
+    // Attach raw user voice recording directly to the latest user turn!
+    if (options.audioInput?.base64) {
+      const lastTurn = geminiContents[geminiContents.length - 1];
+      if (lastTurn && lastTurn.role === "user") {
+        lastTurn.parts.push({
+          inlineData: {
+            mimeType: options.audioInput.mimeType,
+            data: options.audioInput.base64,
+          },
+        });
+      }
+    }
+
+    let lastError: Error | null = null;
+    if (apiKey) {
+      for (const model of candidateModels) {
+        const result = await streamDirectGeminiConversation(
+          apiKey,
+          model,
+          geminiContents,
+          options.onChunk,
+        );
+        if (result.text) {
+          await recordModelSuccess(model);
+          return result.text;
+        }
+        if (result.rateLimited) {
+          await markModelRateLimited(model, result.errorMessage);
+        }
+        lastError = new Error(result.errorMessage || `Model ${model} failed`);
+        if (result.retryable) continue;
+        throw lastError;
+      }
+      throw lastError || new Error("Failed to stream response from any Gemini model.");
+    }
+
+    // Hosted Gemini Worker SSE stream
+    try {
+      const response = await streamWithHostedGemini(
+        candidateModels,
+        geminiContents,
+        options.onChunk,
+      );
+      if (Array.isArray(response.rateLimitedModels)) {
+        for (const limitedModel of response.rateLimitedModels) {
+          await markModelRateLimited(limitedModel, "Quota exceeded (429)");
+        }
+      }
+      const usedModel = response.model || candidateModels[0];
+      if (!response.text) {
+        throw new Error(`Empty response from ${usedModel}`);
+      }
+      await recordModelSuccess(usedModel);
+      return response.text;
+    } catch (err: any) {
+      if (Array.isArray(err.details?.rateLimitedModels)) {
+        for (const limitedModel of err.details.rateLimitedModels) {
+          await markModelRateLimited(
+            limitedModel,
+            err.details?.rateLimitReasons?.[limitedModel] || err.message,
+          );
+        }
+      }
+      if (err.code === "unauthenticated") {
+        throw new Error("Sign in to use hosted Gemini, or add your own Gemini API key in Settings.");
+      }
+      throw err;
+    }
+  }
+
+  // Non-Gemini providers (Groq / OpenAI): fall back to standard conversation call and emit result
+  if (options.audioInput?.base64) {
+    throw new Error("Direct voice audio chat requires Google Gemini.");
+  }
+  const text = await generateConversationAIResponse(systemPrompt, trimmedTurns);
+  options.onChunk(text);
+  return text;
+}
+
 export async function synthesizeSpeechWithGemini(
   text: string,
   language: "ar" | "en" = "ar",
@@ -1345,6 +1601,10 @@ export async function synthesizeSpeechWithGemini(
   const config = await getAIConfig();
   const apiKey = config.apiKey ? config.apiKey.trim() : "";
   const voiceName = language === "ar" ? "Kore" : "Aoede";
+  const ttsPrompt =
+    language === "ar"
+      ? `Read the following financial message aloud naturally in a warm, friendly Egyptian Arabic (العامية المصرية) accent with clear pronunciation and natural conversational pacing. Do NOT add any extra words:\n\n${cleanText}`
+      : `Read the following financial message aloud in a warm, clear, natural conversational tone. Do NOT add any extra words:\n\n${cleanText}`;
 
   if (config.provider === "gemini" && apiKey) {
     const model = "gemini-2.5-flash-preview-tts";
@@ -1356,7 +1616,7 @@ export async function synthesizeSpeechWithGemini(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: cleanText }] }],
+          contents: [{ parts: [{ text: ttsPrompt }] }],
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: {
@@ -1393,7 +1653,7 @@ export async function synthesizeSpeechWithGemini(
   }
 
   // Hosted Gemini Gateway TTS
-  return synthesizeWithHostedGemini(cleanText, voiceName);
+  return synthesizeWithHostedGemini(cleanText, voiceName, language);
 }
 
 export async function transcribeChatAudioWithAI(
@@ -1435,6 +1695,7 @@ export const AIService = {
   parseReceiptImageWithAI,
   generateStructuredAIResponse,
   generateConversationAIResponse,
+  streamConversationAIResponse,
   synthesizeSpeechWithGemini,
   transcribeChatAudioWithAI,
   isReceiptMetadataOrTotal,

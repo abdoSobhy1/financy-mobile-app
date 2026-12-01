@@ -68,7 +68,7 @@ function buildSystemPrompt(
 ): string {
   const languageInstructions =
     language === "ar"
-      ? `Write ALL human-readable fields ("headline", "summary", "forecastNote", "insights[].title", "insights[].detail", "actionItems[]") in natural, clear, practical Arabic (friendly Egyptian/Modern Standard financial coach style — direct, insightful, never stiff or robotic). Keep currency amounts crystal clear (e.g. 1,250 ج.م or 1,250 EGP matching snapshot.currency).`
+      ? `Write ALL human-readable fields ("headline", "summary", "forecastNote", "insights[].title", "insights[].detail", "actionItems[]") in natural, warm, everyday Egyptian Arabic (العامية المصرية الطبيعية زي مستشار مالي صاحبك — مثلًا "صرفت"، "باقي معاك"، "خلي بالك"، "ممتاز"، بدون فصحى رسمية ناشفة). Keep currency amounts crystal clear (e.g. 1,250 ج.م).`
       : `Write ALL human-readable fields ("headline", "summary", "forecastNote", "insights[].title", "insights[].detail", "actionItems[]") in sharp, insightful, practical English like a smart personal CFO, with clearly formatted currency values.`;
 
   return `You are Financy's personal finance analyst & advisor.

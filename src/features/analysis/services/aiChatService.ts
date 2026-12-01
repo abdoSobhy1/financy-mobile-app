@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
-  generateConversationAIResponse,
+  prepareVoiceAudio,
+  streamConversationAIResponse,
   type AIChatTurn,
 } from "../../../infrastructure/ai/aiService";
 import type {
@@ -31,6 +32,12 @@ export interface AiChatMessage {
   createdAt: string;
   isError?: boolean;
   retryPrompt?: string;
+  /** Local file URI for voice messages (both user recordings and AI voice replies) */
+  audioUri?: string;
+  /** Duration in milliseconds of the saved voice recording */
+  audioDurationMs?: number;
+  /** True when this message originated as a voice recording or voice-mode reply */
+  isVoiceMessage?: boolean;
 }
 
 export interface AiChatSession {
@@ -97,11 +104,19 @@ function buildChatSystemPrompt(
   language: AiAnalysisLanguage,
   snapshot: FinancialContextSnapshot,
   categoryNames: string[],
+  hasVoiceAudio = false,
 ): string {
   const langRule =
     language === "ar"
-      ? `Respond to the user in natural, clear, friendly Arabic (practical Egyptian/Modern Arabic financial assistant style). Keep currency numbers crystal clear (e.g. 1,250 EGP or 1,250 ج.م). Write "followUps" in Arabic too.`
-      : `Respond to the user in sharp, friendly, practical English with clearly formatted currency values. Write "followUps" in English too.`;
+      ? `Respond to the user strictly in warm, natural, everyday Egyptian Arabic (العامية المصرية الطبيعية زي صاحبك اللي بيفهم في الفلوس — استخدم تعبيرات طبيعية زي "بص يا سيدي"، "صرفت"، "باقي معاك"، "خلي بالك"، "ممكن توفر"، وتجنب الفصحى الرسمية الناشفة). Keep currency numbers clear (e.g. 1,250 ج.م). Write followUps in Egyptian Arabic too.`
+      : `Respond to the user in sharp, friendly, practical English with clearly formatted currency values. Write followUps in English too.`;
+
+  const voiceRule = hasVoiceAudio
+    ? `\nVOICE INPUT RULE:
+The user sent an audio recording. First listen carefully to the recording and output the exact transcript on the VERY FIRST LINE wrapped as:
+@@TRANSCRIPT<exact words spoken by user>@@
+Then immediately continue with your normal response (either @@QUERY...@@ or your direct answer).`
+    : "";
 
   return `You are Financy AI, a personal financial assistant with direct read access to the user's pre-computed local financial data.
 Today's date: ${snapshot.generatedForDate}. Currency: ${snapshot.currency}.
@@ -114,37 +129,135 @@ ${JSON.stringify(snapshot)}
 
 LOCAL QUERY TOOLS YOU CAN CALL WHEN THE SNAPSHOT DOESN'T HAVE ENOUGH DETAIL:
 1. "searchTransactions": { query?: string, categoryName?: string, type?: "income"|"expense"|"all", fromDate?: "YYYY-MM-DD", toDate?: "YYYY-MM-DD", sortBy?: "date"|"amount", limit?: number }
-   Use for: specific merchants/items (e.g. coffee, Uber, Vodafone), biggest single expenses, or searching any date window.
 2. "getCategoryBreakdown": { fromDate?: "YYYY-MM-DD", toDate?: "YYYY-MM-DD", type?: "expense"|"income" }
-   Use for: exact category totals over any custom date range (e.g. a specific month or full year).
 3. "comparePeriods": { periodAStart: "YYYY-MM-DD", periodAEnd: "YYYY-MM-DD", periodBStart: "YYYY-MM-DD", periodBEnd: "YYYY-MM-DD", categoryName?: string }
-   Use for: comparing any two periods overall or for one specific category.
 4. "getMonthlyTrend": { months?: number (1-12), categoryName?: string }
-   Use for: month-by-month totals up to 12 months overall or for a specific category.
 5. "getBudgetAndDebtDetails": {}
-   Use for: full wallet balances, all budgets with reset days, and all debts/installments with payment counts & due dates.
 
 STRICT RULES:
-1. NEVER invent numbers or guess transaction totals. If you need data not in the snapshot above, call a local query tool first!
-2. If the snapshot ALREADY contains the exact answer, respond directly with type "answer" (do NOT make unnecessary tool calls).
-3. Give clear, thorough, practical answers (not overly brief!) with exact numbers and actionable advice when relevant.
-4. ${langRule}
-5. You MUST respond with ONLY raw valid JSON matching ONE of these two schemas:
+1. NEVER invent numbers or guess transaction totals. If you need data not in the snapshot above, request a local query first!
+2. If the snapshot ALREADY contains the exact answer, answer directly (do NOT make unnecessary tool calls).
+3. Give clear, thorough, practical answers with exact numbers and helpful advice.
+4. ${langRule}${voiceRule}
 
-Option A — Request a local query (only when needed):
-{
-  "type": "query",
-  "tool": "searchTransactions" | "getCategoryBreakdown" | "comparePeriods" | "getMonthlyTrend" | "getBudgetAndDebtDetails",
-  "args": { ... }
+OUTPUT PROTOCOL (VERY IMPORTANT FOR LIVE STREAMING):
+- If you need to call a local query tool first, output ONLY this single marker line and nothing else:
+@@QUERY{"tool":"searchTransactions","args":{"query":"قهوة"}}@@
+
+- Otherwise, stream your natural reply directly as clean Markdown (short paragraphs, **bold** for key amounts, "- " for bullets). Do NOT wrap your reply in JSON!
+- At the very end of your reply, optionally append ONE single metadata line:
+@@META{"highlights":[{"label":"إجمالي المصاريف","value":"1,089 ج.م"}],"followUps":["سؤال متابعة 1","سؤال متابعة 2"]}@@`;
 }
 
-Option B — Final answer to the user:
-{
-  "type": "answer",
-  "reply": string (clear, well-structured answer; you may use short paragraphs or bullet lines with "- " for readability),
-  "highlights": [{ "label": string, "value": string }] (optional 0-3 compact key metric chips cited in your answer),
-  "followUps": [string] (optional 2-3 short natural follow-up questions the user might want to ask next)
-}`;
+export interface ParsedStreamChunkState {
+  userTranscript?: string;
+  queryRequest?: { tool: FinancialQueryToolName; args: Record<string, unknown> };
+  visibleText: string;
+  highlights: AiChatHighlight[];
+  followUps: string[];
+  isBufferingProtocol: boolean;
+}
+
+export function parseStreamedChatOutput(rawFullText: string): ParsedStreamChunkState {
+  let working = rawFullText;
+  let userTranscript: string | undefined;
+
+  // 1. Extract @@TRANSCRIPT...@@ if present at start
+  const transcriptMatch = working.match(/^\s*@@TRANSCRIPT([\s\S]*?)@@\s*/);
+  if (transcriptMatch) {
+    userTranscript = transcriptMatch[1].trim();
+    working = working.slice(transcriptMatch[0].length);
+  } else if (/^\s*@@TRANSCRIPT/.test(working) || /^\s*@+$/.test(working.trim())) {
+    return {
+      visibleText: "",
+      highlights: [],
+      followUps: [],
+      isBufferingProtocol: true,
+    };
+  }
+
+  // 2. Detect @@QUERY{...}@@
+  const queryMatch = working.match(/^\s*@@QUERY(\{[\s\S]*?\})@@/);
+  if (queryMatch) {
+    try {
+      const parsed = JSON.parse(queryMatch[1]);
+      if (isValidQueryToolName(parsed?.tool)) {
+        return {
+          userTranscript,
+          queryRequest: {
+            tool: parsed.tool,
+            args:
+              parsed.args && typeof parsed.args === "object"
+                ? (parsed.args as Record<string, unknown>)
+                : {},
+          },
+          visibleText: "",
+          highlights: [],
+          followUps: [],
+          isBufferingProtocol: true,
+        };
+      }
+    } catch {
+      // Fall through if malformed
+    }
+  } else if (/^\s*@@Q/.test(working) || /^\s*@@$/.test(working.trim())) {
+    return {
+      userTranscript,
+      visibleText: "",
+      highlights: [],
+      followUps: [],
+      isBufferingProtocol: true,
+    };
+  }
+
+  // 3. Extract optional trailing @@META{...}@@ (hide partial @@META while streaming)
+  let highlights: AiChatHighlight[] = [];
+  let followUps: string[] = [];
+  const metaIndex = working.indexOf("@@META");
+  if (metaIndex >= 0) {
+    const metaSegment = working.slice(metaIndex);
+    working = working.slice(0, metaIndex);
+    const metaMatch = metaSegment.match(/^@@META(\{[\s\S]*?\})@@/);
+    if (metaMatch) {
+      try {
+        const parsed = JSON.parse(metaMatch[1]);
+        if (Array.isArray(parsed?.highlights)) {
+          highlights = parsed.highlights
+            .filter(
+              (h: any) =>
+                h &&
+                typeof h.label === "string" &&
+                typeof h.value === "string" &&
+                h.label.trim() &&
+                h.value.trim(),
+            )
+            .slice(0, 3)
+            .map((h: any) => ({
+              label: h.label.trim().slice(0, 28),
+              value: h.value.trim().slice(0, 28),
+            }));
+        }
+        if (Array.isArray(parsed?.followUps)) {
+          followUps = parsed.followUps
+            .filter((f: any): f is string => typeof f === "string" && f.trim().length > 0)
+            .map((f: string) => f.trim().slice(0, 90))
+            .slice(0, 3);
+        }
+      } catch {
+      }
+    }
+  } else {
+    // Strip trailing partial "@" / "@@" / "@@M" while streaming
+    working = working.replace(/@@?(?:M(?:E(?:T(?:A)?)?)?)?$/, "");
+  }
+
+  return {
+    userTranscript,
+    visibleText: working.trim(),
+    highlights,
+    followUps,
+    isBufferingProtocol: false,
+  };
 }
 
 function stripFences(raw: string): string {
@@ -409,95 +522,160 @@ export async function clearAiChatHistory(): Promise<void> {
 export interface SendAiChatParams {
   history: AiChatMessage[];
   userText: string;
+  userAudioUri?: string;
   snapshot: FinancialContextSnapshot;
   dataset: FinancialQueryDataset;
   language: AiAnalysisLanguage;
   onStatusChange?: (status: string) => void;
+  onStreamText?: (visibleText: string) => void;
+  onUserTranscript?: (transcript: string) => void;
 }
 
 export async function sendAiChatMessage({
   history,
   userText,
+  userAudioUri,
   snapshot,
   dataset,
   language,
   onStatusChange,
-}: SendAiChatParams): Promise<AiChatMessage> {
+  onStreamText,
+  onUserTranscript,
+}: SendAiChatParams): Promise<{
+  assistantMessage: AiChatMessage;
+  userTranscript?: string;
+}> {
   const categoryNames = dataset.categories
     .filter((c) => !c.deleted)
     .map((c) => c.name);
-  const systemPrompt = buildChatSystemPrompt(language, snapshot, categoryNames);
+  const hasVoiceAudio = Boolean(userAudioUri);
+  const systemPrompt = buildChatSystemPrompt(
+    language,
+    snapshot,
+    categoryNames,
+    hasVoiceAudio,
+  );
 
-  // Build compact multi-turn conversation history (excluding failed error bubbles)
+  const preparedAudio = userAudioUri
+    ? await prepareVoiceAudio(userAudioUri)
+    : undefined;
+
   const conversationTurns: AIChatTurn[] = history
     .filter((m) => !m.isError)
     .slice(-8)
     .map((m) => ({
       role: m.role,
-      content:
-        m.role === "assistant"
-          ? JSON.stringify({ type: "answer", reply: m.text })
-          : m.text,
+      content: m.text,
     }));
 
-  conversationTurns.push({ role: "user", content: userText.trim() });
+  const promptForTurn = hasVoiceAudio
+    ? userText.trim() ||
+      "Listen to the attached voice recording, output @@TRANSCRIPT...@@ first, then answer the user's financial question."
+    : userText.trim();
+
+  conversationTurns.push({ role: "user", content: promptForTurn });
 
   const toolsUsed: FinancialQueryToolName[] = [];
+  let extractedUserTranscript: string | undefined;
 
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
     onStatusChange?.(
-      round === 0 ? "Thinking..." : "Reviewing exact local results...",
+      round === 0
+        ? hasVoiceAudio
+          ? "Listening to your voice note..."
+          : "Thinking..."
+        : "Reviewing exact local results...",
     );
 
-    const rawResponse = await generateConversationAIResponse(
+    let accumulatedRaw = "";
+    let transcriptEmitted = false;
+
+    const rawResponse = await streamConversationAIResponse(
       systemPrompt,
       conversationTurns,
+      {
+        audioInput: round === 0 ? preparedAudio : undefined,
+        onChunk: (delta) => {
+          accumulatedRaw += delta;
+          const liveState = parseStreamedChatOutput(accumulatedRaw);
+          if (liveState.userTranscript && !transcriptEmitted) {
+            transcriptEmitted = true;
+            extractedUserTranscript = liveState.userTranscript;
+            onUserTranscript?.(liveState.userTranscript);
+          }
+          if (!liveState.isBufferingProtocol && liveState.visibleText) {
+            onStreamText?.(liveState.visibleText);
+          }
+        },
+      },
     );
-    const parsed = parseChatModelOutput(rawResponse);
 
-    if (parsed.type === "query" && parsed.tool && round < MAX_TOOL_ROUNDS) {
-      toolsUsed.push(parsed.tool);
+    const finalParsed = parseStreamedChatOutput(rawResponse || accumulatedRaw);
+    if (finalParsed.userTranscript && !extractedUserTranscript) {
+      extractedUserTranscript = finalParsed.userTranscript;
+      onUserTranscript?.(finalParsed.userTranscript);
+    }
+
+    if (finalParsed.queryRequest && round < MAX_TOOL_ROUNDS) {
+      const { tool, args } = finalParsed.queryRequest;
+      toolsUsed.push(tool);
       onStatusChange?.("Checking your local records...");
 
-      const queryResult = executeFinancialQuery(dataset, {
-        tool: parsed.tool,
-        args: parsed.args,
-      });
+      const queryResult = executeFinancialQuery(dataset, { tool, args });
 
       conversationTurns.push({
         role: "assistant",
-        content: JSON.stringify({
-          type: "query",
-          tool: parsed.tool,
-          args: parsed.args || {},
-        }),
+        content: `@@QUERY${JSON.stringify({ tool, args })}@@`,
       });
       conversationTurns.push({
         role: "user",
-        content: `[LOCAL QUERY RESULT for ${parsed.tool} — 100% accurate from SQLite]:\n${JSON.stringify(queryResult.data)}\n\nNow answer the user's question clearly using ONLY these verified numbers. Return JSON with type "answer".`,
+        content: `[LOCAL QUERY RESULT for ${tool} — 100% accurate from SQLite]:\n${JSON.stringify(queryResult.data)}\n\nNow answer the user's question clearly in ${language === "ar" ? "Egyptian Arabic" : "English"} using ONLY these verified numbers. Stream clean Markdown directly (not JSON) and optionally end with @@META{...}@@.`,
       });
       continue;
     }
 
+    // Backwards compatibility if a non-Gemini model returned JSON
+    let finalReply = finalParsed.visibleText;
+    let finalHighlights = finalParsed.highlights;
+    let finalFollowUps = finalParsed.followUps;
+    if (finalReply.startsWith("{") && finalReply.endsWith("}")) {
+      const jsonFallback = parseChatModelOutput(finalReply);
+      if (jsonFallback.type === "answer" && jsonFallback.reply) {
+        finalReply = jsonFallback.reply;
+        if (jsonFallback.highlights?.length) finalHighlights = jsonFallback.highlights;
+        if (jsonFallback.followUps?.length) finalFollowUps = jsonFallback.followUps;
+      }
+    }
+
+    if (finalReply) {
+      onStreamText?.(finalReply);
+    }
+
     return {
-      id: `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      role: "assistant",
-      text:
-        parsed.reply ||
-        "I couldn't generate an answer right now. Please try again.",
-      language,
-      highlights: parsed.highlights,
-      followUps: parsed.followUps,
-      toolsUsed: toolsUsed.length > 0 ? toolsUsed : undefined,
-      createdAt: new Date().toISOString(),
+      userTranscript: extractedUserTranscript,
+      assistantMessage: {
+        id: `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        role: "assistant",
+        text:
+          finalReply ||
+          "مقدرتش أجهّز رد دلوقتي، جرّب تاني.",
+        language,
+        highlights: finalHighlights,
+        followUps: finalFollowUps,
+        toolsUsed: toolsUsed.length > 0 ? toolsUsed : undefined,
+        createdAt: new Date().toISOString(),
+      },
     };
   }
 
   return {
-    id: `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    role: "assistant",
-    text: "I ran out of lookup steps for that question. Try narrowing the timeframe or category.",
-    language,
-    createdAt: new Date().toISOString(),
+    userTranscript: extractedUserTranscript,
+    assistantMessage: {
+      id: `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      role: "assistant",
+      text: "جرّب تسألني بشكل محدد أكتر للفترة أو القسم اللي عايزه.",
+      language,
+      createdAt: new Date().toISOString(),
+    },
   };
 }

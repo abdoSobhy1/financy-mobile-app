@@ -128,9 +128,189 @@ export function testHostedGeminiConnection(models: string | string[]) {
   );
 }
 
-export function synthesizeWithHostedGemini(text: string, voiceName = "Kore") {
+export function synthesizeWithHostedGemini(
+  text: string,
+  voiceName = "Kore",
+  language: "ar" | "en" = "ar",
+) {
   return callWorker<HostedGeminiTtsResponse>(
-    { action: "tts", text, voiceName },
+    { action: "tts", text, voiceName, language },
     30000,
   );
+}
+
+export async function streamWithHostedGemini(
+  models: string | string[],
+  contents: unknown[],
+  onChunk: (delta: string) => void,
+  timeoutMs = 55000,
+): Promise<HostedGeminiGenerateResponse> {
+  const endpoint = process.env.EXPO_PUBLIC_GEMINI_WORKER_URL?.trim();
+  if (!endpoint) {
+    throw new GeminiGatewayError(
+      "Hosted Gemini is not configured. Add the Cloudflare Worker URL to the app environment.",
+      "configuration/unavailable",
+    );
+  }
+
+  let user = getFirebaseAuth().currentUser;
+  if (!user) {
+    user = await authService.ensureGuestFirebaseAuth();
+  }
+  if (!user) {
+    throw new GeminiGatewayError(
+      "Hosted Gemini needs Firebase Authentication. Enable Anonymous sign-in for guest access, or sign in to your account.",
+      "unauthenticated",
+    );
+  }
+
+  const token = await user.getIdToken();
+  const modelList = Array.isArray(models) ? models : [models];
+  const body = JSON.stringify({
+    action: "stream",
+    model: modelList[0],
+    models: modelList,
+    contents,
+  });
+
+  // Use XMLHttpRequest.onprogress for reliable incremental SSE streaming on React Native Android Hermes
+  return new Promise<HostedGeminiGenerateResponse>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let seenIndex = 0;
+    let lineBuffer = "";
+    let fullText = "";
+    let resolvedModel: string | undefined = modelList[0];
+    let rateLimitedModels: string[] = [];
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try {
+          xhr.abort();
+        } catch {
+        }
+        reject(new GeminiGatewayError("Hosted Gemini timed out. Please retry.", "deadline-exceeded"));
+      }
+    }, timeoutMs);
+
+    const finishSuccess = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        text: fullText,
+        model: resolvedModel,
+        rateLimitedModels,
+      });
+    };
+
+    const finishError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    };
+
+    const processDeltaText = (rawNew: string) => {
+      lineBuffer += rawNew;
+      const lines = lineBuffer.split("\n");
+      lineBuffer = lines.pop() || "";
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(payload);
+          if (parsed?.meta) {
+            if (typeof parsed.meta.model === "string") resolvedModel = parsed.meta.model;
+            if (Array.isArray(parsed.meta.rateLimitedModels)) {
+              rateLimitedModels = parsed.meta.rateLimitedModels;
+            }
+          }
+          if (typeof parsed?.text === "string" && parsed.text.length > 0) {
+            fullText += parsed.text;
+            onChunk(parsed.text);
+          }
+          if (typeof parsed?.model === "string") {
+            resolvedModel = parsed.model;
+          }
+          if (typeof parsed?.error === "string" && parsed.error) {
+            finishError(new GeminiGatewayError(parsed.error, "unavailable"));
+            return;
+          }
+        } catch {
+          // Ignore partial JSON line
+        }
+      }
+    };
+
+    xhr.open("POST", endpoint, true);
+    xhr.setRequestHeader("Content-Type", "application/json");
+    xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+
+    xhr.onprogress = () => {
+      if (settled) return;
+      if (xhr.status >= 400) return;
+      const current = xhr.responseText || "";
+      if (current.length > seenIndex) {
+        const delta = current.slice(seenIndex);
+        seenIndex = current.length;
+        processDeltaText(delta);
+      }
+    };
+
+    xhr.onload = () => {
+      if (settled) return;
+      if (xhr.status < 200 || xhr.status >= 300) {
+        let parsedErr: GatewayErrorBody = {};
+        try {
+          parsedErr = JSON.parse(xhr.responseText || "{}");
+        } catch {
+        }
+        const details: GeminiGatewayErrorDetails = {};
+        if (parsedErr.model) details.model = parsedErr.model;
+        if (typeof parsedErr.upstreamStatus === "number") {
+          details.upstreamStatus = parsedErr.upstreamStatus;
+        }
+        if (Array.isArray(parsedErr.rateLimitedModels) && parsedErr.rateLimitedModels.length > 0) {
+          details.rateLimitedModels = parsedErr.rateLimitedModels;
+        }
+        if (parsedErr.rateLimitReasons && typeof parsedErr.rateLimitReasons === "object") {
+          details.rateLimitReasons = parsedErr.rateLimitReasons;
+        }
+        finishError(
+          new GeminiGatewayError(
+            parsedErr.message || `Hosted Gemini stream failed (HTTP ${xhr.status}).`,
+            parsedErr.error || (xhr.status === 504 ? "deadline-exceeded" : "unavailable"),
+            Object.keys(details).length > 0 ? details : undefined,
+          ),
+        );
+        return;
+      }
+
+      const current = xhr.responseText || "";
+      if (current.length > seenIndex) {
+        processDeltaText(current.slice(seenIndex));
+        seenIndex = current.length;
+      }
+      if (lineBuffer.trim()) {
+        processDeltaText("\n");
+      }
+      finishSuccess();
+    };
+
+    xhr.onerror = () => {
+      finishError(
+        new GeminiGatewayError(
+          "Network request failed while streaming from Financy AI.",
+          "unavailable",
+        ),
+      );
+    };
+
+    xhr.send(body);
+  });
 }

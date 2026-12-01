@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   ActivityIndicator,
   StyleSheet,
@@ -10,14 +10,22 @@ import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import type { AiChatMessage } from "../services/aiChatService";
 import { FormattedAiText } from "./FormattedAiText";
+import { VoiceNotePlayer } from "./VoiceNotePlayer";
 
 interface AiChatBubbleProps {
   message: AiChatMessage;
+  isLastMessage: boolean;
   showFollowUps: boolean;
   disabled?: boolean;
-  isSpeaking?: boolean;
+  isStreamingText?: boolean;
+  isStreamingVoice?: boolean;
+  isPlayingAudio?: boolean;
   isLoadingSpeech?: boolean;
-  onToggleSpeak?: (message: AiChatMessage) => void;
+  playbackPositionMs?: number;
+  playbackDurationMs?: number;
+  onTogglePlayVoice?: (message: AiChatMessage) => void;
+  onSeekVoice?: (message: AiChatMessage, positionMs: number) => void;
+  onSkipVoice?: (message: AiChatMessage, deltaMs: number) => void;
   onRetry?: (message: AiChatMessage) => void;
   onSelectFollowUp: (prompt: string) => void;
 }
@@ -28,21 +36,128 @@ function containsArabic(text: string): boolean {
 
 export function AiChatBubble({
   message,
+  isLastMessage,
   showFollowUps,
   disabled = false,
-  isSpeaking = false,
+  isStreamingText = false,
+  isStreamingVoice = false,
+  isPlayingAudio = false,
   isLoadingSpeech = false,
-  onToggleSpeak,
+  playbackPositionMs = 0,
+  playbackDurationMs = 0,
+  onTogglePlayVoice,
+  onSeekVoice,
+  onSkipVoice,
   onRetry,
   onSelectFollowUp,
 }: AiChatBubbleProps) {
   const { colors } = useAppTheme();
   const isUser = message.role === "user";
+  const hasVoicePlayer = Boolean(
+    message.audioUri || message.isVoiceMessage || isStreamingVoice,
+  );
+
+  // User voice bubbles start with transcript collapsed; AI voice bubbles show transcript open (collapsible anytime)
+  const [transcriptExpanded, setTranscriptExpanded] = useState(!isUser);
+
   const isRtl = containsArabic(message.text) || message.language === "ar";
   const textAlign = isRtl ? "right" : "left";
   const writingDirection = isRtl ? "rtl" : "ltr";
 
+  const effectiveDurationMs =
+    playbackDurationMs > 0
+      ? playbackDurationMs
+      : message.audioDurationMs || 0;
+  const effectivePositionMs =
+    isPlayingAudio || playbackPositionMs > 0 ? playbackPositionMs : 0;
+
   if (isUser) {
+    if (message.audioUri || message.isVoiceMessage) {
+      const hasTranscript =
+        Boolean(message.text?.trim()) && message.text.trim() !== "Voice message";
+      return (
+        <View style={styles.userRow}>
+          <View
+            style={[
+              styles.userBubble,
+              styles.userVoiceBubble,
+              { backgroundColor: colors.primary },
+            ]}
+          >
+            <VoiceNotePlayer
+              variant="user"
+              isPlaying={isPlayingAudio}
+              hasAudioFile={Boolean(message.audioUri)}
+              positionMs={effectivePositionMs}
+              durationMs={effectiveDurationMs}
+              primaryColor={colors.primary}
+              onPrimaryColor={colors.onPrimary}
+              surfaceColor={colors.surface}
+              onSurfaceColor={colors.onSurface}
+              mutedColor={colors.onSurfaceVariant}
+              trackBgColor={colors.surfaceVariant}
+              onTogglePlay={() => onTogglePlayVoice?.(message)}
+              onSeekToMs={(ms) => onSeekVoice?.(message, ms)}
+              onSkipByMs={(delta) => onSkipVoice?.(message, delta)}
+            />
+
+            {hasTranscript ? (
+              <View style={styles.userTranscriptWrap}>
+                <TouchableOpacity
+                  onPress={() => setTranscriptExpanded((prev) => !prev)}
+                  activeOpacity={0.75}
+                  style={styles.transcriptToggleRow}
+                >
+                  <Ionicons
+                    name={
+                      transcriptExpanded
+                        ? "chevron-up-outline"
+                        : "chevron-down-outline"
+                    }
+                    size={14}
+                    color={colors.onPrimary}
+                  />
+                  <Text
+                    style={[
+                      styles.transcriptToggleText,
+                      { color: colors.onPrimary },
+                    ]}
+                  >
+                    {transcriptExpanded ? "Hide transcript" : "Show transcript"}
+                  </Text>
+                </TouchableOpacity>
+                {transcriptExpanded ? (
+                  <Text
+                    style={[
+                      styles.userTranscriptText,
+                      {
+                        color: colors.onPrimary,
+                        textAlign,
+                        writingDirection,
+                      },
+                    ]}
+                  >
+                    {message.text}
+                  </Text>
+                ) : null}
+              </View>
+            ) : (
+              <Text
+                style={[
+                  styles.transcribingHint,
+                  { color: colors.onPrimary },
+                ]}
+              >
+                {isLastMessage && disabled
+                  ? "Transcribing..."
+                  : "Voice recording"}
+              </Text>
+            )}
+          </View>
+        </View>
+      );
+    }
+
     return (
       <View style={styles.userRow}>
         <View
@@ -105,93 +220,181 @@ export function AiChatBubble({
             },
           ]}
         >
-          <View style={styles.bubbleTopRow}>
-            {message.toolsUsed && message.toolsUsed.length > 0 ? (
-              <View
-                style={[
-                  styles.toolBadge,
-                  { backgroundColor: colors.surfaceVariant },
-                ]}
-              >
-                <Ionicons
-                  name="server-outline"
-                  size={12}
-                  color={colors.primary}
-                />
-                <Text
+          {/* Top badges + Listen button (for text-only AI messages) */}
+          {(message.toolsUsed && message.toolsUsed.length > 0) ||
+          (!message.isError && !hasVoicePlayer && !isStreamingText && onTogglePlayVoice) ? (
+            <View style={styles.bubbleTopRow}>
+              {message.toolsUsed && message.toolsUsed.length > 0 ? (
+                <View
                   style={[
-                    styles.toolBadgeText,
-                    { color: colors.onSurfaceVariant },
+                    styles.toolBadge,
+                    { backgroundColor: colors.surfaceVariant },
                   ]}
                 >
-                  Verified from local records
-                </Text>
-              </View>
-            ) : (
-              <View />
-            )}
-
-            {!message.isError && onToggleSpeak ? (
-              <TouchableOpacity
-                onPress={() => onToggleSpeak(message)}
-                activeOpacity={0.75}
-                accessibilityLabel={isSpeaking ? "Stop voice playback" : "Listen to reply"}
-                style={[
-                  styles.speakBtn,
-                  {
-                    backgroundColor: isSpeaking
-                      ? colors.primaryContainer
-                      : colors.surfaceVariant,
-                  },
-                ]}
-              >
-                {isLoadingSpeech ? (
-                  <ActivityIndicator size={12} color={colors.primary} />
-                ) : (
                   <Ionicons
-                    name={isSpeaking ? "stop" : "volume-medium-outline"}
-                    size={14}
-                    color={
-                      isSpeaking
-                        ? colors.onPrimaryContainer
-                        : colors.onSurfaceVariant
-                    }
+                    name="server-outline"
+                    size={12}
+                    color={colors.primary}
                   />
-                )}
-                <Text
+                  <Text
+                    style={[
+                      styles.toolBadgeText,
+                      { color: colors.onSurfaceVariant },
+                    ]}
+                  >
+                    Verified from local records
+                  </Text>
+                </View>
+              ) : (
+                <View />
+              )}
+
+              {!message.isError &&
+              !hasVoicePlayer &&
+              !isStreamingText &&
+              onTogglePlayVoice ? (
+                <TouchableOpacity
+                  onPress={() => onTogglePlayVoice(message)}
+                  activeOpacity={0.75}
+                  accessibilityLabel={
+                    isPlayingAudio ? "Stop voice playback" : "Listen to reply"
+                  }
                   style={[
-                    styles.speakBtnText,
+                    styles.speakBtn,
                     {
-                      color: isSpeaking
-                        ? colors.onPrimaryContainer
-                        : colors.onSurfaceVariant,
+                      backgroundColor: isPlayingAudio
+                        ? colors.primaryContainer
+                        : colors.surfaceVariant,
                     },
                   ]}
                 >
-                  {isLoadingSpeech
-                    ? "Loading..."
-                    : isSpeaking
-                      ? "Stop"
-                      : "Listen"}
-                </Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
+                  {isLoadingSpeech ? (
+                    <ActivityIndicator size={12} color={colors.primary} />
+                  ) : (
+                    <Ionicons
+                      name={isPlayingAudio ? "stop" : "volume-medium-outline"}
+                      size={14}
+                      color={
+                        isPlayingAudio
+                          ? colors.onPrimaryContainer
+                          : colors.onSurfaceVariant
+                      }
+                    />
+                  )}
+                  <Text
+                    style={[
+                      styles.speakBtnText,
+                      {
+                        color: isPlayingAudio
+                          ? colors.onPrimaryContainer
+                          : colors.onSurfaceVariant,
+                      },
+                    ]}
+                  >
+                    {isLoadingSpeech
+                      ? "Loading..."
+                      : isPlayingAudio
+                        ? "Stop"
+                        : "Listen"}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ) : null}
 
-          <FormattedAiText
-            text={message.text}
-            color={
-              message.isError
-                ? colors.onErrorContainer
-                : colors.onBackground
-            }
-            accentColor={colors.primary}
-            codeBackgroundColor={colors.surfaceVariant}
-            isRtl={isRtl}
-            style={styles.assistantText}
-          />
+          {/* Voice Reply Player (when AI replied in voice mode or audio was generated) */}
+          {!message.isError && hasVoicePlayer ? (
+            <View
+              style={[
+                styles.assistantVoiceBox,
+                {
+                  backgroundColor: colors.surfaceVariant,
+                  borderColor: colors.outlineVariant,
+                },
+              ]}
+            >
+              <VoiceNotePlayer
+                variant="assistant"
+                isPlaying={isPlayingAudio}
+                isStreamingAudio={isStreamingVoice}
+                isLoadingAudio={isLoadingSpeech}
+                hasAudioFile={Boolean(message.audioUri)}
+                positionMs={effectivePositionMs}
+                durationMs={effectiveDurationMs}
+                primaryColor={colors.primary}
+                onPrimaryColor={colors.onPrimary}
+                surfaceColor={colors.surface}
+                onSurfaceColor={colors.onBackground}
+                mutedColor={colors.onSurfaceVariant}
+                trackBgColor={colors.outlineVariant}
+                onTogglePlay={() => onTogglePlayVoice?.(message)}
+                onSeekToMs={(ms) => onSeekVoice?.(message, ms)}
+                onSkipByMs={(delta) => onSkipVoice?.(message, delta)}
+              />
+            </View>
+          ) : null}
 
-          {message.isError && onRetry ? (
+          {/* Collapsible Transcript Header for Voice Replies */}
+          {!message.isError && hasVoicePlayer && message.text.trim().length > 0 ? (
+            <TouchableOpacity
+              onPress={() => setTranscriptExpanded((prev) => !prev)}
+              activeOpacity={0.75}
+              style={styles.assistantTranscriptToggle}
+            >
+              <Ionicons
+                name={
+                  transcriptExpanded
+                    ? "chevron-up-outline"
+                    : "chevron-down-outline"
+                }
+                size={14}
+                color={colors.onSurfaceVariant}
+              />
+              <Text
+                style={[
+                  styles.assistantTranscriptLabel,
+                  { color: colors.onSurfaceVariant },
+                ]}
+              >
+                {transcriptExpanded ? "Hide transcript" : "Show transcript"}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
+
+          {/* Formatted Markdown Reply / Transcript */}
+          {(!hasVoicePlayer || transcriptExpanded || isStreamingText) &&
+          message.text.trim().length > 0 ? (
+            <FormattedAiText
+              text={message.text}
+              color={
+                message.isError
+                  ? colors.onErrorContainer
+                  : colors.onBackground
+              }
+              accentColor={colors.primary}
+              codeBackgroundColor={colors.surfaceVariant}
+              isRtl={isRtl}
+              style={styles.assistantText}
+            />
+          ) : null}
+
+          {/* Streaming cursor indicator */}
+          {isStreamingText ? (
+            <View style={styles.streamingRow}>
+              <ActivityIndicator size={12} color={colors.primary} />
+              <Text
+                style={[
+                  styles.streamingLabel,
+                  { color: colors.onSurfaceVariant },
+                ]}
+              >
+                {isStreamingVoice ? "Streaming text & voice..." : "Writing..."}
+              </Text>
+            </View>
+          ) : null}
+
+          {/* Retry button ONLY on the latest message when it failed (hidden if anything was sent after it!) */}
+          {message.isError && isLastMessage && onRetry ? (
             <TouchableOpacity
               onPress={() => onRetry(message)}
               disabled={disabled}
@@ -211,6 +414,7 @@ export function AiChatBubble({
             </TouchableOpacity>
           ) : null}
 
+          {/* Key Metric Highlights */}
           {message.highlights && message.highlights.length > 0 ? (
             <View style={styles.highlightsWrap}>
               {message.highlights.map((item, idx) => (
@@ -300,16 +504,48 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   userBubble: {
-    maxWidth: "82%",
+    maxWidth: "84%",
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderRadius: 20,
     borderBottomRightRadius: 6,
   },
+  userVoiceBubble: {
+    width: "82%",
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
   userText: {
     fontSize: 15,
     lineHeight: 23,
     fontWeight: "500",
+  },
+  userTranscriptWrap: {
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "rgba(255,255,255,0.25)",
+  },
+  transcriptToggleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+  },
+  transcriptToggleText: {
+    fontSize: 12,
+    fontWeight: "700",
+    opacity: 0.92,
+  },
+  userTranscriptText: {
+    fontSize: 14,
+    lineHeight: 22,
+    marginTop: 6,
+    opacity: 0.96,
+  },
+  transcribingHint: {
+    fontSize: 11.5,
+    marginTop: 6,
+    opacity: 0.85,
   },
   assistantRow: {
     flexDirection: "row",
@@ -330,8 +566,8 @@ const styles = StyleSheet.create({
     maxWidth: "88%",
   },
   assistantBubble: {
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingHorizontal: 15,
+    paddingVertical: 13,
     borderRadius: 20,
     borderTopLeftRadius: 6,
     borderWidth: 1,
@@ -367,9 +603,35 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: "600",
   },
+  assistantVoiceBox: {
+    padding: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginBottom: 8,
+  },
+  assistantTranscriptToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    marginBottom: 6,
+  },
+  assistantTranscriptLabel: {
+    fontSize: 12,
+    fontWeight: "600",
+  },
   assistantText: {
     fontSize: 15,
     lineHeight: 24,
+  },
+  streamingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    marginTop: 8,
+  },
+  streamingLabel: {
+    fontSize: 12,
+    fontWeight: "500",
   },
   retryBtn: {
     flexDirection: "row",

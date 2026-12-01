@@ -16,9 +16,11 @@ import {
   getAiChatHistory,
   getAiChatSessions,
   parseChatModelOutput,
+  parseStreamedChatOutput,
   saveAiChatHistory,
   saveAiChatSession,
 } from "../../src/features/analysis/services/aiChatService";
+import { splitTextIntoSpeechChunks } from "../../src/features/analysis/services/aiVoiceService";
 
 async function run() {
   console.log("Running aiChat unit tests...");
@@ -293,6 +295,30 @@ async function run() {
   assert.equal(speechText.includes("`"), false);
   assert.equal(speechText.includes("600 ج.م"), true);
   console.log("✓ Test 7: Markdown parser & speech cleaner strip raw asterisks cleanly");
+
+  // Test 8: Streamed chat protocol parser (@@TRANSCRIPT, @@QUERY, @@META, partial stream hiding)
+  const streamQuery = parseStreamedChatOutput(
+    `@@TRANSCRIPTصرفت كام على القهوة؟@@\n@@QUERY{"tool":"searchTransactions","args":{"query":"قهوة"}}@@`,
+  );
+  assert.equal(streamQuery.userTranscript, "صرفت كام على القهوة؟");
+  assert.equal(streamQuery.queryRequest?.tool, "searchTransactions");
+
+  const streamAnswer = parseStreamedChatOutput(
+    `بص يا سيدي، صرفت **200 ج.م** على القهوة الشهر ده.\n@@META{"highlights":[{"label":"القهوة","value":"200 ج.م"}],"followUps":["قارن بالشهر اللي فات"]}@@`,
+  );
+  assert.equal(streamAnswer.visibleText, "بص يا سيدي، صرفت **200 ج.م** على القهوة الشهر ده.");
+  assert.equal(streamAnswer.highlights.length, 1);
+  assert.equal(streamAnswer.followUps.length, 1);
+
+  const partialStream = parseStreamedChatOutput("صرفت 200 ج.م الشهر ده @@ME");
+  assert.equal(partialStream.visibleText, "صرفت 200 ج.م الشهر ده");
+
+  const speechChunks = splitTextIntoSpeechChunks(
+    "بص يا سيدي، وضعك المالي الشهر ده ممتاز جدًا. صرفت لحد دلوقتي 1,089 ج.م من أصل مرتب 18,000 ج.م، يعني باقي معاك فائض كبير جدًا لباقي الشهر. أهم مصروف عندك كان الأكل بقيمة 479 ج.م وبعده العلاج بقيمة 352 ج.م. نصيحتي ليك تحجز مبلغ القسط الجاي من دلوقتي وتخلي باقي الصرف اليومي في حدود 300 ج.م.",
+  );
+  assert.equal(speechChunks.length >= 2, true);
+  assert.equal(speechChunks[0].length <= 170, true);
+  console.log("✓ Test 8: Streamed chat protocol & progressive voice chunking work cleanly");
 
   console.log("All aiChat unit tests passed successfully! 💬✨");
 }

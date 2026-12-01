@@ -15,8 +15,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { AiChatBubble } from "../components/AiChatBubble";
-import { AiChatHistoryModal } from "../components/AiChatHistoryModal";
+import { AiChatDrawer } from "../components/AiChatDrawer";
 import { useAiChatScreen } from "../hooks/useAiChatScreen";
+
+function formatRecTime(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
 
 export const AiChatScreen: React.FC = () => {
   const {
@@ -29,28 +35,36 @@ export const AiChatScreen: React.FC = () => {
     sessions,
     activeSessionId,
     messages,
-    showHistoryModal,
-    setShowHistoryModal,
+    showDrawer,
+    setShowDrawer,
+    quotaSummary,
     inputText,
     setInputText,
     isSending,
     statusText,
+    streamingMessageId,
     starterPrompts,
     isRecording,
-    liveTranscript,
+    recordingSeconds,
     voiceRepliesEnabled,
-    speakingMessageId,
+    playingMessageId,
+    streamingVoiceMessageId,
     loadingSpeechMessageId,
+    playbackPositionMs,
+    playbackDurationMs,
     sendMessage,
     handleRetryMessage,
     handleToggleVoiceRecording,
     handleCancelVoiceRecording,
     toggleVoiceReplies,
-    handleToggleSpeakMessage,
+    handleTogglePlayVoice,
+    handleSeekVoice,
+    handleSkipVoice,
     handleNewChat,
     handleSelectSession,
     handleDeleteSession,
     handleClearAllSessions,
+    handleResetQuota,
     handleGoBack,
   } = useAiChatScreen();
 
@@ -58,14 +72,15 @@ export const AiChatScreen: React.FC = () => {
   const { colors, isDark } = useAppTheme();
   const listRef = useRef<FlatList<any>>(null);
 
+  const lastMessageLen = messages[messages.length - 1]?.text?.length || 0;
   useEffect(() => {
     if (messages.length > 0 || isSending) {
       const timer = setTimeout(() => {
         listRef.current?.scrollToEnd({ animated: true });
-      }, 100);
+      }, 80);
       return () => clearTimeout(timer);
     }
-  }, [messages.length, isSending]);
+  }, [messages.length, lastMessageLen, isSending]);
 
   const isArabicReply = language === "ar";
   const canSend = inputText.trim().length > 0 && !isSending && !isRecording;
@@ -83,7 +98,7 @@ export const AiChatScreen: React.FC = () => {
         translucent
       />
 
-      {/* Header (English UI Chrome) */}
+      {/* Gemini-Style Header: Drawer Menu + Back | Financy AI | AR/EN + New Chat */}
       <View
         style={[
           styles.header,
@@ -91,11 +106,21 @@ export const AiChatScreen: React.FC = () => {
         ]}
       >
         <TouchableOpacity
-          onPress={handleGoBack}
-          style={styles.backButton}
+          onPress={() => setShowDrawer(true)}
+          style={styles.headerNavBtn}
           activeOpacity={0.7}
+          accessibilityLabel="Open recent chats drawer"
         >
-          <Ionicons name="arrow-back" size={24} color={colors.onBackground} />
+          <Ionicons name="menu" size={24} color={colors.onBackground} />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          onPress={handleGoBack}
+          style={styles.headerNavBtn}
+          activeOpacity={0.7}
+          accessibilityLabel="Go back"
+        >
+          <Ionicons name="arrow-back" size={22} color={colors.onSurfaceVariant} />
         </TouchableOpacity>
 
         <View style={styles.headerTitleWrap}>
@@ -168,37 +193,6 @@ export const AiChatScreen: React.FC = () => {
             </TouchableOpacity>
           </View>
 
-          {/* Chat History Button */}
-          <TouchableOpacity
-            onPress={() => setShowHistoryModal(true)}
-            disabled={isSending}
-            accessibilityLabel="Chat history"
-            style={[
-              styles.iconBtn,
-              { backgroundColor: colors.surfaceVariant },
-            ]}
-          >
-            <Ionicons
-              name="time-outline"
-              size={18}
-              color={colors.onSurface}
-            />
-            {sessions.length > 0 ? (
-              <View
-                style={[
-                  styles.countDot,
-                  { backgroundColor: colors.primary },
-                ]}
-              >
-                <Text
-                  style={[styles.countDotText, { color: colors.onPrimary }]}
-                >
-                  {sessions.length > 9 ? "9+" : sessions.length}
-                </Text>
-              </View>
-            ) : null}
-          </TouchableOpacity>
-
           {/* New Chat Button */}
           <TouchableOpacity
             onPress={handleNewChat}
@@ -221,7 +215,7 @@ export const AiChatScreen: React.FC = () => {
         </View>
       </View>
 
-      {/* Context & Voice Bar */}
+      {/* Context & Voice Reply Bar */}
       <View
         style={[
           styles.contextBar,
@@ -334,18 +328,35 @@ export const AiChatScreen: React.FC = () => {
           ]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
-          renderItem={({ item, index }) => (
-            <AiChatBubble
-              message={item}
-              showFollowUps={index === messages.length - 1 && !isSending}
-              disabled={isSending}
-              isSpeaking={speakingMessageId === item.id}
-              isLoadingSpeech={loadingSpeechMessageId === item.id}
-              onToggleSpeak={handleToggleSpeakMessage}
-              onRetry={handleRetryMessage}
-              onSelectFollowUp={(prompt) => sendMessage(prompt)}
-            />
-          )}
+          renderItem={({ item, index }) => {
+            const isLast = index === messages.length - 1;
+            const isPlayingThis = playingMessageId === item.id;
+            const isStreamingThisText = streamingMessageId === item.id;
+            const isStreamingThisVoice = streamingVoiceMessageId === item.id;
+            return (
+              <AiChatBubble
+                message={item}
+                isLastMessage={isLast}
+                showFollowUps={isLast && !isSending && !isStreamingThisText}
+                disabled={isSending}
+                isStreamingText={isStreamingThisText}
+                isStreamingVoice={isStreamingThisVoice}
+                isPlayingAudio={isPlayingThis}
+                isLoadingSpeech={loadingSpeechMessageId === item.id}
+                playbackPositionMs={isPlayingThis ? playbackPositionMs : 0}
+                playbackDurationMs={
+                  isPlayingThis
+                    ? playbackDurationMs
+                    : item.audioDurationMs || 0
+                }
+                onTogglePlayVoice={handleTogglePlayVoice}
+                onSeekVoice={handleSeekVoice}
+                onSkipVoice={handleSkipVoice}
+                onRetry={handleRetryMessage}
+                onSelectFollowUp={(prompt) => sendMessage(prompt)}
+              />
+            );
+          }}
           ListEmptyComponent={
             <View style={styles.emptyWrap}>
               <View
@@ -369,9 +380,9 @@ export const AiChatScreen: React.FC = () => {
                   { color: colors.onSurfaceVariant },
                 ]}
               >
-                Type or tap the mic to talk about your spending, budgets,
-                wallets, debts, or trends. Replies are backed by exact local
-                calculations ({isArabicReply ? "Arabic" : "English"}).
+                Type or record a voice note about your spending, budgets,
+                wallets, or debts. Replies stream live in{" "}
+                {isArabicReply ? "Egyptian Arabic" : "English"}.
               </Text>
 
               <View style={styles.startersContainer}>
@@ -420,7 +431,7 @@ export const AiChatScreen: React.FC = () => {
             </View>
           }
           ListFooterComponent={
-            isSending ? (
+            isSending && !streamingMessageId ? (
               <View style={styles.thinkingRow}>
                 <View
                   style={[
@@ -480,40 +491,26 @@ export const AiChatScreen: React.FC = () => {
                     { color: colors.onErrorContainer },
                   ]}
                 >
-                  Listening ({isArabicReply ? "Arabic" : "English"})...
+                  Recording voice note • {formatRecTime(recordingSeconds)}
                 </Text>
-                {liveTranscript ? (
-                  <Text
-                    style={[
-                      styles.recordingTranscript,
-                      {
-                        color: colors.onErrorContainer,
-                        textAlign: isArabicReply ? "right" : "left",
-                      },
-                    ]}
-                    numberOfLines={2}
-                  >
-                    {liveTranscript}
-                  </Text>
-                ) : (
-                  <Text
-                    style={[
-                      styles.recordingHint,
-                      { color: colors.onErrorContainer },
-                    ]}
-                  >
-                    Speak naturally, then tap Send/Stop
-                  </Text>
-                )}
+                <Text
+                  style={[
+                    styles.recordingHint,
+                    { color: colors.onErrorContainer },
+                  ]}
+                >
+                  Speak naturally — tap Send when done
+                </Text>
               </View>
             </View>
 
             <TouchableOpacity
               onPress={handleCancelVoiceRecording}
               style={styles.cancelRecBtn}
+              accessibilityLabel="Cancel voice recording"
             >
               <Ionicons
-                name="close"
+                name="trash-outline"
                 size={18}
                 color={colors.onErrorContainer}
               />
@@ -521,7 +518,7 @@ export const AiChatScreen: React.FC = () => {
           </View>
         ) : null}
 
-        {/* Composer Input Bar */}
+        {/* Composer Input Bar (Vertically Centered TextInput) */}
         <View
           style={[
             styles.composerOuter,
@@ -547,7 +544,7 @@ export const AiChatScreen: React.FC = () => {
               disabled={isSending}
               activeOpacity={0.8}
               accessibilityLabel={
-                isRecording ? "Stop and send voice message" : "Speak to AI"
+                isRecording ? "Stop and send voice note" : "Record voice note"
               }
               style={[
                 styles.micButton,
@@ -566,18 +563,17 @@ export const AiChatScreen: React.FC = () => {
             </TouchableOpacity>
 
             <TextInput
-              value={isRecording ? liveTranscript : inputText}
+              value={isRecording ? `Recording ${formatRecTime(recordingSeconds)}...` : inputText}
               onChangeText={setInputText}
-              placeholder={
-                isRecording ? "Listening..." : "Ask about your finances..."
-              }
+              placeholder="Ask about your finances..."
               placeholderTextColor={colors.onSurfaceVariant}
               multiline
               maxLength={600}
               editable={!isSending && !isRecording}
+              textAlignVertical="center"
               style={[
                 styles.textInput,
-                { color: colors.onBackground },
+                { color: isRecording ? colors.error : colors.onBackground },
               ]}
               returnKeyType="send"
               blurOnSubmit={false}
@@ -617,16 +613,18 @@ export const AiChatScreen: React.FC = () => {
         </View>
       </KeyboardAvoidingView>
 
-      {/* Saved Conversations Modal */}
-      <AiChatHistoryModal
-        visible={showHistoryModal}
+      {/* Gemini-Style Left Drawer with Recents & Pinned Limits Panel */}
+      <AiChatDrawer
+        visible={showDrawer}
         sessions={sessions}
         activeSessionId={activeSessionId}
-        onClose={() => setShowHistoryModal(false)}
+        quota={quotaSummary}
+        onClose={() => setShowDrawer(false)}
         onSelectSession={handleSelectSession}
         onNewChat={handleNewChat}
         onDeleteSession={handleDeleteSession}
         onClearAll={handleClearAllSessions}
+        onResetQuota={handleResetQuota}
       />
     </View>
   );
@@ -639,19 +637,20 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    gap: 6,
+    gap: 4,
   },
-  backButton: {
-    width: 36,
+  headerNavBtn: {
+    width: 34,
     height: 36,
     alignItems: "center",
     justifyContent: "center",
   },
   headerTitleWrap: {
     flex: 1,
+    marginLeft: 2,
   },
   titleRow: {
     flexDirection: "row",
@@ -693,21 +692,6 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     alignItems: "center",
     justifyContent: "center",
-  },
-  countDot: {
-    position: "absolute",
-    top: -3,
-    right: -3,
-    minWidth: 16,
-    height: 16,
-    borderRadius: 8,
-    paddingHorizontal: 3,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  countDotText: {
-    fontSize: 9.5,
-    fontWeight: "800",
   },
   contextBar: {
     flexDirection: "row",
@@ -846,22 +830,18 @@ const styles = StyleSheet.create({
     borderRadius: 5,
   },
   recordingTitle: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "700",
-  },
-  recordingTranscript: {
-    fontSize: 14,
-    marginTop: 2,
   },
   recordingHint: {
     fontSize: 12,
-    opacity: 0.85,
+    opacity: 0.88,
     marginTop: 1,
   },
   cancelRecBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -872,12 +852,13 @@ const styles = StyleSheet.create({
   },
   inputWrap: {
     flexDirection: "row",
-    alignItems: "flex-end",
-    borderRadius: 24,
+    alignItems: "center",
+    borderRadius: 26,
     borderWidth: 1,
     paddingHorizontal: 6,
-    paddingVertical: 6,
+    paddingVertical: 5,
     gap: 6,
+    minHeight: 48,
   },
   micButton: {
     width: 38,
@@ -889,10 +870,14 @@ const styles = StyleSheet.create({
   textInput: {
     flex: 1,
     fontSize: 15.5,
-    lineHeight: 22,
+    lineHeight: 20,
+    minHeight: 38,
     maxHeight: 110,
-    paddingVertical: 6,
-    paddingHorizontal: 4,
+    paddingTop: 0,
+    paddingBottom: 0,
+    paddingHorizontal: 6,
+    includeFontPadding: false,
+    textAlignVertical: "center",
   },
   sendButton: {
     width: 38,

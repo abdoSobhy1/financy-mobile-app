@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PermissionsAndroid, Platform } from "react-native";
 import { useNavigation, useRoute } from "@react-navigation/native";
 import { useSelector } from "react-redux";
 import { createSelector } from "@reduxjs/toolkit";
-import {
-  ExpoSpeechRecognitionModule,
-  useSpeechRecognitionEvent,
-} from "@jamsch/expo-speech-recognition";
 import type { RootState } from "../../../app/store";
 import type {
   Budget,
@@ -17,9 +14,16 @@ import type {
 } from "../../../shared/types";
 import { getActiveCurrency } from "../../../shared/utils";
 import { useToast } from "../../../shared/ui";
-import { transcribeChatAudioWithAI } from "../../../infrastructure/ai/aiService";
+import { getAIConfigStatus } from "../../../infrastructure/ai/aiConfigService";
+import {
+  GEMINI_MODEL_METADATA,
+  getDailyGeminiUsage,
+  resetDailyGeminiUsage,
+} from "../../../infrastructure/ai/geminiQuotaService";
+import { useIsOwner } from "../../auth/hooks/useIsOwner";
 import { walletService } from "../../wallets/services/walletService";
 import { isSecretWallet } from "../../wallets/model/walletVisibility";
+import type { DrawerQuotaSummary } from "../components/AiChatDrawer";
 import {
   buildFinancialContext,
   getBillingCycleRangeForFilter,
@@ -42,10 +46,19 @@ import {
   type AiChatSession,
 } from "../services/aiChatService";
 import {
+  cancelVoiceRecording,
+  createLiveVoiceStreamer,
+  getVoicePlaybackStatus,
   getVoiceReplyPreference,
+  pauseVoicePlayback,
+  playVoiceFile,
+  resumeVoicePlayback,
   saveVoiceReplyPreference,
-  speakAiReply,
+  seekVoicePlayback,
+  speakAiReplyProgressively,
+  startVoiceRecording,
   stopAiSpeech,
+  stopVoiceRecording,
 } from "../services/aiVoiceService";
 
 const EMPTY_RECORD: Record<string, never> = {};
@@ -80,6 +93,13 @@ export interface AiChatRouteParams {
   initialPrompt?: string;
 }
 
+const KEY_DRAWER_MODELS = [
+  { name: "gemini-3.6-flash", shortLabel: "3.6 Flash" },
+  { name: "gemini-3.5-flash-lite", shortLabel: "3.5 Lite" },
+  { name: "gemini-3.1-flash-lite", shortLabel: "3.1 Lite" },
+  { name: "gemini-2.5-flash", shortLabel: "2.5 Flash" },
+];
+
 function formatChatErrorMessage(err: any): string {
   const raw = String(err?.message || "").trim();
   if (
@@ -93,17 +113,18 @@ function formatChatErrorMessage(err: any): string {
     return "The AI request timed out. Tap Retry to try again.";
   }
   return (
-    raw || "Could not reach Financy AI right now. Check your connection and tap Retry."
+    raw ||
+    "Could not reach Financy AI right now. Check your connection and tap Retry."
   );
 }
 
-function supportsAudioRecording(): boolean {
+async function requestMicPermission(): Promise<boolean> {
+  if (Platform.OS !== "android") return true;
   try {
-    const mod = ExpoSpeechRecognitionModule as any;
-    return (
-      typeof mod?.supportsRecording === "function" &&
-      Boolean(mod.supportsRecording())
+    const granted = await PermissionsAndroid.request(
+      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
     );
+    return granted === PermissionsAndroid.RESULTS.GRANTED;
   } catch {
     return false;
   }
@@ -112,7 +133,8 @@ function supportsAudioRecording(): boolean {
 export function useAiChatScreen() {
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
-  const { showError } = useToast();
+  const { showError, showSuccess } = useToast();
+  const isOwner = useIsOwner();
   const params = (route.params || {}) as AiChatRouteParams;
 
   const [periodFilter, setPeriodFilter] = useState<AnalysisPeriodFilter>(
@@ -131,25 +153,41 @@ export function useAiChatScreen() {
   const [language, setLanguageState] = useState<AiAnalysisLanguage>("ar");
   const [includeSecretVaults, setIncludeSecretVaultsState] = useState(false);
 
-  // Multi-session chat history
+  // Multi-session chat & Gemini-style drawer
   const [sessions, setSessions] = useState<AiChatSession[]>([]);
   const [activeSession, setActiveSession] = useState<AiChatSession>(() =>
     createEmptyChatSession(params.initialPeriod || "This Month", "ar"),
   );
-  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [showDrawer, setShowDrawer] = useState(false);
+  const [quotaSummary, setQuotaSummary] = useState<DrawerQuotaSummary | null>(
+    null,
+  );
 
-  // Composer & sending state
+  // Composer & live streaming state
   const [inputText, setInputText] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [statusText, setStatusText] = useState("Thinking...");
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(
+    null,
+  );
   const [historyLoaded, setHistoryLoaded] = useState(false);
 
-  // Voice chat state (input + output)
+  // Voice recording state (native AAC .m4a sent directly to Gemini)
   const [isRecording, setIsRecording] = useState(false);
-  const [liveTranscript, setLiveTranscript] = useState("");
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+
+  // Voice playback & progressive streaming voice state
   const [voiceRepliesEnabled, setVoiceRepliesEnabledState] = useState(false);
-  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
-  const [loadingSpeechMessageId, setLoadingSpeechMessageId] = useState<string | null>(null);
+  const [playingMessageId, setPlayingMessageId] = useState<string | null>(null);
+  const [pausedMessageId, setPausedMessageId] = useState<string | null>(null);
+  const [streamingVoiceMessageId, setStreamingVoiceMessageId] = useState<
+    string | null
+  >(null);
+  const [loadingSpeechMessageId, setLoadingSpeechMessageId] = useState<
+    string | null
+  >(null);
+  const [playbackPositionMs, setPlaybackPositionMs] = useState(0);
+  const [playbackDurationMs, setPlaybackDurationMs] = useState(0);
 
   const activeSessionRef = useRef<AiChatSession>(activeSession);
   activeSessionRef.current = activeSession;
@@ -160,13 +198,50 @@ export function useAiChatScreen() {
 
   const initialPromptHandledRef = useRef(false);
   const speechTokenRef = useRef(0);
+  const activeVoiceStreamerRef = useRef<ReturnType<
+    typeof createLiveVoiceStreamer
+  > | null>(null);
+  const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Voice recording refs
-  const isRecordingRef = useRef(false);
-  const voiceCancelledRef = useRef(false);
-  const voiceTranscriptRef = useRef("");
-  const voiceAudioUriRef = useRef<string | null>(null);
-  const voiceFinalizedRef = useRef(false);
+  const refreshQuotaSummary = useCallback(async () => {
+    try {
+      const [status, daily] = await Promise.all([
+        getAIConfigStatus(),
+        getDailyGeminiUsage(),
+      ]);
+      let totalToday = 0;
+      for (const rec of Object.values(daily.models || {})) {
+        totalToday += rec?.requestCount || 0;
+      }
+      const models = KEY_DRAWER_MODELS.map((m) => {
+        const meta = GEMINI_MODEL_METADATA[m.name];
+        const rec = daily.models?.[m.name];
+        return {
+          name: m.name,
+          shortLabel: m.shortLabel,
+          used: rec?.requestCount || 0,
+          rpd: meta?.rpd || 20,
+          isRateLimited: Boolean(rec?.isRateLimited),
+        };
+      });
+      setQuotaSummary({
+        isOwner,
+        provider: status.provider,
+        hasCustomKey: status.hasCustomKey,
+        activeModel: status.activeModel,
+        availableModelsCount: status.availableGeminiModelsCount ?? 7,
+        totalModelsCount: status.totalGeminiModelsCount ?? 7,
+        totalRequestsToday: totalToday,
+        models,
+      });
+    } catch {
+      // Ignore quota refresh errors
+    }
+  }, [isOwner]);
+
+  useEffect(() => {
+    refreshQuotaSummary().catch(() => {});
+  }, [refreshQuotaSummary, showDrawer]);
 
   useEffect(() => {
     let active = true;
@@ -208,14 +283,32 @@ export function useAiChatScreen() {
     return () => {
       active = false;
       speechTokenRef.current += 1;
+      activeVoiceStreamerRef.current?.cancel();
+      if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
+      cancelVoiceRecording().catch(() => {});
       stopAiSpeech().catch(() => {});
-      try {
-        ExpoSpeechRecognitionModule.abort();
-      } catch {
-        // Ignore abort errors on unmount
-      }
     };
   }, []);
+
+  // Poll native MediaPlayer position smoothly while playing a saved voice recording
+  useEffect(() => {
+    if (!playingMessageId || streamingVoiceMessageId) return;
+    const interval = setInterval(() => {
+      getVoicePlaybackStatus()
+        .then((st) => {
+          if (st.isPlaying) {
+            setPlaybackPositionMs(st.positionMs);
+            if (st.durationMs > 0) setPlaybackDurationMs(st.durationMs);
+          } else if (!st.isPaused) {
+            setPlayingMessageId(null);
+            setPausedMessageId(null);
+            setPlaybackPositionMs(0);
+          }
+        })
+        .catch(() => {});
+    }, 220);
+    return () => clearInterval(interval);
+  }, [playingMessageId, streamingVoiceMessageId]);
 
   const hasSecretWallets = useMemo(
     () => wallets.some((w) => !w.deleted && !w.archived && isSecretWallet(w)),
@@ -292,62 +385,199 @@ export function useAiChatScreen() {
     [language, periodFilter],
   );
 
+  const updateSessionMessage = useCallback(
+    (
+      sessionId: string,
+      messageId: string,
+      updater: (msg: AiChatMessage) => AiChatMessage,
+      persist = false,
+    ) => {
+      if (activeSessionRef.current.id !== sessionId) return;
+      const updatedMessages = activeSessionRef.current.messages.map((m) =>
+        m.id === messageId ? updater(m) : m,
+      );
+      const updatedSession: AiChatSession = {
+        ...activeSessionRef.current,
+        updatedAt: new Date().toISOString(),
+        messages: updatedMessages,
+      };
+      setActiveSession(updatedSession);
+      if (persist) {
+        saveAiChatSession(updatedSession)
+          .then((list) => setSessions(list))
+          .catch(() => {});
+      }
+    },
+    [],
+  );
+
   const handleStopSpeaking = useCallback(async () => {
     speechTokenRef.current += 1;
-    setSpeakingMessageId(null);
+    activeVoiceStreamerRef.current?.cancel();
+    activeVoiceStreamerRef.current = null;
+    setPlayingMessageId(null);
+    setPausedMessageId(null);
+    setStreamingVoiceMessageId(null);
     setLoadingSpeechMessageId(null);
+    setPlaybackPositionMs(0);
     await stopAiSpeech();
   }, []);
 
-  const speakMessage = useCallback(
+  // Play / Pause / Progressive TTS on any voice note or text bubble
+  const handleTogglePlayVoice = useCallback(
     async (message: AiChatMessage) => {
+      // If currently streaming voice for this message -> stop it
+      if (
+        streamingVoiceMessageId === message.id ||
+        loadingSpeechMessageId === message.id
+      ) {
+        await handleStopSpeaking();
+        return;
+      }
+
+      // If this saved audio file is currently playing -> pause it
+      if (playingMessageId === message.id && message.audioUri) {
+        const res = await pauseVoicePlayback().catch(() => null);
+        setPlayingMessageId(null);
+        setPausedMessageId(message.id);
+        if (res) {
+          setPlaybackPositionMs(res.positionMs);
+          if (res.durationMs > 0) setPlaybackDurationMs(res.durationMs);
+        }
+        return;
+      }
+
+      // If this saved audio file is paused -> resume it
+      if (pausedMessageId === message.id && message.audioUri) {
+        await resumeVoicePlayback().catch(() => {});
+        setPausedMessageId(null);
+        setPlayingMessageId(message.id);
+        return;
+      }
+
+      // If this message has a saved audio file -> play from start!
+      if (message.audioUri) {
+        await handleStopSpeaking();
+        try {
+          const started = await playVoiceFile(message.audioUri, 0);
+          setPlayingMessageId(message.id);
+          setPausedMessageId(null);
+          setPlaybackPositionMs(started.positionMs);
+          setPlaybackDurationMs(
+            started.durationMs || message.audioDurationMs || 0,
+          );
+        } catch (err: any) {
+          showError(err?.message || "Could not play voice recording.");
+        }
+        return;
+      }
+
+      // Otherwise (text-only assistant bubble): synthesize progressively & persist as seekable WAV!
       const myToken = ++speechTokenRef.current;
-      await stopAiSpeech();
-      if (speechTokenRef.current !== myToken) return;
-
+      await handleStopSpeaking();
+      speechTokenRef.current = myToken;
       setLoadingSpeechMessageId(message.id);
-      setSpeakingMessageId(null);
 
+      const sessionId = activeSessionRef.current.id;
       try {
-        await speakAiReply(
+        await speakAiReplyProgressively(
           message.text,
           message.language || languageRef.current,
           {
+            fileName: `ai_${message.id}.wav`,
             isCancelled: () => speechTokenRef.current !== myToken,
-            onPlaybackStarted: () => {
+            onChunkStarted: () => {
               if (speechTokenRef.current === myToken) {
                 setLoadingSpeechMessageId(null);
-                setSpeakingMessageId(message.id);
+                setStreamingVoiceMessageId(message.id);
               }
+            },
+            onAudioSaved: (saved) => {
+              updateSessionMessage(
+                sessionId,
+                message.id,
+                (m) => ({
+                  ...m,
+                  audioUri: saved.uri,
+                  audioDurationMs: saved.durationMs,
+                  isVoiceMessage: true,
+                }),
+                true,
+              );
             },
           },
         );
       } finally {
         if (speechTokenRef.current === myToken) {
           setLoadingSpeechMessageId(null);
-          setSpeakingMessageId(null);
+          setStreamingVoiceMessageId(null);
         }
+        refreshQuotaSummary().catch(() => {});
       }
-    },
-    [],
-  );
-
-  const handleToggleSpeakMessage = useCallback(
-    (message: AiChatMessage) => {
-      if (
-        speakingMessageId === message.id ||
-        loadingSpeechMessageId === message.id
-      ) {
-        handleStopSpeaking().catch(() => {});
-        return;
-      }
-      speakMessage(message).catch(() => {});
     },
     [
-      speakingMessageId,
+      streamingVoiceMessageId,
       loadingSpeechMessageId,
+      playingMessageId,
+      pausedMessageId,
       handleStopSpeaking,
-      speakMessage,
+      showError,
+      updateSessionMessage,
+      refreshQuotaSummary,
+    ],
+  );
+
+  const handleSeekVoice = useCallback(
+    async (message: AiChatMessage, positionMs: number) => {
+      if (!message.audioUri) return;
+      const clamped = Math.max(0, Math.round(positionMs));
+
+      if (playingMessageId === message.id || pausedMessageId === message.id) {
+        const res = await seekVoicePlayback(clamped).catch(() => null);
+        if (res) {
+          setPlaybackPositionMs(res.positionMs);
+          if (res.durationMs > 0) setPlaybackDurationMs(res.durationMs);
+        }
+        return;
+      }
+
+      await handleStopSpeaking();
+      try {
+        const started = await playVoiceFile(message.audioUri, clamped);
+        setPlayingMessageId(message.id);
+        setPausedMessageId(null);
+        setPlaybackPositionMs(started.positionMs);
+        setPlaybackDurationMs(
+          started.durationMs || message.audioDurationMs || 0,
+        );
+      } catch {
+      }
+    },
+    [playingMessageId, pausedMessageId, handleStopSpeaking],
+  );
+
+  const handleSkipVoice = useCallback(
+    async (message: AiChatMessage, deltaMs: number) => {
+      const basePos =
+        playingMessageId === message.id || pausedMessageId === message.id
+          ? playbackPositionMs
+          : 0;
+      const maxDur =
+        playbackDurationMs > 0
+          ? playbackDurationMs
+          : message.audioDurationMs || 0;
+      const target = Math.max(
+        0,
+        maxDur > 0 ? Math.min(maxDur - 200, basePos + deltaMs) : basePos + deltaMs,
+      );
+      await handleSeekVoice(message, target);
+    },
+    [
+      playingMessageId,
+      pausedMessageId,
+      playbackPositionMs,
+      playbackDurationMs,
+      handleSeekVoice,
     ],
   );
 
@@ -388,13 +618,15 @@ export function useAiChatScreen() {
     async (
       rawText?: string,
       options?: {
-        fromVoice?: boolean;
+        userAudioUri?: string;
+        userAudioDurationMs?: number;
         replaceErrorMessageId?: string;
         reuseExistingUserMessage?: boolean;
       },
     ) => {
+      const hasAudio = Boolean(options?.userAudioUri);
       const textToSend = (rawText ?? inputText).trim();
-      if (!textToSend || isSending) return;
+      if ((!textToSend && !hasAudio) || isSending) return;
 
       await handleStopSpeaking();
 
@@ -410,67 +642,196 @@ export function useAiChatScreen() {
         ? baseMessages.slice(0, -1)
         : baseMessages;
 
-      const nextMessages: AiChatMessage[] = options?.reuseExistingUserMessage
+      const userMsgId = options?.reuseExistingUserMessage
+        ? baseMessages[baseMessages.length - 1]?.id || `user_${Date.now()}`
+        : `user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+      const userMsg: AiChatMessage = options?.reuseExistingUserMessage
+        ? baseMessages[baseMessages.length - 1]
+        : {
+            id: userMsgId,
+            role: "user",
+            text: textToSend || "Voice message",
+            createdAt: new Date().toISOString(),
+            audioUri: options?.userAudioUri,
+            audioDurationMs: options?.userAudioDurationMs,
+            isVoiceMessage: hasAudio,
+          };
+
+      const draftAssistantId = `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const wantVoiceReply = voiceRepliesEnabledRef.current;
+
+      const messagesWithUser: AiChatMessage[] = options?.reuseExistingUserMessage
         ? baseMessages
-        : [
-            ...baseMessages,
-            {
-              id: `user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              role: "user",
-              text: textToSend,
-              createdAt: new Date().toISOString(),
-            },
-          ];
+        : [...baseMessages, userMsg];
 
       const sessionWithUser: AiChatSession = {
         ...currentSession,
         periodFilter,
         language,
         updatedAt: new Date().toISOString(),
-        messages: nextMessages,
+        messages: messagesWithUser,
       };
 
       setActiveSession(sessionWithUser);
-      if (!rawText) {
+      if (!rawText && !hasAudio) {
         setInputText("");
       }
       setIsSending(true);
-      setStatusText("Thinking...");
+      setStatusText(hasAudio ? "Listening to your voice note..." : "Thinking...");
       saveAiChatSession(sessionWithUser)
         .then((updatedList) => setSessions(updatedList))
         .catch(() => {});
 
+      let draftInserted = false;
+      let latestUserTranscript: string | undefined;
+
+      // Progressive live voice streamer when Voice Reply mode is ON
+      let liveVoiceStreamer: ReturnType<typeof createLiveVoiceStreamer> | null =
+        null;
+      const myVoiceToken = ++speechTokenRef.current;
+      if (wantVoiceReply) {
+        liveVoiceStreamer = createLiveVoiceStreamer(
+          language,
+          `ai_${draftAssistantId}.wav`,
+          {
+            onChunkStarted: () => {
+              if (speechTokenRef.current === myVoiceToken) {
+                setLoadingSpeechMessageId(null);
+                setStreamingVoiceMessageId(draftAssistantId);
+              }
+            },
+            onAudioSaved: (saved) => {
+              updateSessionMessage(
+                currentSession.id,
+                draftAssistantId,
+                (m) => ({
+                  ...m,
+                  audioUri: saved.uri,
+                  audioDurationMs: saved.durationMs,
+                  isVoiceMessage: true,
+                }),
+                true,
+              );
+            },
+            onPlaybackDone: () => {
+              if (speechTokenRef.current === myVoiceToken) {
+                setStreamingVoiceMessageId(null);
+                setLoadingSpeechMessageId(null);
+              }
+            },
+          },
+        );
+        activeVoiceStreamerRef.current = liveVoiceStreamer;
+      }
+
       try {
-        const assistantMsg = await sendAiChatMessage({
+        const result = await sendAiChatMessage({
           history: historyBeforeSend,
           userText: textToSend,
+          userAudioUri: options?.userAudioUri,
           snapshot,
           dataset,
           language,
           onStatusChange: setStatusText,
+          onUserTranscript: (transcript) => {
+            latestUserTranscript = transcript;
+            updateSessionMessage(
+              currentSession.id,
+              userMsgId,
+              (m) => ({ ...m, text: transcript }),
+              false,
+            );
+          },
+          onStreamText: (visibleText) => {
+            if (activeSessionRef.current.id !== currentSession.id) return;
+            if (!draftInserted) {
+              draftInserted = true;
+              setStreamingMessageId(draftAssistantId);
+              if (wantVoiceReply) {
+                setLoadingSpeechMessageId(draftAssistantId);
+              }
+              const draftMsg: AiChatMessage = {
+                id: draftAssistantId,
+                role: "assistant",
+                text: visibleText,
+                language,
+                isVoiceMessage: wantVoiceReply,
+                createdAt: new Date().toISOString(),
+              };
+              const updatedMsgs = activeSessionRef.current.messages.map((m) =>
+                m.id === userMsgId && latestUserTranscript
+                  ? { ...m, text: latestUserTranscript }
+                  : m,
+              );
+              setActiveSession({
+                ...activeSessionRef.current,
+                messages: [...updatedMsgs, draftMsg],
+              });
+            } else {
+              updateSessionMessage(
+                currentSession.id,
+                draftAssistantId,
+                (m) => ({ ...m, text: visibleText }),
+                false,
+              );
+            }
+
+            liveVoiceStreamer?.pushStreamedText(visibleText);
+          },
         });
+
+        const finalTranscript = result.userTranscript || latestUserTranscript;
+        const finalAssistant: AiChatMessage = {
+          ...result.assistantMessage,
+          id: draftAssistantId,
+          isVoiceMessage: wantVoiceReply || result.assistantMessage.isVoiceMessage,
+        };
+
+        const currentMsgs = activeSessionRef.current.messages.map((m) =>
+          m.id === userMsgId && finalTranscript
+            ? { ...m, text: finalTranscript }
+            : m,
+        );
+        const alreadyHasDraft = currentMsgs.some(
+          (m) => m.id === draftAssistantId,
+        );
+        const finalMessages = alreadyHasDraft
+          ? currentMsgs.map((m) =>
+              m.id === draftAssistantId
+                ? {
+                    ...finalAssistant,
+                    audioUri: m.audioUri || finalAssistant.audioUri,
+                    audioDurationMs:
+                      m.audioDurationMs || finalAssistant.audioDurationMs,
+                  }
+                : m,
+            )
+          : [...currentMsgs, finalAssistant];
 
         const completedSession: AiChatSession = {
           ...sessionWithUser,
           updatedAt: new Date().toISOString(),
-          messages: [...nextMessages, assistantMsg],
+          messages: finalMessages,
         };
 
         if (activeSessionRef.current.id === completedSession.id) {
           setActiveSession(completedSession);
         }
+        setStreamingMessageId(null);
         saveAiChatSession(completedSession)
           .then((updatedList) => setSessions(updatedList))
           .catch(() => {});
 
-        if (
-          (voiceRepliesEnabledRef.current || options?.fromVoice) &&
-          !assistantMsg.isError &&
-          activeSessionRef.current.id === completedSession.id
-        ) {
-          speakMessage(assistantMsg).catch(() => {});
+        if (liveVoiceStreamer && finalAssistant.text) {
+          liveVoiceStreamer.finish(finalAssistant.text).catch(() => {});
         }
       } catch (err: any) {
+        liveVoiceStreamer?.cancel();
+        setStreamingMessageId(null);
+        setStreamingVoiceMessageId(null);
+        setLoadingSpeechMessageId(null);
+
         const errorMsg: AiChatMessage = {
           id: `err_${Date.now()}`,
           role: "assistant",
@@ -478,12 +839,16 @@ export function useAiChatScreen() {
           language: "en",
           createdAt: new Date().toISOString(),
           isError: true,
-          retryPrompt: textToSend,
+          retryPrompt: textToSend || latestUserTranscript,
         };
+
+        const withoutDraft = activeSessionRef.current.messages.filter(
+          (m) => m.id !== draftAssistantId,
+        );
         const failedSession: AiChatSession = {
           ...sessionWithUser,
           updatedAt: new Date().toISOString(),
-          messages: [...nextMessages, errorMsg],
+          messages: [...withoutDraft, errorMsg],
         };
         if (activeSessionRef.current.id === failedSession.id) {
           setActiveSession(failedSession);
@@ -493,6 +858,7 @@ export function useAiChatScreen() {
           .catch(() => {});
       } finally {
         setIsSending(false);
+        refreshQuotaSummary().catch(() => {});
       }
     },
     [
@@ -503,197 +869,92 @@ export function useAiChatScreen() {
       language,
       snapshot,
       dataset,
-      speakMessage,
+      updateSessionMessage,
+      refreshQuotaSummary,
     ],
   );
 
   const handleRetryMessage = useCallback(
     (errorMessage: AiChatMessage) => {
       if (isSending) return;
-      const messages = activeSessionRef.current.messages;
-      const errIdx = messages.findIndex((m) => m.id === errorMessage.id);
-      let promptToRetry = errorMessage.retryPrompt?.trim() || "";
-      let precedingUserMatches = false;
+      const msgs = activeSessionRef.current.messages;
+      const errIdx = msgs.findIndex((m) => m.id === errorMessage.id);
+      if (errIdx !== msgs.length - 1) return; // Only retry if it's the latest message
 
-      if (errIdx > 0) {
-        for (let i = errIdx - 1; i >= 0; i -= 1) {
-          if (messages[i].role === "user") {
-            if (!promptToRetry) {
-              promptToRetry = messages[i].text.trim();
-            }
-            precedingUserMatches =
-              errIdx === messages.length - 1 && i === errIdx - 1;
-            break;
-          }
-        }
-      }
+      const prevUserMsg = errIdx > 0 && msgs[errIdx - 1]?.role === "user"
+        ? msgs[errIdx - 1]
+        : null;
 
-      if (!promptToRetry) return;
+      const promptToRetry =
+        errorMessage.retryPrompt?.trim() || prevUserMsg?.text?.trim() || "";
+      const audioToRetry = prevUserMsg?.audioUri;
+
+      if (!promptToRetry && !audioToRetry) return;
       sendMessage(promptToRetry, {
+        userAudioUri: audioToRetry,
+        userAudioDurationMs: prevUserMsg?.audioDurationMs,
         replaceErrorMessageId: errorMessage.id,
-        reuseExistingUserMessage: precedingUserMatches,
+        reuseExistingUserMessage: Boolean(prevUserMsg),
       }).catch(() => {});
     },
     [isSending, sendMessage],
   );
 
-  // Voice recording completion handler
-  const finalizeVoiceInput = useCallback(async () => {
-    if (voiceFinalizedRef.current) return;
-    voiceFinalizedRef.current = true;
-    isRecordingRef.current = false;
-    setIsRecording(false);
-
-    if (voiceCancelledRef.current) {
-      setLiveTranscript("");
-      voiceTranscriptRef.current = "";
-      voiceAudioUriRef.current = null;
-      return;
+  // Native AAC Voice Recording (sends the REAL recording directly to Gemini!)
+  const stopRecordingTimer = () => {
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
     }
-
-    const capturedText = voiceTranscriptRef.current.trim();
-    const capturedAudioUri = voiceAudioUriRef.current;
-    setLiveTranscript("");
-    voiceTranscriptRef.current = "";
-    voiceAudioUriRef.current = null;
-
-    if (capturedText) {
-      sendMessage(capturedText, { fromVoice: true }).catch(() => {});
-      return;
-    }
-
-    if (capturedAudioUri) {
-      setIsSending(true);
-      setStatusText("Transcribing your voice...");
-      try {
-        const transcribed = await transcribeChatAudioWithAI(
-          capturedAudioUri,
-          languageRef.current,
-        );
-        setIsSending(false);
-        if (transcribed) {
-          sendMessage(transcribed, { fromVoice: true }).catch(() => {});
-        } else {
-          showError("Couldn't catch that. Please try speaking again.");
-        }
-      } catch (err: any) {
-        setIsSending(false);
-        showError(
-          err?.message || "Could not transcribe voice message. Please retry.",
-        );
-      }
-    }
-  }, [sendMessage, showError]);
-
-  useSpeechRecognitionEvent("start", () => {
-    isRecordingRef.current = true;
-    setIsRecording(true);
-  });
-
-  useSpeechRecognitionEvent("audiostart", (event: any) => {
-    if (event?.uri) {
-      voiceAudioUriRef.current = event.uri;
-    }
-  });
-
-  useSpeechRecognitionEvent("audioend", (event: any) => {
-    if (event?.uri) {
-      voiceAudioUriRef.current = event.uri;
-    }
-  });
-
-  useSpeechRecognitionEvent("result", (event) => {
-    if (!isRecordingRef.current) return;
-    const incoming = (event.results?.[0]?.transcript || "").trim();
-    if (incoming) {
-      voiceTranscriptRef.current = incoming;
-      setLiveTranscript(incoming);
-    }
-  });
-
-  useSpeechRecognitionEvent("end", () => {
-    if (!isRecordingRef.current && voiceFinalizedRef.current) return;
-    setTimeout(() => {
-      finalizeVoiceInput().catch(() => {});
-    }, 220);
-  });
-
-  useSpeechRecognitionEvent("error", (event) => {
-    if (!isRecordingRef.current) return;
-    console.warn("[AiChatVoice] Speech error:", event.error, event.message);
-    if (voiceTranscriptRef.current.trim() || voiceAudioUriRef.current) {
-      finalizeVoiceInput().catch(() => {});
-      return;
-    }
-    isRecordingRef.current = false;
-    voiceFinalizedRef.current = true;
-    setIsRecording(false);
-    setLiveTranscript("");
-    if (event.error !== "aborted" && event.error !== "no-speech") {
-      showError("Voice capture failed. Check microphone permission and retry.");
-    }
-  });
+  };
 
   const handleToggleVoiceRecording = useCallback(async () => {
     if (isSending) return;
 
-    if (isRecordingRef.current) {
+    if (isRecording) {
+      stopRecordingTimer();
+      setIsRecording(false);
+      setRecordingSeconds(0);
       try {
-        ExpoSpeechRecognitionModule.stop();
-      } catch {
-        finalizeVoiceInput().catch(() => {});
+        const recorded = await stopVoiceRecording();
+        sendMessage("", {
+          userAudioUri: recorded.uri,
+          userAudioDurationMs: recorded.durationMs,
+        }).catch(() => {});
+      } catch (err: any) {
+        showError(
+          err?.message || "Recording was too short. Please try again.",
+        );
       }
       return;
     }
 
     await handleStopSpeaking();
+    const granted = await requestMicPermission();
+    if (!granted) {
+      showError("Microphone permission is required for voice messages.");
+      return;
+    }
 
     try {
-      const permission =
-        await ExpoSpeechRecognitionModule.requestPermissionsAsync();
-      if (!permission.granted) {
-        showError("Microphone permission is required for voice chat.");
-        return;
-      }
-
-      voiceCancelledRef.current = false;
-      voiceFinalizedRef.current = false;
-      voiceTranscriptRef.current = "";
-      voiceAudioUriRef.current = null;
-      setLiveTranscript("");
-
-      const canRecord = supportsAudioRecording();
-      isRecordingRef.current = true;
+      await startVoiceRecording();
       setIsRecording(true);
-
-      ExpoSpeechRecognitionModule.start({
-        lang: languageRef.current === "ar" ? "ar-EG" : "en-US",
-        interimResults: true,
-        maxAlternatives: 1,
-        continuous: false,
-        addsPunctuation: true,
-        ...(canRecord ? { recordingOptions: { persist: true } } : {}),
-      } as any);
+      setRecordingSeconds(0);
+      stopRecordingTimer();
+      recordingTimerRef.current = setInterval(() => {
+        setRecordingSeconds((prev) => prev + 1);
+      }, 1000);
     } catch (err: any) {
-      isRecordingRef.current = false;
       setIsRecording(false);
       showError(err?.message || "Could not start voice recording.");
     }
-  }, [isSending, handleStopSpeaking, finalizeVoiceInput, showError]);
+  }, [isSending, isRecording, handleStopSpeaking, sendMessage, showError]);
 
-  const handleCancelVoiceRecording = useCallback(() => {
-    voiceCancelledRef.current = true;
-    voiceFinalizedRef.current = true;
-    isRecordingRef.current = false;
+  const handleCancelVoiceRecording = useCallback(async () => {
+    stopRecordingTimer();
     setIsRecording(false);
-    setLiveTranscript("");
-    voiceTranscriptRef.current = "";
-    voiceAudioUriRef.current = null;
-    try {
-      ExpoSpeechRecognitionModule.abort();
-    } catch {
-      // Ignore abort errors
-    }
+    setRecordingSeconds(0);
+    await cancelVoiceRecording();
   }, []);
 
   // Multi-session actions
@@ -741,10 +1002,15 @@ export function useAiChatScreen() {
     await clearAllAiChatSessions();
     setSessions([]);
     setActiveSession(createEmptyChatSession(periodFilter, language));
-    setShowHistoryModal(false);
+    setShowDrawer(false);
   }, [isSending, handleStopSpeaking, periodFilter, language]);
 
-  // Support deep-linking with an initial prompt once preferences & history load
+  const handleResetQuota = useCallback(async () => {
+    await resetDailyGeminiUsage();
+    await refreshQuotaSummary();
+    showSuccess("Daily Gemini counters reset.");
+  }, [refreshQuotaSummary, showSuccess]);
+
   useEffect(() => {
     if (
       historyLoaded &&
@@ -758,6 +1024,7 @@ export function useAiChatScreen() {
 
   const handleGoBack = useCallback(() => {
     handleStopSpeaking().catch(() => {});
+    cancelVoiceRecording().catch(() => {});
     if (navigation.canGoBack()) {
       navigation.goBack();
     }
@@ -773,29 +1040,37 @@ export function useAiChatScreen() {
     sessions,
     activeSessionId: activeSession.id,
     messages: activeSession.messages,
-    showHistoryModal,
-    setShowHistoryModal,
+    showDrawer,
+    setShowDrawer,
+    quotaSummary,
     inputText,
     setInputText,
     isSending,
     statusText,
+    streamingMessageId,
     starterPrompts,
     isRecording,
-    liveTranscript,
+    recordingSeconds,
     voiceRepliesEnabled,
-    speakingMessageId,
+    playingMessageId,
+    streamingVoiceMessageId,
     loadingSpeechMessageId,
+    playbackPositionMs,
+    playbackDurationMs,
     sendMessage,
     handleRetryMessage,
     handleToggleVoiceRecording,
     handleCancelVoiceRecording,
     toggleVoiceReplies,
-    handleToggleSpeakMessage,
+    handleTogglePlayVoice,
+    handleSeekVoice,
+    handleSkipVoice,
     handleStopSpeaking,
     handleNewChat,
     handleSelectSession,
     handleDeleteSession,
     handleClearAllSessions,
+    handleResetQuota,
     handleGoBack,
   };
 }
