@@ -17,9 +17,10 @@ import type {
 
 interface AiInsightsCardProps {
   aiAnalysis: AiAnalysisController;
+  onOpenChat?: () => void;
 }
 
-export function AiInsightsCard({ aiAnalysis }: AiInsightsCardProps) {
+export function AiInsightsCard({ aiAnalysis, onOpenChat }: AiInsightsCardProps) {
   const { colors, typography, isDark, categoryPalette } = useAppTheme();
 
   if (!aiAnalysis.isAvailable) {
@@ -594,6 +595,40 @@ export function AiInsightsCard({ aiAnalysis }: AiInsightsCardProps) {
         </View>
       ) : null}
 
+      {/* Ask AI Chat CTA */}
+      {onOpenChat ? (
+        <TouchableOpacity
+          onPress={onOpenChat}
+          activeOpacity={0.8}
+          style={[
+            localStyles.chatCtaButton,
+            {
+              backgroundColor: colors.surfaceVariant,
+              borderColor: colors.outlineVariant,
+            },
+          ]}
+        >
+          <Ionicons
+            name="chatbubble-ellipses-outline"
+            size={17}
+            color={colors.primary}
+          />
+          <Text
+            style={[
+              localStyles.chatCtaText,
+              { color: colors.onBackground },
+            ]}
+          >
+            Ask Financy AI about {periodLabel}
+          </Text>
+          <Ionicons
+            name="chevron-forward"
+            size={16}
+            color={colors.onSurfaceVariant}
+          />
+        </TouchableOpacity>
+      ) : null}
+
       {/* Footer: Privacy Scope & Timestamp (English UI) */}
       <View
         style={[
@@ -901,6 +936,21 @@ const localStyles = StyleSheet.create({
   actionText: {
     fontSize: 14.5,
     lineHeight: 23,
+  },
+  chatCtaButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginTop: 14,
+  },
+  chatCtaText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: "600",
   },
   footerRow: {
     flexDirection: "row",

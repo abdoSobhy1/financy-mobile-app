@@ -1,6 +1,6 @@
 import { useNavigation } from "@react-navigation/native";
 import { endOfMonth, startOfMonth, subMonths } from "date-fns";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import { useAnalysisData } from "./useAnalysisData";
 import { useAiAnalysis } from "./useAiAnalysis";
@@ -36,6 +36,10 @@ export function useAnalysisScreen() {
     setTimeout(() => setRefreshing(false), 600);
   };
 
+  const handleOpenAiChat = useCallback(() => {
+    navigation.navigate("AiChat", { initialPeriod: filter });
+  }, [navigation, filter]);
+
   const { summary, categoryBreakdown, monthlyTrends, budgetUsage } = analyticsData;
   return {
     navigation,
@@ -45,6 +49,7 @@ export function useAnalysisScreen() {
     selectedSliceIndex,
     setSelectedSliceIndex,
     onRefresh,
+    handleOpenAiChat,
     summary,
     categoryBreakdown,
     monthlyTrends,

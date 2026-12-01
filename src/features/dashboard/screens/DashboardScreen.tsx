@@ -64,6 +64,8 @@ export const DashboardScreen: React.FC = () => {
     openAddWalletModal,
     handleCreateWalletSubmit,
     handleOpenTransferModal,
+    showAiChat,
+    handleOpenAiChat,
     SCREEN_WIDTH
   } = useDashboardScreen();
   const insets = useSafeAreaInsets();
@@ -80,7 +82,51 @@ export const DashboardScreen: React.FC = () => {
       <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
 
       {/* Shared App Header */}
-      <AppHeader title="Dashboard" />
+      <AppHeader
+        title="Dashboard"
+        rightAction={
+          showAiChat ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <TouchableOpacity
+                onPress={handleOpenAiChat}
+                activeOpacity={0.75}
+                accessibilityLabel="Open Financy AI Chat"
+                style={{
+                  width: 38,
+                  height: 38,
+                  borderRadius: 19,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: colors.primaryContainer,
+                }}
+              >
+                <Ionicons
+                  name="sparkles"
+                  size={18}
+                  color={colors.onPrimaryContainer}
+                />
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => navigation.navigate("Settings")}
+                activeOpacity={0.7}
+                accessibilityLabel="Open Settings"
+                style={{
+                  width: 42,
+                  height: 42,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Ionicons
+                  name="settings-outline"
+                  size={24}
+                  color={colors.onBackground}
+                />
+              </TouchableOpacity>
+            </View>
+          ) : undefined
+        }
+      />
 
       <ScrollView
         showsVerticalScrollIndicator={false}

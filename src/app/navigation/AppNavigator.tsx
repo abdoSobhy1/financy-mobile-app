@@ -5,6 +5,7 @@ import { useAuth } from "../../features/auth/providers/AuthContext";
 import { SignInScreen } from "../../features/auth/screens/SignInScreen";
 import TabNavigator from "./TabNavigator";
 import SettingsStackNavigator from "../../features/settings/navigation/SettingsStackNavigator";
+import { AiChatScreen } from "../../features/analysis/screens/AiChatScreen";
 import { Text, View, StyleSheet, ActivityIndicator } from "react-native";
 import { UI } from "../../shared/constants";
 import { useAppTheme } from "../../shared/theme/ThemeProvider";
@@ -42,6 +43,7 @@ const AppNavigator: React.FC = () => {
           <>
             <Stack.Screen name="Main" component={TabNavigator} />
             <Stack.Screen name="Settings" component={SettingsStackNavigator} />
+            <Stack.Screen name="AiChat" component={AiChatScreen} />
           </>
         ) : (
           <Stack.Screen name="SignIn" component={SignInScreen} />

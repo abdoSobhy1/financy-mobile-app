@@ -1081,6 +1081,11 @@ export async function parseVoiceAudioWithAI(
   return buildParsedVoiceTransactions(cleaned, fallbackTranscript, categories, transactions, budgets);
 }
 
+export interface AIChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
 export async function generateStructuredAIResponse(
   systemPrompt: string,
   userPrompt: string
@@ -1094,6 +1099,232 @@ export async function generateStructuredAIResponse(
   return cleanJsonContent(content);
 }
 
+async function callDirectGeminiConversation(
+  apiKey: string,
+  model: string,
+  contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }>,
+  includeThinking = true,
+): Promise<{ text?: string; retryable?: boolean; rateLimited?: boolean; errorMessage?: string }> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 35000);
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents,
+        generationConfig: buildGeminiGenerationConfig(model, includeThinking),
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      const errMsg = errJson.error?.message || `Gemini API error ${res.status}`;
+      if (includeThinking && res.status === 400 && /thinking/i.test(errMsg)) {
+        return callDirectGeminiConversation(apiKey, model, contents, false);
+      }
+      if (isRateLimitError(res.status, errJson.error, errMsg)) {
+        return { retryable: true, rateLimited: true, errorMessage: errMsg };
+      }
+      return {
+        retryable: isRetryableGeminiStatus(res.status),
+        rateLimited: false,
+        errorMessage: `Gemini (${model}) error ${res.status}: ${errMsg}`,
+      };
+    }
+    const data = await res.json();
+    const text = extractGeminiResponseText(data);
+    if (!text) {
+      return { retryable: true, errorMessage: `Empty response from ${model}` };
+    }
+    return { text };
+  } catch (err: any) {
+    clearTimeout(timeoutId);
+    if (err.name === "AbortError") {
+      return { retryable: true, errorMessage: `${model} timed out (35s)` };
+    }
+    return { retryable: true, errorMessage: err.message || "Network error" };
+  }
+}
+
+export async function generateConversationAIResponse(
+  systemPrompt: string,
+  turns: AIChatTurn[],
+): Promise<string> {
+  const online = await isOnline();
+  if (!online) {
+    throw new Error("No internet connection for AI chat.");
+  }
+
+  const trimmedTurns = turns
+    .filter((t) => typeof t.content === "string" && t.content.trim().length > 0)
+    .slice(-14);
+
+  if (trimmedTurns.length === 0) {
+    throw new Error("Empty conversation.");
+  }
+
+  const config = await getAIConfig();
+  const apiKey = config.apiKey ? config.apiKey.trim() : "";
+
+  if (config.provider === "gemini") {
+    const preferredModel = config.model ? config.model.toLowerCase().trim() : "gemini-3.6-flash";
+    const candidateModels = await getAvailableGeminiModels(preferredModel);
+    if (candidateModels.length === 0) {
+      throw new Error(
+        "All free Google Gemini models have reached their daily usage limit today. Limits reset tomorrow, or you can switch AI providers in Settings.",
+      );
+    }
+
+    const geminiContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
+    for (let idx = 0; idx < trimmedTurns.length; idx += 1) {
+      const turn = trimmedTurns[idx];
+      const geminiRole: "user" | "model" = turn.role === "assistant" ? "model" : "user";
+      const text =
+        idx === 0 && geminiRole === "user"
+          ? `${systemPrompt}\n\n[USER MESSAGE]:\n${turn.content}`
+          : turn.content;
+
+      const prev = geminiContents[geminiContents.length - 1];
+      if (prev && prev.role === geminiRole) {
+        prev.parts.push({ text });
+      } else {
+        geminiContents.push({ role: geminiRole, parts: [{ text }] });
+      }
+    }
+
+    if (geminiContents[0]?.role !== "user") {
+      geminiContents.unshift({
+        role: "user",
+        parts: [{ text: systemPrompt }],
+      });
+    }
+
+    let lastError: Error | null = null;
+    if (apiKey) {
+      for (const model of candidateModels) {
+        const result = await callDirectGeminiConversation(apiKey, model, geminiContents);
+        if (result.text) {
+          await recordModelSuccess(model);
+          return cleanJsonContent(result.text);
+        }
+        if (result.rateLimited) {
+          await markModelRateLimited(model, result.errorMessage);
+        }
+        lastError = new Error(result.errorMessage || `Model ${model} failed`);
+        if (result.retryable) continue;
+        throw lastError;
+      }
+      throw lastError || new Error("Failed to get response from any Gemini model.");
+    }
+
+    for (let i = 0; i < candidateModels.length; i += 1) {
+      const remainingModels = candidateModels.slice(i);
+      const primaryModel = remainingModels[0];
+      try {
+        const response = await generateWithHostedGemini(remainingModels, geminiContents);
+        if (Array.isArray(response.rateLimitedModels)) {
+          for (const limitedModel of response.rateLimitedModels) {
+            await markModelRateLimited(limitedModel, "Quota exceeded (429)");
+          }
+        }
+        const usedModel = response.model || primaryModel;
+        if (!response.text) {
+          throw new Error(`Empty response from ${usedModel}`);
+        }
+        await recordModelSuccess(usedModel);
+        return cleanJsonContent(response.text);
+      } catch (err: any) {
+        if (Array.isArray(err.details?.rateLimitedModels)) {
+          for (const limitedModel of err.details.rateLimitedModels) {
+            await markModelRateLimited(
+              limitedModel,
+              err.details?.rateLimitReasons?.[limitedModel] || err.message,
+            );
+          }
+        }
+        const hostedQuotaLimit = err.code === "resource-exhausted";
+        const hostedModelRateLimit = hostedQuotaLimit && err.details?.model === primaryModel;
+        if (hostedModelRateLimit) {
+          await markModelRateLimited(primaryModel, err.message);
+        }
+        lastError = err;
+        if (err.code === "unauthenticated") {
+          throw new Error("Sign in to use hosted Gemini, or add your own Gemini API key in Settings.");
+        }
+        if (hostedQuotaLimit && !hostedModelRateLimit && !Array.isArray(err.details?.rateLimitedModels)) {
+          throw err;
+        }
+        const workerHandledFallback =
+          Boolean(err.details?.upstreamStatus) ||
+          Array.isArray(err.details?.rateLimitedModels);
+        if (workerHandledFallback) {
+          throw err;
+        }
+        const canRetryNextModel =
+          hostedModelRateLimit ||
+          err.code === "unavailable" ||
+          err.code === "deadline-exceeded" ||
+          err.code === "upstream-error";
+        if (canRetryNextModel && i + 1 < candidateModels.length) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastError || new Error("Failed to get response from any Gemini model.");
+  }
+
+  if ((config.provider === "groq" || config.provider === "openai") && apiKey) {
+    const endpoint =
+      config.provider === "groq"
+        ? "https://api.groq.com/openai/v1/chat/completions"
+        : "https://api.openai.com/v1/chat/completions";
+    const model =
+      config.model ||
+      (config.provider === "groq" ? "llama-3.3-70b-versatile" : "gpt-4o-mini");
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: systemPrompt },
+            ...trimmedTurns.map((t) => ({ role: t.role, content: t.content })),
+          ],
+          temperature: 0.2,
+          response_format: { type: "json_object" },
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error?.message || `AI API error ${res.status}`);
+      }
+      const data = await res.json();
+      const content = data.choices?.[0]?.message?.content;
+      if (!content) throw new Error("Empty response from AI provider.");
+      return cleanJsonContent(content);
+    } catch (err: any) {
+      clearTimeout(timeoutId);
+      if (err.name === "AbortError") throw new Error("AI request timed out.");
+      throw err;
+    }
+  }
+
+  throw new Error("No AI provider configured. Add an API key in Settings or sign in for hosted Gemini.");
+}
+
 export const AIService = {
   isOnline,
   prepareReceiptImage,
@@ -1104,5 +1335,6 @@ export const AIService = {
   parseReceiptWithAI,
   parseReceiptImageWithAI,
   generateStructuredAIResponse,
+  generateConversationAIResponse,
   isReceiptMetadataOrTotal,
 };

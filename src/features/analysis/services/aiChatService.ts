@@ -1,0 +1,352 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+  generateConversationAIResponse,
+  type AIChatTurn,
+} from "../../../infrastructure/ai/aiService";
+import type {
+  AnalysisPeriodFilter,
+  FinancialContextSnapshot,
+} from "../model/financialContextBuilder";
+import {
+  executeFinancialQuery,
+  isValidQueryToolName,
+  type FinancialQueryDataset,
+  type FinancialQueryToolName,
+} from "../model/financialQueryEngine";
+import type { AiAnalysisLanguage } from "./aiAnalysisService";
+
+export interface AiChatHighlight {
+  label: string;
+  value: string;
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  language?: AiAnalysisLanguage;
+  highlights?: AiChatHighlight[];
+  followUps?: string[];
+  toolsUsed?: FinancialQueryToolName[];
+  createdAt: string;
+  isError?: boolean;
+}
+
+export interface ParsedChatModelOutput {
+  type: "query" | "answer";
+  tool?: FinancialQueryToolName;
+  args?: Record<string, unknown>;
+  reply?: string;
+  highlights?: AiChatHighlight[];
+  followUps?: string[];
+}
+
+const CHAT_HISTORY_KEY = "@financy_ai_chat_history_v1";
+const MAX_STORED_MESSAGES = 40;
+const MAX_TOOL_ROUNDS = 2;
+
+export function getAiChatStarterPrompts(
+  language: AiAnalysisLanguage,
+  periodLabel: AnalysisPeriodFilter,
+): string[] {
+  if (language === "en") {
+    const periodText =
+      periodLabel === "Last Month"
+        ? "last month"
+        : periodLabel === "3 Months"
+          ? "the last 3 months"
+          : "this month";
+    return [
+      `Where is most of my money going in ${periodText}?`,
+      "Will my balance last until payday?",
+      "Compare my spending this month vs last month",
+      "What's the smartest plan to pay off my debts?",
+      "Show me my biggest or unusual expenses recently",
+    ];
+  }
+
+  const periodAr =
+    periodLabel === "Last Month"
+      ? "الشهر اللي فات"
+      : periodLabel === "3 Months"
+        ? "آخر 3 شهور"
+        : "الشهر ده";
+  return [
+    `فين أكتر مكان فلوسي بتروح فيه ${periodAr}؟`,
+    "هل رصيدي هيكفيني لحد يوم المرتب؟",
+    "قارن مصاريفي الشهر ده بالشهر اللي فات",
+    "إيه أفضل خطة أسدد بيها الديون والأقساط؟",
+    "إيه أكبر المصاريف أو الحاجات الغريبة اللي صرفتها مؤخرًا؟",
+  ];
+}
+
+function buildChatSystemPrompt(
+  language: AiAnalysisLanguage,
+  snapshot: FinancialContextSnapshot,
+  categoryNames: string[],
+): string {
+  const langRule =
+    language === "ar"
+      ? `Respond to the user in natural, clear, friendly Arabic (practical Egyptian/Modern Arabic financial assistant style). Keep currency numbers crystal clear (e.g. 1,250 EGP or 1,250 ج.م). Write "followUps" in Arabic too.`
+      : `Respond to the user in sharp, friendly, practical English with clearly formatted currency values. Write "followUps" in English too.`;
+
+  return `You are Financy AI, a personal financial assistant with direct read access to the user's pre-computed local financial data.
+Today's date: ${snapshot.generatedForDate}. Currency: ${snapshot.currency}.
+Active analytics period: "${snapshot.period.label}" (${snapshot.period.startDate} to ${snapshot.period.endDate}).
+Available category names: ${JSON.stringify(categoryNames.slice(0, 30))}.
+
+CURRENT FINANCIAL SNAPSHOT (100% accurate pre-computed totals):
+${JSON.stringify(snapshot)}
+
+LOCAL QUERY TOOLS YOU CAN CALL WHEN THE SNAPSHOT DOESN'T HAVE ENOUGH DETAIL:
+1. "searchTransactions": { query?: string, categoryName?: string, type?: "income"|"expense"|"all", fromDate?: "YYYY-MM-DD", toDate?: "YYYY-MM-DD", sortBy?: "date"|"amount", limit?: number }
+   Use for: specific merchants/items (e.g. coffee, Uber, Vodafone), biggest single expenses, or searching any date window.
+2. "getCategoryBreakdown": { fromDate?: "YYYY-MM-DD", toDate?: "YYYY-MM-DD", type?: "expense"|"income" }
+   Use for: exact category totals over any custom date range (e.g. a specific month or full year).
+3. "comparePeriods": { periodAStart: "YYYY-MM-DD", periodAEnd: "YYYY-MM-DD", periodBStart: "YYYY-MM-DD", periodBEnd: "YYYY-MM-DD", categoryName?: string }
+   Use for: comparing any two periods overall or for one specific category.
+4. "getMonthlyTrend": { months?: number (1-12), categoryName?: string }
+   Use for: month-by-month totals up to 12 months overall or for a specific category.
+5. "getBudgetAndDebtDetails": {}
+   Use for: full wallet balances, all budgets with reset days, and all debts/installments with payment counts & due dates.
+
+STRICT RULES:
+1. NEVER invent numbers or guess transaction totals. If you need data not in the snapshot above, call a local query tool first!
+2. If the snapshot ALREADY contains the exact answer, respond directly with type "answer" (do NOT make unnecessary tool calls).
+3. Give clear, thorough, practical answers (not overly brief!) with exact numbers and actionable advice when relevant.
+4. ${langRule}
+5. You MUST respond with ONLY raw valid JSON matching ONE of these two schemas:
+
+Option A — Request a local query (only when needed):
+{
+  "type": "query",
+  "tool": "searchTransactions" | "getCategoryBreakdown" | "comparePeriods" | "getMonthlyTrend" | "getBudgetAndDebtDetails",
+  "args": { ... }
+}
+
+Option B — Final answer to the user:
+{
+  "type": "answer",
+  "reply": string (clear, well-structured answer; you may use short paragraphs or bullet lines with "- " for readability),
+  "highlights": [{ "label": string, "value": string }] (optional 0-3 compact key metric chips cited in your answer),
+  "followUps": [string] (optional 2-3 short natural follow-up questions the user might want to ask next)
+}`;
+}
+
+function stripFences(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1].trim() : trimmed;
+}
+
+export function parseChatModelOutput(rawText: string): ParsedChatModelOutput {
+  const cleaned = stripFences(rawText);
+  let parsed: any = null;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      try {
+        parsed = JSON.parse(cleaned.slice(start, end + 1));
+      } catch {
+        parsed = null;
+      }
+    }
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    return {
+      type: "answer",
+      reply: cleaned || "I couldn't format a reply. Please try asking again.",
+      highlights: [],
+      followUps: [],
+    };
+  }
+
+  if (parsed.type === "query" && isValidQueryToolName(parsed.tool)) {
+    return {
+      type: "query",
+      tool: parsed.tool,
+      args:
+        parsed.args && typeof parsed.args === "object"
+          ? (parsed.args as Record<string, unknown>)
+          : {},
+    };
+  }
+
+  const reply =
+    typeof parsed.reply === "string" && parsed.reply.trim()
+      ? parsed.reply.trim()
+      : typeof parsed.message === "string" && parsed.message.trim()
+        ? parsed.message.trim()
+        : cleaned;
+
+  const highlights: AiChatHighlight[] = Array.isArray(parsed.highlights)
+    ? parsed.highlights
+        .filter(
+          (h: any) =>
+            h &&
+            typeof h === "object" &&
+            typeof h.label === "string" &&
+            typeof h.value === "string" &&
+            h.label.trim() &&
+            h.value.trim(),
+        )
+        .slice(0, 3)
+        .map((h: any) => ({
+          label: h.label.trim().slice(0, 28),
+          value: h.value.trim().slice(0, 28),
+        }))
+    : [];
+
+  const followUps: string[] = Array.isArray(parsed.followUps)
+    ? parsed.followUps
+        .filter((f: any): f is string => typeof f === "string" && f.trim().length > 0)
+        .map((f: string) => f.trim().slice(0, 90))
+        .slice(0, 3)
+    : [];
+
+  return {
+    type: "answer",
+    reply,
+    highlights,
+    followUps,
+  };
+}
+
+export async function getAiChatHistory(): Promise<AiChatMessage[]> {
+  try {
+    const raw = await AsyncStorage.getItem(CHAT_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (m: any) =>
+          m &&
+          typeof m.id === "string" &&
+          (m.role === "user" || m.role === "assistant") &&
+          typeof m.text === "string",
+      )
+      .slice(-MAX_STORED_MESSAGES);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAiChatHistory(messages: AiChatMessage[]): Promise<void> {
+  try {
+    await AsyncStorage.setItem(
+      CHAT_HISTORY_KEY,
+      JSON.stringify(messages.slice(-MAX_STORED_MESSAGES)),
+    );
+  } catch (error) {
+    console.warn("[AiChatService] Failed to persist chat history:", error);
+  }
+}
+
+export async function clearAiChatHistory(): Promise<void> {
+  try {
+    await AsyncStorage.removeItem(CHAT_HISTORY_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export interface SendAiChatParams {
+  history: AiChatMessage[];
+  userText: string;
+  snapshot: FinancialContextSnapshot;
+  dataset: FinancialQueryDataset;
+  language: AiAnalysisLanguage;
+  onStatusChange?: (status: string) => void;
+}
+
+export async function sendAiChatMessage({
+  history,
+  userText,
+  snapshot,
+  dataset,
+  language,
+  onStatusChange,
+}: SendAiChatParams): Promise<AiChatMessage> {
+  const categoryNames = dataset.categories
+    .filter((c) => !c.deleted)
+    .map((c) => c.name);
+  const systemPrompt = buildChatSystemPrompt(language, snapshot, categoryNames);
+
+  // Build compact multi-turn conversation history (excluding failed error bubbles)
+  const conversationTurns: AIChatTurn[] = history
+    .filter((m) => !m.isError)
+    .slice(-8)
+    .map((m) => ({
+      role: m.role,
+      content:
+        m.role === "assistant"
+          ? JSON.stringify({ type: "answer", reply: m.text })
+          : m.text,
+    }));
+
+  conversationTurns.push({ role: "user", content: userText.trim() });
+
+  const toolsUsed: FinancialQueryToolName[] = [];
+
+  for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
+    onStatusChange?.(
+      round === 0 ? "Thinking..." : "Reviewing exact local results...",
+    );
+
+    const rawResponse = await generateConversationAIResponse(
+      systemPrompt,
+      conversationTurns,
+    );
+    const parsed = parseChatModelOutput(rawResponse);
+
+    if (parsed.type === "query" && parsed.tool && round < MAX_TOOL_ROUNDS) {
+      toolsUsed.push(parsed.tool);
+      onStatusChange?.("Checking your local records...");
+
+      const queryResult = executeFinancialQuery(dataset, {
+        tool: parsed.tool,
+        args: parsed.args,
+      });
+
+      conversationTurns.push({
+        role: "assistant",
+        content: JSON.stringify({
+          type: "query",
+          tool: parsed.tool,
+          args: parsed.args || {},
+        }),
+      });
+      conversationTurns.push({
+        role: "user",
+        content: `[LOCAL QUERY RESULT for ${parsed.tool} — 100% accurate from SQLite]:\n${JSON.stringify(queryResult.data)}\n\nNow answer the user's question clearly using ONLY these verified numbers. Return JSON with type "answer".`,
+      });
+      continue;
+    }
+
+    return {
+      id: `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      role: "assistant",
+      text:
+        parsed.reply ||
+        "I couldn't generate an answer right now. Please try again.",
+      language,
+      highlights: parsed.highlights,
+      followUps: parsed.followUps,
+      toolsUsed: toolsUsed.length > 0 ? toolsUsed : undefined,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  return {
+    id: `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    role: "assistant",
+    text: "I ran out of lookup steps for that question. Try narrowing the timeframe or category.",
+    language,
+    createdAt: new Date().toISOString(),
+  };
+}

@@ -221,6 +221,8 @@ export interface ApiResponse<T> {
 // Navigation types
 export type RootStackParamList = {
   Main: undefined;
+  Settings: undefined;
+  AiChat: { initialPeriod?: "This Month" | "Last Month" | "3 Months"; initialPrompt?: string } | undefined;
   AddTransaction: { editTransaction?: Transaction };
   AddBudget: undefined;
 };

@@ -24,6 +24,8 @@ import { walletService } from "../../wallets/services/walletService";
 import { getVisibleWallets } from "../../wallets/model/walletVisibility";
 import { OcrReceiptResult } from "../../receipts/services/ocrService";
 import { prefetchOcrQuota } from "../../receipts/services/ocrRateLimitService";
+import { useIsOwner } from "../../auth/hooks/useIsOwner";
+import { hasCustomAIApiKey } from "../../../infrastructure/ai/aiConfigService";
 import { computeDashboardMetrics, QuickAddSlot } from "../model/dashboardMetrics";
 
 type DashboardNavigationProp = StackNavigationProp<any, "Dashboard">;
@@ -77,6 +79,25 @@ export function useDashboardScreen() {
   const [showScanModal, setShowScanModal] = useState(false);
   const [fromWalletId, setFromWalletId] = useState<string>("default_cash");
   const [toWalletId, setToWalletId] = useState<string>("default_bank");
+  const isOwner = useIsOwner();
+  const [hasCustomAiKey, setHasCustomAiKey] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    hasCustomAIApiKey()
+      .then((custom) => {
+        if (active) setHasCustomAiKey(custom);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const showAiChat = isOwner || hasCustomAiKey;
+  const handleOpenAiChat = useCallback(() => {
+    navigation.navigate("AiChat", { initialPeriod: "This Month" });
+  }, [navigation]);
 
   // Reactive derived state from Redux + Wallets + Billing Period
   const allTransactions = useMemo(
@@ -405,6 +426,8 @@ export function useDashboardScreen() {
     openAddWalletModal,
     handleCreateWalletSubmit,
     handleOpenTransferModal,
+    showAiChat,
+    handleOpenAiChat,
     SCREEN_WIDTH,
   };
 }
