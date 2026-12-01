@@ -5,6 +5,27 @@ import { stripMarkdownForSpeech } from "../model/markdownFormatter";
 import type { AiAnalysisLanguage } from "./aiAnalysisService";
 
 const VOICE_REPLY_PREF_KEY = "@financy_ai_voice_reply_enabled_v1";
+const VOICE_NAME_PREF_KEY = "@financy_ai_voice_name_v1";
+
+export interface AiVoiceOption {
+  name: string;
+  label: string;
+  style: string;
+  gender: "F" | "M";
+}
+
+export const AI_VOICE_OPTIONS: AiVoiceOption[] = [
+  { name: "Kore", label: "Kore", style: "Clear", gender: "F" },
+  { name: "Aoede", label: "Aoede", style: "Warm", gender: "F" },
+  { name: "Zephyr", label: "Zephyr", style: "Bright", gender: "F" },
+  { name: "Leda", label: "Leda", style: "Soft", gender: "F" },
+  { name: "Puck", label: "Puck", style: "Upbeat", gender: "M" },
+  { name: "Charon", label: "Charon", style: "Calm", gender: "M" },
+  { name: "Orus", label: "Orus", style: "Confident", gender: "M" },
+  { name: "Fenrir", label: "Fenrir", style: "Deep", gender: "M" },
+];
+
+export const DEFAULT_AI_VOICE_NAME = "Kore";
 
 export interface VoicePlaybackStatus {
   isPlaying: boolean;
@@ -118,6 +139,49 @@ export async function saveVoiceReplyPreference(enabled: boolean): Promise<void> 
   }
 }
 
+export async function getSelectedVoiceName(): Promise<string> {
+  try {
+    const raw = await AsyncStorage.getItem(VOICE_NAME_PREF_KEY);
+    if (raw && AI_VOICE_OPTIONS.some((v) => v.name === raw)) {
+      return raw;
+    }
+  } catch {
+  }
+  return DEFAULT_AI_VOICE_NAME;
+}
+
+export async function saveSelectedVoiceName(voiceName: string): Promise<void> {
+  try {
+    await AsyncStorage.setItem(VOICE_NAME_PREF_KEY, voiceName);
+  } catch {
+  }
+}
+
+export async function previewAiVoice(
+  voiceName: string,
+  language: AiAnalysisLanguage = "ar",
+  isCancelled?: () => boolean,
+): Promise<void> {
+  const player = getVoicePlayer();
+  if (!player) return;
+
+  const sampleText =
+    language === "ar"
+      ? "أهلاً بيك! أنا مساعدك المالي في فاينانسي، وده صوتي الجديد."
+      : "Hey there! I'm your Financy AI assistant, and this is how I sound.";
+
+  const res = await synthesizeSpeechWithGemini(sampleText, language, voiceName);
+  if (isCancelled?.()) return;
+
+  const lowerMime = (res.mimeType || "").toLowerCase();
+  const isPcm = lowerMime.includes("pcm") || lowerMime.includes("audio/l16");
+  if (isPcm) {
+    await player.playPcmBase64(res.audioBase64, parseSampleRate(res.mimeType));
+  } else {
+    await player.playAudioBase64(res.audioBase64, "wav");
+  }
+}
+
 export async function startVoiceRecording(): Promise<{ uri: string }> {
   const player = getVoicePlayer();
   if (!player) {
@@ -220,6 +284,7 @@ export async function speakAiReplyProgressively(
   language: AiAnalysisLanguage = "ar",
   options?: {
     fileName?: string;
+    voiceName?: string;
     onChunkStarted?: (chunkIndex: number, totalChunks: number) => void;
     onAudioSaved?: (saved: { uri: string; durationMs: number }) => void;
     isCancelled?: () => boolean;
@@ -253,6 +318,7 @@ export async function speakAiReplyProgressively(
       chunkPromises[index] = synthesizeSpeechWithGemini(
         chunks[index],
         resolvedLang,
+        options?.voiceName,
       ).catch(() => null);
     };
 
@@ -346,6 +412,7 @@ export function createLiveVoiceStreamer(
   language: AiAnalysisLanguage,
   fileName: string,
   callbacks: {
+    voiceName?: string;
     onChunkStarted?: (chunkIndex: number) => void;
     onAudioSaved?: (saved: { uri: string; durationMs: number }) => void;
     onPlaybackDone?: () => void;
@@ -368,9 +435,11 @@ export function createLiveVoiceStreamer(
     if (!clean || clean.length < 3) return;
     const isArabic = /[\u0600-\u06FF]/.test(clean) || language === "ar";
     const resolvedLang: AiAnalysisLanguage = isArabic ? "ar" : "en";
-    const fetchPromise = synthesizeSpeechWithGemini(clean, resolvedLang).catch(
-      () => null,
-    );
+    const fetchPromise = synthesizeSpeechWithGemini(
+      clean,
+      resolvedLang,
+      callbacks.voiceName,
+    ).catch(() => null);
     queue.push(fetchPromise);
     drainQueue().catch(() => {});
   };

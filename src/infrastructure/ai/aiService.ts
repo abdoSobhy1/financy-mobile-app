@@ -1587,6 +1587,7 @@ export async function streamConversationAIResponse(
 export async function synthesizeSpeechWithGemini(
   text: string,
   language: "ar" | "en" = "ar",
+  preferredVoiceName?: string,
 ): Promise<{ audioBase64: string; mimeType: string; model?: string }> {
   const online = await isOnline();
   if (!online) {
@@ -1600,7 +1601,12 @@ export async function synthesizeSpeechWithGemini(
 
   const config = await getAIConfig();
   const apiKey = config.apiKey ? config.apiKey.trim() : "";
-  const voiceName = language === "ar" ? "Kore" : "Aoede";
+  const voiceName =
+    preferredVoiceName && /^[a-zA-Z]{2,20}$/.test(preferredVoiceName)
+      ? preferredVoiceName
+      : language === "ar"
+        ? "Kore"
+        : "Aoede";
   const ttsPrompt =
     language === "ar"
       ? `Read the following financial message aloud naturally in a warm, friendly Egyptian Arabic (العامية المصرية) accent with clear pronunciation and natural conversational pacing. Do NOT add any extra words:\n\n${cleanText}`

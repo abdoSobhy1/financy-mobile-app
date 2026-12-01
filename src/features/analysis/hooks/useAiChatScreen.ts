@@ -46,13 +46,18 @@ import {
   type AiChatSession,
 } from "../services/aiChatService";
 import {
+  AI_VOICE_OPTIONS,
+  DEFAULT_AI_VOICE_NAME,
   cancelVoiceRecording,
   createLiveVoiceStreamer,
+  getSelectedVoiceName,
   getVoicePlaybackStatus,
   getVoiceReplyPreference,
   pauseVoicePlayback,
   playVoiceFile,
+  previewAiVoice,
   resumeVoicePlayback,
+  saveSelectedVoiceName,
   saveVoiceReplyPreference,
   seekVoicePlayback,
   speakAiReplyProgressively,
@@ -178,6 +183,12 @@ export function useAiChatScreen() {
 
   // Voice playback & progressive streaming voice state
   const [voiceRepliesEnabled, setVoiceRepliesEnabledState] = useState(false);
+  const [selectedVoiceName, setSelectedVoiceNameState] = useState(
+    DEFAULT_AI_VOICE_NAME,
+  );
+  const [previewingVoiceName, setPreviewingVoiceName] = useState<string | null>(
+    null,
+  );
   const [playingMessageId, setPlayingMessageId] = useState<string | null>(null);
   const [pausedMessageId, setPausedMessageId] = useState<string | null>(null);
   const [streamingVoiceMessageId, setStreamingVoiceMessageId] = useState<
@@ -195,6 +206,8 @@ export function useAiChatScreen() {
   languageRef.current = language;
   const voiceRepliesEnabledRef = useRef<boolean>(voiceRepliesEnabled);
   voiceRepliesEnabledRef.current = voiceRepliesEnabled;
+  const selectedVoiceNameRef = useRef<string>(selectedVoiceName);
+  selectedVoiceNameRef.current = selectedVoiceName;
 
   const initialPromptHandledRef = useRef(false);
   const speechTokenRef = useRef(0);
@@ -256,12 +269,14 @@ export function useAiChatScreen() {
       getAiAnalysisPreferences(),
       getAiChatSessions(),
       getVoiceReplyPreference(),
+      getSelectedVoiceName(),
     ])
-      .then(([prefs, savedSessions, voicePref]) => {
+      .then(([prefs, savedSessions, voicePref, savedVoice]) => {
         if (!active) return;
         setLanguageState(prefs.language);
         setIncludeSecretVaultsState(prefs.includeSecretVaults);
         setVoiceRepliesEnabledState(voicePref);
+        setSelectedVoiceNameState(savedVoice);
         setSessions(savedSessions);
 
         if (savedSessions.length > 0 && !params.initialPrompt) {
@@ -419,9 +434,45 @@ export function useAiChatScreen() {
     setPausedMessageId(null);
     setStreamingVoiceMessageId(null);
     setLoadingSpeechMessageId(null);
+    setPreviewingVoiceName(null);
     setPlaybackPositionMs(0);
     await stopAiSpeech();
   }, []);
+
+  const handleSelectVoice = useCallback(
+    async (voiceName: string) => {
+      if (previewingVoiceName === voiceName) {
+        await handleStopSpeaking();
+        return;
+      }
+
+      setSelectedVoiceNameState(voiceName);
+      saveSelectedVoiceName(voiceName).catch(() => {});
+
+      const myToken = ++speechTokenRef.current;
+      await handleStopSpeaking();
+      speechTokenRef.current = myToken;
+      setPreviewingVoiceName(voiceName);
+
+      try {
+        await previewAiVoice(
+          voiceName,
+          languageRef.current,
+          () => speechTokenRef.current !== myToken,
+        );
+      } catch (err: any) {
+        if (speechTokenRef.current === myToken) {
+          showError(err?.message || "Could not play voice sample right now.");
+        }
+      } finally {
+        if (speechTokenRef.current === myToken) {
+          setPreviewingVoiceName(null);
+        }
+        refreshQuotaSummary().catch(() => {});
+      }
+    },
+    [previewingVoiceName, handleStopSpeaking, showError, refreshQuotaSummary],
+  );
 
   // Play / Pause / Progressive TTS on any voice note or text bubble
   const handleTogglePlayVoice = useCallback(
@@ -485,6 +536,7 @@ export function useAiChatScreen() {
           message.language || languageRef.current,
           {
             fileName: `ai_${message.id}.wav`,
+            voiceName: selectedVoiceNameRef.current,
             isCancelled: () => speechTokenRef.current !== myToken,
             onChunkStarted: () => {
               if (speechTokenRef.current === myToken) {
@@ -695,6 +747,7 @@ export function useAiChatScreen() {
           language,
           `ai_${draftAssistantId}.wav`,
           {
+            voiceName: selectedVoiceNameRef.current,
             onChunkStarted: () => {
               if (speechTokenRef.current === myVoiceToken) {
                 setLoadingSpeechMessageId(null);
@@ -1053,6 +1106,10 @@ export function useAiChatScreen() {
     isRecording,
     recordingSeconds,
     voiceRepliesEnabled,
+    voiceOptions: AI_VOICE_OPTIONS,
+    selectedVoiceName,
+    previewingVoiceName,
+    handleSelectVoice,
     playingMessageId,
     streamingVoiceMessageId,
     loadingSpeechMessageId,

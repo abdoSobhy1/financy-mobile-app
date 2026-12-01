@@ -59,6 +59,10 @@ export const AiChatScreen: React.FC = () => {
     isRecording,
     recordingSeconds,
     voiceRepliesEnabled,
+    voiceOptions,
+    selectedVoiceName,
+    previewingVoiceName,
+    handleSelectVoice,
     playingMessageId,
     streamingVoiceMessageId,
     loadingSpeechMessageId,
@@ -223,9 +227,13 @@ export const AiChatScreen: React.FC = () => {
             activeSessionId={activeSessionId}
             periodFilter={periodFilter}
             quota={quotaSummary}
+            voiceOptions={voiceOptions}
+            selectedVoiceName={selectedVoiceName}
+            previewingVoiceName={previewingVoiceName}
             onClose={() => animateDrawer(false)}
             onSelectSession={handleSelectSession}
             onSelectPeriod={setPeriodFilter}
+            onSelectVoice={handleSelectVoice}
             onNewChat={handleNewChat}
             onDeleteSession={handleDeleteSession}
             onClearAll={handleClearAllSessions}

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import {
+  ActivityIndicator,
   FlatList,
   StyleSheet,
   Text,
@@ -14,6 +15,7 @@ import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { formatRelativeTime } from "../../../shared/utils";
 import type { AnalysisPeriodFilter } from "../model/financialContextBuilder";
 import type { AiChatSession } from "../services/aiChatService";
+import type { AiVoiceOption } from "../services/aiVoiceService";
 
 export interface DrawerModelQuotaItem {
   name: string;
@@ -39,9 +41,13 @@ interface AiChatDrawerProps {
   activeSessionId: string;
   periodFilter: AnalysisPeriodFilter;
   quota: DrawerQuotaSummary | null;
+  voiceOptions: AiVoiceOption[];
+  selectedVoiceName: string;
+  previewingVoiceName: string | null;
   onClose: () => void;
   onSelectSession: (sessionId: string) => void;
   onSelectPeriod: (period: AnalysisPeriodFilter) => void;
+  onSelectVoice: (voiceName: string) => void;
   onNewChat: () => void;
   onDeleteSession: (sessionId: string) => void;
   onClearAll: () => void;
@@ -64,9 +70,13 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
   activeSessionId,
   periodFilter,
   quota,
+  voiceOptions,
+  selectedVoiceName,
+  previewingVoiceName,
   onClose,
   onSelectSession,
   onSelectPeriod,
+  onSelectVoice,
   onNewChat,
   onDeleteSession,
   onClearAll,
@@ -79,6 +89,7 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [limitsExpanded, setLimitsExpanded] = useState(false);
   const [periodMenuOpen, setPeriodMenuOpen] = useState(false);
+  const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
 
   const filteredSessions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -243,6 +254,100 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
                     ]}
                   >
                     {opt}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        ) : null}
+
+        <TouchableOpacity
+          onPress={() => setVoiceMenuOpen((prev) => !prev)}
+          activeOpacity={0.7}
+          style={styles.navRow}
+        >
+          <Ionicons
+            name="volume-high-outline"
+            size={20}
+            color={colors.onSurface}
+          />
+          <Text style={[styles.navRowText, { color: colors.onBackground }]}>
+            AI Voice: {selectedVoiceName}
+          </Text>
+          {previewingVoiceName ? (
+            <ActivityIndicator size={14} color={colors.primary} />
+          ) : (
+            <Ionicons
+              name={voiceMenuOpen ? "chevron-up" : "chevron-down"}
+              size={16}
+              color={colors.onSurfaceVariant}
+            />
+          )}
+        </TouchableOpacity>
+
+        {voiceMenuOpen ? (
+          <View style={styles.voiceChipsWrap}>
+            {voiceOptions.map((voice) => {
+              const isSelected = voice.name === selectedVoiceName;
+              const isPreviewing = voice.name === previewingVoiceName;
+              return (
+                <TouchableOpacity
+                  key={voice.name}
+                  onPress={() => onSelectVoice(voice.name)}
+                  activeOpacity={0.78}
+                  style={[
+                    styles.voiceChip,
+                    {
+                      backgroundColor: isSelected
+                        ? colors.primaryContainer
+                        : colors.surface,
+                      borderColor: isSelected
+                        ? colors.primary
+                        : colors.outlineVariant,
+                    },
+                  ]}
+                >
+                  {isPreviewing ? (
+                    <ActivityIndicator
+                      size={12}
+                      color={
+                        isSelected ? colors.onPrimaryContainer : colors.primary
+                      }
+                    />
+                  ) : (
+                    <Ionicons
+                      name={isSelected ? "volume-high" : "play-outline"}
+                      size={13}
+                      color={
+                        isSelected
+                          ? colors.onPrimaryContainer
+                          : colors.onSurfaceVariant
+                      }
+                    />
+                  )}
+                  <Text
+                    style={[
+                      styles.voiceChipName,
+                      {
+                        color: isSelected
+                          ? colors.onPrimaryContainer
+                          : colors.onBackground,
+                      },
+                    ]}
+                  >
+                    {voice.label}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.voiceChipStyle,
+                      {
+                        color: isSelected
+                          ? colors.onPrimaryContainer
+                          : colors.onSurfaceVariant,
+                      },
+                    ]}
+                  >
+                    {voice.style}
                   </Text>
                 </TouchableOpacity>
               );
@@ -640,6 +745,30 @@ const styles = StyleSheet.create({
   periodChipText: {
     fontSize: 12.5,
     fontWeight: "600",
+  },
+  voiceChipsWrap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 7,
+    paddingLeft: 32,
+    paddingBottom: 8,
+  },
+  voiceChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  voiceChipName: {
+    fontSize: 12.5,
+    fontWeight: "700",
+  },
+  voiceChipStyle: {
+    fontSize: 11,
+    opacity: 0.85,
   },
   sectionDivider: {
     height: StyleSheet.hairlineWidth,
