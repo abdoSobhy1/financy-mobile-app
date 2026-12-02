@@ -936,6 +936,18 @@ export function useAiChatScreen() {
           language: "auto",
           preferredModel: selectedModelIdRef.current,
           onStatusChange: setStatusText,
+          onResetDraft: () => {
+            if (draftInserted && activeSessionRef.current.id === currentSession.id) {
+              draftInserted = false;
+              setStreamingMessageId(null);
+              setActiveSession({
+                ...activeSessionRef.current,
+                messages: activeSessionRef.current.messages.filter(
+                  (m) => m.id !== draftAssistantId,
+                ),
+              });
+            }
+          },
           onUserTranscript: (transcript) => {
             latestUserTranscript = transcript;
             updateSessionMessage(

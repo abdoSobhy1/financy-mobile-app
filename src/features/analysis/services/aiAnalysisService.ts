@@ -38,7 +38,7 @@ export interface AiAnalysisPreferences {
   includeSecretVaults: boolean;
 }
 
-const CACHE_STORAGE_KEY = "@financy_ai_analysis_cache_v2";
+const CACHE_STORAGE_KEY = "@financy_ai_analysis_cache_v3";
 const PREFS_STORAGE_KEY = "@financy_ai_analysis_prefs_v1";
 const MAX_CACHE_ENTRIES = 12;
 
@@ -68,8 +68,8 @@ function buildSystemPrompt(
 ): string {
   const languageInstructions =
     language === "ar"
-      ? `Write ALL human-readable fields ("headline", "summary", "forecastNote", "insights[].title", "insights[].detail", "actionItems[]") in natural, warm, everyday Egyptian Arabic (العامية المصرية الطبيعية زي مستشار مالي صاحبك — مثلًا "صرفت"، "باقي معاك"، "خلي بالك"، "ممتاز"، بدون فصحى رسمية ناشفة). Keep currency amounts crystal clear (e.g. 1,250 ج.م).`
-      : `Write ALL human-readable fields ("headline", "summary", "forecastNote", "insights[].title", "insights[].detail", "actionItems[]") in sharp, insightful, practical English like a smart personal CFO, with clearly formatted currency values.`;
+      ? `Write ALL human-readable fields ("headline", "summary", "forecastNote", "insights[].title", "insights[].detail", "actionItems[]") in natural, warm, everyday Egyptian Arabic (العامية المصرية الطبيعية زي مستشار مالي صاحبك — مثلًا "صرفت"، "باقي معاك"، "خلي بالك"، "ممتاز"، بدون فصحى رسمية ناشفة). ALWAYS write the currency in Arabic as "جنيه" (e.g. "1,250 جنيه") — NEVER write "GBP", "EGP", or "£"!`
+      : `Write ALL human-readable fields ("headline", "summary", "forecastNote", "insights[].title", "insights[].detail", "actionItems[]") in sharp, insightful, practical English like a smart personal CFO. When currency is EGP or GBP/£ in Egypt, write "EGP" (e.g. "1,250 EGP") — NEVER write "GBP" or "£".`;
 
   return `You are Financy's personal finance analyst & advisor.
 You receive a pre-computed, 100% accurate JSON financial snapshot from local SQLite for the user's selected analytics period.
@@ -333,7 +333,17 @@ export async function generateAiFinancialAnalysis(
   language: AiAnalysisLanguage = "ar",
 ): Promise<AiFinancialAnalysis> {
   const systemPrompt = buildSystemPrompt(language, snapshot.period.label);
-  const userPrompt = `Analyze this pre-computed Financy financial snapshot for the selected period "${snapshot.period.label}" (${snapshot.period.startDate} to ${snapshot.period.endDate}) and return a rich, practical analysis as JSON:\n\n${JSON.stringify(snapshot)}`;
+  const promptCurrency =
+    snapshot.currency === "GBP" || snapshot.currency === "EGP"
+      ? language === "ar"
+        ? "جنيه"
+        : "EGP"
+      : snapshot.currency;
+  const promptSnapshot =
+    promptCurrency !== snapshot.currency
+      ? { ...snapshot, currency: promptCurrency }
+      : snapshot;
+  const userPrompt = `Analyze this pre-computed Financy financial snapshot for the selected period "${snapshot.period.label}" (${snapshot.period.startDate} to ${snapshot.period.endDate}) and return a rich, practical analysis as JSON:\n\n${JSON.stringify(promptSnapshot)}`;
 
   const rawText = await generateStructuredAIResponse(systemPrompt, userPrompt);
   const analysis = parseAiAnalysisResponse(rawText, {

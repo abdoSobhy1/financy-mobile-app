@@ -217,6 +217,15 @@ function extractGeminiResponseText(data: any): string | undefined {
   return fallback.length > 0 ? fallback.join("\n").trim() : undefined;
 }
 
+function extractGeminiStreamDelta(data: any): string | undefined {
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return undefined;
+  const nonThought = parts
+    .filter((part: any) => !part?.thought && typeof part?.text === "string" && part.text.length > 0)
+    .map((part: any) => part.text);
+  return nonThought.length > 0 ? nonThought.join("") : undefined;
+}
+
 function isRetryableGeminiStatus(status: number): boolean {
   return status === 429 || status === 404 || status === 408 || status === 500 || status === 502 || status === 503 || status === 504;
 }
@@ -1387,7 +1396,7 @@ async function streamDirectGeminiConversation(
         if (!payload || payload === "[DONE]") continue;
         try {
           const parsed = JSON.parse(payload);
-          const chunkText = extractGeminiResponseText(parsed);
+          const chunkText = extractGeminiStreamDelta(parsed);
           if (chunkText) {
             fullText += chunkText;
             onChunk(chunkText);

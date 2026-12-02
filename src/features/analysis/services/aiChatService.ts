@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as FileSystem from "expo-file-system/legacy";
 import {
   prepareVoiceAudio,
   streamConversationAIResponse,
@@ -429,12 +430,23 @@ function buildChatSystemPrompt(
     .slice(0, 16)
     .map((w) => ({ id: w.id, name: w.name, type: w.type }));
 
+  const displayCurrency =
+    snapshot.currency === "GBP" || snapshot.currency === "EGP"
+      ? languageMode === "en"
+        ? "EGP"
+        : "جنيه"
+      : snapshot.currency;
+  const promptSnapshot =
+    displayCurrency !== snapshot.currency
+      ? { ...snapshot, currency: displayCurrency }
+      : snapshot;
+
   const langRule =
     languageMode === "auto"
-      ? `LANGUAGE MATCHING RULE: Detect the language the user used in their voice recording/message and reply strictly in THAT SAME language. If they spoke/wrote Arabic, reply in warm, natural Egyptian Arabic (العامية المصرية الطبيعية، وتجنب الفصحى الناشفة). If they spoke/wrote English, reply in clear, natural English. Write followUps in that same language.`
+      ? `LANGUAGE MATCHING RULE: Detect the language the user used in their voice recording/message and reply strictly in THAT SAME language. If they spoke/wrote Arabic, reply in warm, natural Egyptian Arabic (العامية المصرية الطبيعية، وتجنب الفصحى الناشفة) and write amounts with "جنيه" (e.g. 1,250 جنيه). If they spoke/wrote English, reply in clear, natural English with "EGP" (or ${displayCurrency}). Write followUps in that same language.`
       : languageMode === "ar"
-        ? `LANGUAGE RULE: Reply strictly in warm, natural, everyday Egyptian Arabic (العامية المصرية الطبيعية زي صاحبك اللي بيفهم في الفلوس — استخدم تعبيرات طبيعية زي "صرفت"، "باقي معاك"، "خلي بالك"، وتجنب الفصحى الرسمية الناشفة). Keep currency numbers clear (e.g. 1,250 ج.م). Write followUps in Egyptian Arabic too.`
-        : `LANGUAGE RULE: Reply strictly in sharp, friendly, practical English with clearly formatted currency values. Write followUps in English too.`;
+        ? `LANGUAGE RULE: Reply strictly in warm, natural, everyday Egyptian Arabic (العامية المصرية الطبيعية زي صاحبك اللي بيفهم في الفلوس — استخدم تعبيرات طبيعية زي "صرفت"، "باقي معاك"، "خلي بالك"، وتجنب الفصحى الرسمية الناشفة). ALWAYS write currency amounts with "جنيه" (e.g. 1,250 جنيه) — NEVER write "GBP" or "£". Write followUps in Egyptian Arabic too.`
+        : `LANGUAGE RULE: Reply strictly in sharp, friendly, practical English with clearly formatted currency values (e.g. 1,250 ${displayCurrency}) — NEVER write "GBP" or "£". Write followUps in English too.`;
 
   const voiceRule = hasVoiceAudio
     ? `\nVOICE INPUT RULE:
@@ -458,12 +470,12 @@ RELEVANCE & ANTI-NAG RULE (VERY IMPORTANT):
 - Only include @@META highlights for metrics directly relevant to the user's question (never add unasked Income or Payday chips).
 
 CONTEXT (use ONLY when relevant to the user's question):
-- Today's date: ${snapshot.generatedForDate} | Currency: ${snapshot.currency}
+- Today's date: ${snapshot.generatedForDate} | Currency: ${displayCurrency}
 - Active period: "${snapshot.period.label}" (${snapshot.period.startDate} to ${snapshot.period.endDate}, payday cycle day ${snapshot.period.billingPeriodStartDay})
 - Expense categories: ${JSON.stringify(expenseCategories)}
 - Income categories: ${JSON.stringify(incomeCategories)}
 - Wallets: ${JSON.stringify(visibleWallets)}
-- Pre-computed period snapshot (100% verified numbers): ${JSON.stringify(snapshot)}
+- Pre-computed period snapshot (100% verified numbers): ${JSON.stringify(promptSnapshot)}
 
 LOCAL READ QUERY TOOLS (use ONLY if the snapshot lacks detail needed for the user's question):
 1. "searchTransactions": { query?: string, categoryName?: string, type?: "income"|"expense"|"all", fromDate?: "YYYY-MM-DD", toDate?: "YYYY-MM-DD", sortBy?: "date"|"amount", limit?: number }
@@ -482,13 +494,71 @@ PROPOSING DATABASE WRITES (HUMAN-IN-THE-LOOP APPROVAL):
 
 GENERAL RULES:
 - NEVER invent numbers or guess transaction totals.
+- CURRENCY FORMAT: ALWAYS write "جنيه" in Arabic (e.g. 450 جنيه) or "${displayCurrency}" in English. NEVER write "GBP" or "£"!
 - ${langRule}${voiceRule}
 
 OUTPUT PROTOCOL (FOR LIVE STREAMING):
-- If calling a local read tool first, output ONLY this single line and nothing else:
+- If calling a local read tool first, output ONLY this single line with ZERO introductory or thinking text before it:
 @@QUERY{"tool":"searchTransactions","args":{"query":"قهوة"}}@@
 - Otherwise, stream your natural reply directly as clean Markdown (short paragraphs, **bold** for key amounts, "- " for bullets). Do NOT wrap your reply in JSON and NEVER output code blocks (\`\`\`).
 - Optionally append @@PROPOSE{...}@@ when proposing database writes, and optionally append @@META{"highlights":[...],"followUps":[...]}@@ at the very end.`;
+}
+
+function extractBalancedJsonAfterMarker(
+  text: string,
+  marker: string,
+): { startIdx: number; endIdx: number; jsonStr: string; incomplete: false } | { startIdx: number; incomplete: true } | null {
+  const startIdx = text.indexOf(marker);
+  if (startIdx < 0) return null;
+
+  const afterMarker = startIdx + marker.length;
+  let braceStart = afterMarker;
+  while (braceStart < text.length && /\s/.test(text[braceStart])) {
+    braceStart += 1;
+  }
+  if (braceStart >= text.length) {
+    return { startIdx, incomplete: true };
+  }
+  if (text[braceStart] !== "{") {
+    return null;
+  }
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = braceStart; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        const jsonStr = text.slice(braceStart, i + 1);
+        let endIdx = i + 1;
+        // Consume optional closing @@ (tolerates models that omit trailing @@)
+        if (text.slice(endIdx, endIdx + 2) === "@@") {
+          endIdx += 2;
+        }
+        return { startIdx, endIdx, jsonStr, incomplete: false };
+      }
+    }
+  }
+
+  return { startIdx, incomplete: true };
 }
 
 export interface ParsedStreamChunkState {
@@ -519,11 +589,20 @@ export function parseStreamedChatOutput(rawFullText: string): ParsedStreamChunkS
     };
   }
 
-  // 2. Detect @@QUERY{...}@@
-  const queryMatch = working.match(/^\s*@@QUERY(\{[\s\S]*?\})@@/);
-  if (queryMatch) {
+  // 2. Detect @@QUERY{...}@@ ANYWHERE in text (even if preceded by thought text or missing closing @@)
+  const queryExtracted = extractBalancedJsonAfterMarker(working, "@@QUERY");
+  if (queryExtracted) {
+    if (queryExtracted.incomplete) {
+      return {
+        userTranscript,
+        visibleText: working.slice(0, queryExtracted.startIdx).trim(),
+        highlights: [],
+        followUps: [],
+        isBufferingProtocol: true,
+      };
+    }
     try {
-      const parsed = JSON.parse(queryMatch[1]);
+      const parsed = JSON.parse(queryExtracted.jsonStr);
       if (isValidQueryToolName(parsed?.tool)) {
         return {
           userTranscript,
@@ -541,7 +620,10 @@ export function parseStreamedChatOutput(rawFullText: string): ParsedStreamChunkS
         };
       }
     } catch {
-      // Fall through if malformed
+      // Strip malformed @@QUERY block so raw marker never leaks into chat
+      working =
+        working.slice(0, queryExtracted.startIdx) +
+        working.slice(queryExtracted.endIdx);
     }
   } else if (/^\s*@@Q/.test(working) || /^\s*@@$/.test(working.trim())) {
     return {
@@ -553,37 +635,36 @@ export function parseStreamedChatOutput(rawFullText: string): ParsedStreamChunkS
     };
   }
 
-  // 3. Extract optional @@PROPOSE{...}@@ (hide partial @@PROPOSE while streaming)
+  // 3. Extract optional @@PROPOSE{...}@@ (tolerates missing closing @@ and hides partial while streaming)
   let rawProposedActions: unknown[] | undefined;
-  const proposeRegex = /@@PROPOSE(\{[\s\S]*?\})@@/;
-  const proposeMatch = working.match(proposeRegex);
-  if (proposeMatch) {
-    try {
-      const parsed = JSON.parse(proposeMatch[1]);
-      if (Array.isArray(parsed?.actions)) {
-        rawProposedActions = parsed.actions;
+  const proposeExtracted = extractBalancedJsonAfterMarker(working, "@@PROPOSE");
+  if (proposeExtracted) {
+    if (proposeExtracted.incomplete) {
+      working = working.slice(0, proposeExtracted.startIdx);
+    } else {
+      try {
+        const parsed = JSON.parse(proposeExtracted.jsonStr);
+        if (Array.isArray(parsed?.actions)) {
+          rawProposedActions = parsed.actions;
+        }
+      } catch {
       }
-    } catch {
-    }
-    working = working.replace(proposeMatch[0], "");
-  } else {
-    const partialProposeIdx = working.indexOf("@@PROPOSE");
-    if (partialProposeIdx >= 0) {
-      working = working.slice(0, partialProposeIdx);
+      working =
+        working.slice(0, proposeExtracted.startIdx) +
+        working.slice(proposeExtracted.endIdx);
     }
   }
 
-  // 4. Extract optional trailing @@META{...}@@ (hide partial @@META while streaming)
+  // 4. Extract optional trailing @@META{...}@@ (tolerates missing closing @@ and hides partial while streaming)
   let highlights: AiChatHighlight[] = [];
   let followUps: string[] = [];
-  const metaIndex = working.indexOf("@@META");
-  if (metaIndex >= 0) {
-    const metaSegment = working.slice(metaIndex);
-    working = working.slice(0, metaIndex);
-    const metaMatch = metaSegment.match(/^@@META(\{[\s\S]*?\})@@/);
-    if (metaMatch) {
+  const metaExtracted = extractBalancedJsonAfterMarker(working, "@@META");
+  if (metaExtracted) {
+    if (metaExtracted.incomplete) {
+      working = working.slice(0, metaExtracted.startIdx);
+    } else {
       try {
-        const parsed = JSON.parse(metaMatch[1]);
+        const parsed = JSON.parse(metaExtracted.jsonStr);
         if (Array.isArray(parsed?.highlights)) {
           highlights = parsed.highlights
             .filter(
@@ -608,14 +689,17 @@ export function parseStreamedChatOutput(rawFullText: string): ParsedStreamChunkS
         }
       } catch {
       }
+      working =
+        working.slice(0, metaExtracted.startIdx) +
+        working.slice(metaExtracted.endIdx);
     }
-  } else {
-    // Strip trailing partial "@" / "@@" / "@@M..." / "@@P..." while streaming
-    working = working.replace(
-      /@@?(?:M(?:E(?:T(?:A)?)?)?|P(?:R(?:O(?:P(?:O(?:S(?:E)?)?)?)?)?)?)?$/,
-      "",
-    );
   }
+
+  // Strip any trailing partial "@" / "@@Q..." / "@@M..." / "@@P..." while streaming
+  working = working.replace(
+    /@@?(?:Q(?:U(?:E(?:R(?:Y)?)?)?)?|M(?:E(?:T(?:A)?)?)?|P(?:R(?:O(?:P(?:O(?:S(?:E)?)?)?)?)?)?)?$/,
+    "",
+  );
 
   return {
     userTranscript,
@@ -843,13 +927,39 @@ export async function saveAiChatSession(
   }
 }
 
+async function deleteAudioFilesForSessions(
+  sessionsToDelete: AiChatSession[],
+): Promise<void> {
+  if (!FileSystem || typeof FileSystem.deleteAsync !== "function") return;
+  const uris = new Set<string>();
+  for (const session of sessionsToDelete) {
+    for (const msg of session.messages || []) {
+      if (
+        typeof msg.audioUri === "string" &&
+        msg.audioUri.trim().length > 0 &&
+        !msg.audioUri.includes("voice_sample_")
+      ) {
+        uris.add(msg.audioUri.trim());
+      }
+    }
+  }
+  if (uris.size === 0) return;
+  await Promise.all(
+    Array.from(uris).map((uri) =>
+      FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {}),
+    ),
+  );
+}
+
 export async function deleteAiChatSession(
   sessionId: string,
 ): Promise<AiChatSession[]> {
   try {
     const existing = await getAiChatSessions();
+    const removed = existing.filter((s) => s.id === sessionId);
     const remaining = existing.filter((s) => s.id !== sessionId);
     await writeSessions(remaining);
+    await deleteAudioFilesForSessions(removed);
     return remaining;
   } catch (error) {
     console.warn("[AiChatService] Failed to delete chat session:", error);
@@ -859,10 +969,12 @@ export async function deleteAiChatSession(
 
 export async function clearAllAiChatSessions(): Promise<void> {
   try {
+    const existing = await getAiChatSessions();
     await Promise.all([
       AsyncStorage.removeItem(CHAT_SESSIONS_KEY),
       AsyncStorage.removeItem(LEGACY_CHAT_HISTORY_KEY),
     ]);
+    await deleteAudioFilesForSessions(existing);
   } catch {
     // Ignore storage errors
   }
@@ -896,6 +1008,7 @@ export interface SendAiChatParams {
   preferredModel?: string;
   onStatusChange?: (status: string) => void;
   onStreamText?: (visibleText: string) => void;
+  onResetDraft?: () => void;
   onUserTranscript?: (transcript: string) => void;
 }
 
@@ -909,6 +1022,7 @@ export async function sendAiChatMessage({
   preferredModel,
   onStatusChange,
   onStreamText,
+  onResetDraft,
   onUserTranscript,
 }: SendAiChatParams): Promise<{
   assistantMessage: AiChatMessage;
@@ -1049,6 +1163,7 @@ export async function sendAiChatMessage({
     if (finalParsed.queryRequest && round < MAX_TOOL_ROUNDS) {
       const { tool, args } = finalParsed.queryRequest;
       toolsUsed.push(tool);
+      onResetDraft?.();
       onStatusChange?.("Checking your local records...");
 
       const queryResult = executeFinancialQuery(dataset, { tool, args });

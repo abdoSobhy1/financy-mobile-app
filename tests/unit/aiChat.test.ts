@@ -307,6 +307,14 @@ async function run() {
   assert.equal(streamQuery.userTranscript, "صرفت كام على القهوة؟");
   assert.equal(streamQuery.queryRequest?.tool, "searchTransactions");
 
+  // Regression: intro thought text before @@QUERY + missing closing @@
+  const messyQuery = parseStreamedChatOutput(
+    `Let's check your transactions for today.\n@@QUERY{"tool":"searchTransactions","args":{"fromDate":"2026-12-02","toDate":"2026-12-02","type":"expense"}}`,
+  );
+  assert.equal(messyQuery.queryRequest?.tool, "searchTransactions");
+  assert.equal(messyQuery.visibleText, "");
+  assert.equal(messyQuery.isBufferingProtocol, true);
+
   const streamAnswer = parseStreamedChatOutput(
     `بص يا سيدي، صرفت **200 ج.م** على القهوة الشهر ده.\n@@META{"highlights":[{"label":"القهوة","value":"200 ج.م"}],"followUps":["قارن بالشهر اللي فات"]}@@`,
   );
