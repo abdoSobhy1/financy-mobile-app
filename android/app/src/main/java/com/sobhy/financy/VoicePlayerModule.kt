@@ -71,6 +71,8 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
   private var liveAudioTrack: AudioTrack? = null
   private val livePlaybackExecutor = Executors.newSingleThreadExecutor()
   private val livePlaybackGeneration = AtomicLong(0L)
+  private val speakerPlaybackEndMs = AtomicLong(0L)
+  @Volatile private var livePlaybackSampleRate: Int = 24000
   private var previousAudioMode: Int = AudioManager.MODE_NORMAL
   private var audioModeOverridden = false
   private var usedCommunicationDeviceApi = false
@@ -929,6 +931,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
 
   private fun stopLiveAudioPlaybackInternal() {
     livePlaybackGeneration.incrementAndGet()
+    speakerPlaybackEndMs.set(0L)
     val track = liveAudioTrack
     liveAudioTrack = null
     try {
@@ -1058,6 +1061,8 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
 
       val thread = Thread({
         val buf = ByteArray(chunkBytes)
+        var cachedHasHeadset = hasExternalHeadset
+        var lastHeadsetCheckMs = System.currentTimeMillis()
         while (liveMicActive.get() && !Thread.currentThread().isInterrupted) {
           val read = try {
             recorder.read(buf, 0, buf.size)
@@ -1069,6 +1074,28 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
             emitLiveMicChunk("", 0.0)
             continue
           }
+
+          val now = System.currentTimeMillis()
+          if (now - lastHeadsetCheckMs >= 1000L) {
+            lastHeadsetCheckMs = now
+            cachedHasHeadset = try {
+              val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+              am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.any { dev ->
+                isExternalHeadsetDeviceType(dev.type)
+              } == true
+            } catch (_: Exception) {
+              cachedHasHeadset
+            }
+          }
+
+          // When on built-in loudspeaker (no earbuds/headphones), gate the mic while AI speech
+          // is playing out of USAGE_MEDIA + 340ms room-reverb tail so the AI never hears its own
+          // speaker output and interrupts itself. Full-duplex barge-in stays active on earbuds!
+          if (!cachedHasHeadset && now < speakerPlaybackEndMs.get() + 340L) {
+            emitLiveMicChunk("", 0.0)
+            continue
+          }
+
           val level = computePcm16Level(buf, read)
           val base64 = Base64.encodeToString(buf, 0, read, Base64.NO_WRAP)
           emitLiveMicChunk(base64, level)
@@ -1134,6 +1161,8 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
         .build()
 
       acquireAudioFocus("live_play", exclusive = true, forCommunication = false)
+      livePlaybackSampleRate = safeRate
+      speakerPlaybackEndMs.set(0L)
       track.play()
       liveAudioTrack = track
       promise.resolve(true)
@@ -1147,12 +1176,22 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
   fun feedLiveAudioChunk(base64Pcm: String) {
     val generation = livePlaybackGeneration.get()
     if (base64Pcm.isBlank()) return
+    // Engage speaker echo gate immediately before executor dispatch to avoid any first-frame leak
+    val immediateNow = System.currentTimeMillis()
+    if (speakerPlaybackEndMs.get() < immediateNow + 120L) {
+      speakerPlaybackEndMs.set(immediateNow + 120L)
+    }
     livePlaybackExecutor.execute {
       if (livePlaybackGeneration.get() != generation) return@execute
       val track = liveAudioTrack ?: return@execute
       try {
         val pcmBytes = Base64.decode(base64Pcm, Base64.DEFAULT)
         if (pcmBytes.isEmpty()) return@execute
+        val bytesPerMs = (livePlaybackSampleRate * 2L).coerceAtLeast(16000L)
+        val chunkDurationMs = (pcmBytes.size * 1000L) / bytesPerMs
+        val now = System.currentTimeMillis()
+        val prevEnd = speakerPlaybackEndMs.get()
+        speakerPlaybackEndMs.set(maxOf(now, prevEnd) + chunkDurationMs)
         if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
           track.play()
         }
@@ -1165,6 +1204,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
   @ReactMethod
   fun clearLiveAudioPlayback() {
     livePlaybackGeneration.incrementAndGet()
+    speakerPlaybackEndMs.set(0L)
     val track = liveAudioTrack ?: return
     try {
       track.pause()

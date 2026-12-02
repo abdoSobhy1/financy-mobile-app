@@ -480,6 +480,7 @@ export class AiLiveVoiceController {
   private status: LiveVoiceStatus = "idle";
   private isMuted = false;
   private isClosed = false;
+  private suppressTrailingAudio = false;
   private usingDirectApi = false;
   private turns: LiveTranscriptTurn[] = [];
   private activeUserTurnId: string | null = null;
@@ -798,7 +799,7 @@ export class AiLiveVoiceController {
                 realtimeInputConfig: {
                   automaticActivityDetection: {
                     disabled: false,
-                    startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+                    startOfSpeechSensitivity: "START_SENSITIVITY_LOW",
                     endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
                     prefixPaddingMs: 300,
                     silenceDurationMs: 850,
@@ -841,18 +842,22 @@ export class AiLiveVoiceController {
             const sc = msg.serverContent;
             if (sc) {
               if (sc.interrupted) {
+                this.suppressTrailingAudio = false;
                 VoicePlayerModule.clearLiveAudioPlayback?.();
                 this.activeAssistantTurnId = null;
                 this.setStatus("listening");
               }
               if (sc.inputTranscription?.text) {
+                this.suppressTrailingAudio = false;
                 this.appendTranscript("user", sc.inputTranscription.text);
               }
               if (sc.outputTranscription?.text) {
-                this.appendTranscript("assistant", sc.outputTranscription.text);
+                if (!this.suppressTrailingAudio) {
+                  this.appendTranscript("assistant", sc.outputTranscription.text);
+                }
               }
               const parts = sc.modelTurn?.parts;
-              if (Array.isArray(parts)) {
+              if (Array.isArray(parts) && !this.suppressTrailingAudio) {
                 for (const part of parts) {
                   if (part?.inlineData?.data) {
                     this.markSpeakingBurst();
@@ -861,6 +866,7 @@ export class AiLiveVoiceController {
                 }
               }
               if (sc.turnComplete) {
+                this.suppressTrailingAudio = false;
                 this.activeAssistantTurnId = null;
                 this.setStatus("listening");
               }
@@ -871,35 +877,40 @@ export class AiLiveVoiceController {
           // Hosted Worker normalized protocol
           switch (msg.type) {
             case "ready":
+              this.suppressTrailingAudio = false;
               void onSessionReady(msg.model || "gemini-live");
               break;
             case "audio":
-              if (typeof msg.data === "string" && msg.data.length > 0) {
+              if (!this.suppressTrailingAudio && typeof msg.data === "string" && msg.data.length > 0) {
                 this.markSpeakingBurst();
                 VoicePlayerModule.feedLiveAudioChunk?.(msg.data);
               }
               break;
             case "inputTranscript":
+              this.suppressTrailingAudio = false;
               if (typeof msg.text === "string") {
                 this.appendTranscript("user", msg.text);
               }
               break;
             case "outputTranscript":
-              if (typeof msg.text === "string") {
+              if (!this.suppressTrailingAudio && typeof msg.text === "string") {
                 this.appendTranscript("assistant", msg.text);
               }
               break;
             case "toolCall":
+              this.suppressTrailingAudio = false;
               if (Array.isArray(msg.functionCalls)) {
                 void this.handleToolCalls(msg.functionCalls);
               }
               break;
             case "interrupted":
+              this.suppressTrailingAudio = false;
               VoicePlayerModule.clearLiveAudioPlayback?.();
               this.activeAssistantTurnId = null;
               this.setStatus("listening");
               break;
             case "turnComplete":
+              this.suppressTrailingAudio = false;
               this.activeAssistantTurnId = null;
               this.setStatus("listening");
               break;
@@ -958,6 +969,7 @@ export class AiLiveVoiceController {
   }
 
   public interruptAi() {
+    this.suppressTrailingAudio = true;
     try {
       VoicePlayerModule?.clearLiveAudioPlayback?.();
     } catch {}
