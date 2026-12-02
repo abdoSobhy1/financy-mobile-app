@@ -560,7 +560,7 @@ class LiveVoiceOverlayService : Service() {
             val overNow = checkDismissZone(params.x, params.y)
             if (overNow != isOverDismiss) {
               isOverDismiss = overNow
-              dismissView?.setHovered(overNow)
+              dismissView?.setTargetHovered(overNow)
               view.setDismissHover(overNow)
               if (overNow) vibrateSubtle()
             }
@@ -921,7 +921,7 @@ private class DismissTargetView(context: Context) : View(context) {
     postInvalidate()
   }
 
-  fun setHovered(isHovered: Boolean) {
+  fun setTargetHovered(isHovered: Boolean) {
     if (hovered != isHovered) {
       hovered = isHovered
       postInvalidate()
