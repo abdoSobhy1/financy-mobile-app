@@ -3,6 +3,7 @@ package com.sobhy.financy
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -15,6 +16,8 @@ import android.media.audiofx.NoiseSuppressor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
@@ -72,6 +75,145 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
   private var audioModeOverridden = false
   private var usedCommunicationDeviceApi = false
 
+  // Transient Audio Focus manager (auto-pauses Spotify/YouTube/media and resumes when done)
+  private val focusLock = Any()
+  private val activeFocusHolders = mutableSetOf<String>()
+  private var audioFocusRequest: AudioFocusRequest? = null
+  private var hasLegacyAudioFocus = false
+  private var currentFocusExclusive = false
+  private val focusHandler = Handler(Looper.getMainLooper())
+  private var pendingFocusAbandonRunnable: Runnable? = null
+  private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { /* handled transiently */ }
+
+  private fun acquireAudioFocus(holder: String, exclusive: Boolean = false, forCommunication: Boolean = false) {
+    synchronized(focusLock) {
+      pendingFocusAbandonRunnable?.let { focusHandler.removeCallbacks(it) }
+      pendingFocusAbandonRunnable = null
+
+      val alreadyHeld = activeFocusHolders.isNotEmpty()
+      activeFocusHolders.add(holder)
+
+      // Only re-request if not held yet, or upgrading to exclusive focus for recording/live
+      if (alreadyHeld && (!exclusive || currentFocusExclusive)) {
+        return
+      }
+
+      try {
+        val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val gainType = if (exclusive) {
+          AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+        } else {
+          AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          audioFocusRequest?.let { prev ->
+            try {
+              am.abandonAudioFocusRequest(prev)
+            } catch (_: Exception) {
+            }
+          }
+          val attrs = AudioAttributes.Builder()
+            .setUsage(
+              if (forCommunication) AudioAttributes.USAGE_VOICE_COMMUNICATION
+              else AudioAttributes.USAGE_MEDIA
+            )
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+          val req = AudioFocusRequest.Builder(gainType)
+            .setAudioAttributes(attrs)
+            .setAcceptsDelayedFocusGain(false)
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(audioFocusChangeListener)
+            .build()
+          am.requestAudioFocus(req)
+          audioFocusRequest = req
+          currentFocusExclusive = exclusive
+        } else {
+          @Suppress("DEPRECATION")
+          am.requestAudioFocus(
+            audioFocusChangeListener,
+            if (forCommunication) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC,
+            gainType
+          )
+          hasLegacyAudioFocus = true
+          currentFocusExclusive = exclusive
+        }
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  private fun abandonAudioFocusNowLocked() {
+    pendingFocusAbandonRunnable?.let { focusHandler.removeCallbacks(it) }
+    pendingFocusAbandonRunnable = null
+    try {
+      val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+      if (am != null) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          audioFocusRequest?.let { req ->
+            try {
+              am.abandonAudioFocusRequest(req)
+            } catch (_: Exception) {
+            }
+          }
+        } else if (hasLegacyAudioFocus) {
+          @Suppress("DEPRECATION")
+          am.abandonAudioFocus(audioFocusChangeListener)
+        }
+      }
+    } catch (_: Exception) {
+    } finally {
+      audioFocusRequest = null
+      hasLegacyAudioFocus = false
+      currentFocusExclusive = false
+    }
+  }
+
+  private fun releaseAudioFocus(holder: String, graceDelayMs: Long = 0L) {
+    synchronized(focusLock) {
+      activeFocusHolders.remove(holder)
+      if (activeFocusHolders.isNotEmpty()) return
+
+      pendingFocusAbandonRunnable?.let { focusHandler.removeCallbacks(it) }
+      pendingFocusAbandonRunnable = null
+
+      if (graceDelayMs <= 0L) {
+        abandonAudioFocusNowLocked()
+      } else {
+        val runnable = Runnable {
+          synchronized(focusLock) {
+            pendingFocusAbandonRunnable = null
+            if (activeFocusHolders.isEmpty()) {
+              abandonAudioFocusNowLocked()
+            }
+          }
+        }
+        pendingFocusAbandonRunnable = runnable
+        focusHandler.postDelayed(runnable, graceDelayMs)
+      }
+    }
+  }
+
+  private fun releaseAllAudioFocusImmediately() {
+    synchronized(focusLock) {
+      activeFocusHolders.clear()
+      abandonAudioFocusNowLocked()
+    }
+  }
+
+  @ReactMethod
+  fun requestAudioFocus(forCommunication: Boolean, promise: Promise) {
+    acquireAudioFocus("external", exclusive = true, forCommunication = forCommunication)
+    promise.resolve(true)
+  }
+
+  @ReactMethod
+  fun abandonAudioFocus(promise: Promise) {
+    releaseAudioFocus("external", graceDelayMs = 0L)
+    promise.resolve(true)
+  }
+
   override fun getName(): String = "VoicePlayerModule"
 
   private fun getVoiceStorageDir(): File {
@@ -128,6 +270,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     } catch (_: Exception) {
     }
 
+    releaseAudioFocus("playback", graceDelayMs = 0L)
     resolveBlockingPromise(false)
   }
 
@@ -183,6 +326,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     cancelRecordingInternal()
 
     try {
+      acquireAudioFocus("recording", exclusive = true)
       val outFile = File(getVoiceStorageDir(), "user_voice_${System.currentTimeMillis()}.m4a")
       val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         MediaRecorder(reactContext)
@@ -233,6 +377,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     }
     recordingFile = null
     recordingStartMs = 0L
+    releaseAudioFocus("recording", graceDelayMs = 0L)
   }
 
   @ReactMethod
@@ -250,6 +395,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     recordingStartMs = 0L
 
     if (rec == null || file == null) {
+      releaseAudioFocus("recording", graceDelayMs = 0L)
       promise.reject("ERR_NO_RECORDING", "No active recording.")
       return
     }
@@ -264,6 +410,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
         rec.release()
       } catch (_: Exception) {
       }
+      releaseAudioFocus("recording", graceDelayMs = 0L)
     }
 
     if (!file.exists() || file.length() < 256L) {
@@ -323,6 +470,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
           activeFileUri = null
           isPausedState = false
         }
+        releaseAudioFocus("playback", graceDelayMs = 0L)
       }
       player.setOnErrorListener { mp, _, _ ->
         try {
@@ -334,6 +482,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
           activeFileUri = null
           isPausedState = false
         }
+        releaseAudioFocus("playback", graceDelayMs = 0L)
         true
       }
 
@@ -342,6 +491,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
       if (startPositionMs > 0 && startPositionMs < duration) {
         player.seekTo(startPositionMs)
       }
+      acquireAudioFocus("playback", exclusive = false)
       player.start()
 
       val result = Arguments.createMap()
@@ -362,6 +512,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
       if (player != null && player.isPlaying) {
         player.pause()
         isPausedState = true
+        releaseAudioFocus("playback", graceDelayMs = 0L)
       }
       val result = Arguments.createMap()
       result.putDouble("positionMs", (player?.currentPosition ?: 0).toDouble())
@@ -377,6 +528,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     try {
       val player = mediaPlayer
       if (player != null && !player.isPlaying) {
+        acquireAudioFocus("playback", exclusive = false)
         player.start()
         isPausedState = false
       }
@@ -474,6 +626,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
           isPausedState = false
         }
         cleanupTempChunkFile()
+        releaseAudioFocus("playback", graceDelayMs = 350L)
         resolveBlockingPromise(true)
       }
       player.setOnErrorListener { mp, _, _ ->
@@ -487,12 +640,14 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
           isPausedState = false
         }
         cleanupTempChunkFile()
+        releaseAudioFocus("playback", graceDelayMs = 350L)
         val p = activeBlockingPromise
         activeBlockingPromise = null
         p?.reject("ERR_AUDIO_PLAYBACK", "Failed to play AI voice chunk.")
         true
       }
       player.prepare()
+      acquireAudioFocus("playback", exclusive = false)
       player.start()
     } catch (e: Exception) {
       stopPlaybackInternal()
@@ -585,6 +740,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
           isPausedState = false
         }
         cleanupTempChunkFile()
+        releaseAudioFocus("playback", graceDelayMs = 350L)
         resolveBlockingPromise(true)
       }
       player.setOnErrorListener { mp, _, _ ->
@@ -598,12 +754,14 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
           isPausedState = false
         }
         cleanupTempChunkFile()
+        releaseAudioFocus("playback", graceDelayMs = 350L)
         val p = activeBlockingPromise
         activeBlockingPromise = null
         p?.reject("ERR_AUDIO_PLAYBACK", "Failed to play AI voice audio.")
         true
       }
       player.prepare()
+      acquireAudioFocus("playback", exclusive = false)
       player.start()
     } catch (e: Exception) {
       stopPlaybackInternal()
@@ -641,23 +799,27 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
           override fun onStart(id: String?) {}
           override fun onDone(id: String?) {
             if (id == utteranceId) {
+              releaseAudioFocus("playback", graceDelayMs = 350L)
               resolveBlockingPromise(true)
             }
           }
           @Deprecated("Deprecated in Java")
           override fun onError(id: String?) {
             if (id == utteranceId) {
+              releaseAudioFocus("playback", graceDelayMs = 350L)
               resolveBlockingPromise(false)
             }
           }
           override fun onError(id: String?, errorCode: Int) {
             if (id == utteranceId) {
+              releaseAudioFocus("playback", graceDelayMs = 350L)
               resolveBlockingPromise(false)
             }
           }
         })
 
         val params = Bundle()
+        acquireAudioFocus("playback", exclusive = false)
         engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
       } catch (e: Exception) {
         activeBlockingPromise = null
@@ -744,6 +906,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     } catch (_: Exception) {
     }
     liveAudioRecord = null
+    releaseAudioFocus("live_mic", graceDelayMs = 0L)
   }
 
   private fun isExternalHeadsetDeviceType(type: Int): Boolean {
@@ -801,6 +964,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
       } catch (_: Exception) {
       }
     }
+    releaseAudioFocus("live_play", graceDelayMs = 0L)
   }
 
   @ReactMethod
@@ -854,6 +1018,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
       liveAudioRecord = recorder
       liveMicActive.set(true)
       liveMicMuted.set(false)
+      acquireAudioFocus("live_mic", exclusive = true, forCommunication = true)
       recorder.startRecording()
 
       val thread = Thread({
@@ -988,6 +1153,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
         .setBufferSizeInBytes(bufferSize)
         .build()
 
+      acquireAudioFocus("live_play", exclusive = true, forCommunication = useVoiceCommAttributes)
       track.play()
       liveAudioTrack = track
       promise.resolve(true)
@@ -1047,6 +1213,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     cancelRecordingInternal()
     stopLiveMicInternal()
     stopLiveAudioPlaybackInternal()
+    releaseAllAudioFocusImmediately()
     try {
       tts?.shutdown()
     } catch (_: Exception) {

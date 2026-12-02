@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from "react";
+import { NativeModules, Platform } from "react-native";
 
 import { useNavigation, useRoute, RouteProp } from "@react-navigation/native";
 import { StackNavigationProp } from "@react-navigation/stack";
@@ -19,6 +20,20 @@ type VoiceInputRouteProp = RouteProp<TransactionStackParamList, "VoiceInput">;
 const SILENCE_TIMEOUT_MS = 4500;
 const INITIAL_SILENCE_TIMEOUT_MS = 10000;
 const AUDIO_END_WAIT_MS = 650;
+
+const { VoicePlayerModule } = NativeModules;
+
+function requestVoiceInputAudioFocus() {
+  if (Platform.OS === "android") {
+    VoicePlayerModule?.requestAudioFocus?.(false)?.catch?.(() => {});
+  }
+}
+
+function abandonVoiceInputAudioFocus() {
+  if (Platform.OS === "android") {
+    VoicePlayerModule?.abandonAudioFocus?.()?.catch?.(() => {});
+  }
+}
 
 function supportsAudioRecording(): boolean {
   try {
@@ -228,6 +243,7 @@ export function useVoiceInputScreen() {
 
   useSpeechRecognitionEvent("end", () => {
     setIsListening(false);
+    abandonVoiceInputAudioFocus();
     clearSilenceTimeout();
     stopAnimations();
     if (transcriptRef.current.trim() || audioUriRef.current || pendingProcessRef.current) {
@@ -285,6 +301,7 @@ export function useVoiceInputScreen() {
 
     if (transcriptRef.current.trim() || audioUriRef.current) {
       setIsListening(false);
+      abandonVoiceInputAudioFocus();
       clearSilenceTimeout();
       stopAnimations();
       scheduleProcessAfterAudioEnd();
@@ -317,6 +334,7 @@ export function useVoiceInputScreen() {
       }
     }
     setIsListening(false);
+    abandonVoiceInputAudioFocus();
     clearSilenceTimeout();
     stopAnimations();
   });
@@ -380,6 +398,7 @@ export function useVoiceInputScreen() {
       interimSegmentRef.current = "";
 
       startAnimations();
+      requestVoiceInputAudioFocus();
 
       ExpoSpeechRecognitionModule.start({
         lang: "ar-EG",
@@ -397,6 +416,7 @@ export function useVoiceInputScreen() {
       } as any);
     } catch (error) {
       console.error("[VoiceInput] Start error:", error);
+      abandonVoiceInputAudioFocus();
       stopAnimations();
       setIsListening(false);
     }
@@ -408,6 +428,7 @@ export function useVoiceInputScreen() {
       try {
         ExpoSpeechRecognitionModule.stop();
       } catch (e) { }
+      abandonVoiceInputAudioFocus();
       stopAnimations();
       clearSilenceTimeout();
       clearAudioWaitTimeout();
@@ -420,6 +441,7 @@ export function useVoiceInputScreen() {
     try {
       await ExpoSpeechRecognitionModule.stop();
     } catch (e) { }
+    abandonVoiceInputAudioFocus();
     scheduleProcessAfterAudioEnd();
   };
 
