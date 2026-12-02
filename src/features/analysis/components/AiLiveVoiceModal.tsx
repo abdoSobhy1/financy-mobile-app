@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import {
   ActivityIndicator,
   Animated,
@@ -19,9 +19,6 @@ import type {
   LiveTranscriptTurn,
   LiveVoiceStatus,
 } from "../services/aiLiveVoiceService";
-
-const GEMINI_GRADIENT = ["#4285F4", "#22D3EE", "#9B72CB", "#EC4899", "#4285F4"] as const;
-const PAUSED_GRADIENT = ["#475569", "#64748B", "#334155", "#64748B"] as const;
 
 interface AiLiveVoiceModalProps {
   visible: boolean;
@@ -45,6 +42,14 @@ interface AiLiveVoiceModalProps {
   onInterrupt: () => void;
   onRetry: () => void;
   onEndCall: () => void;
+}
+
+function hexWithAlpha(hex: string, alphaHex: string): string {
+  const clean = (hex || "").trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(clean)) {
+    return `${clean}${alphaHex}`;
+  }
+  return clean;
 }
 
 export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
@@ -76,66 +81,109 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const ringAnim = useRef(new Animated.Value(0)).current;
-  const spinAnim = useRef(new Animated.Value(0)).current;
+  const glowRiseAnim = useRef(new Animated.Value(0.35)).current;
+  const swayAnim = useRef(new Animated.Value(0)).current;
 
   const isPaused = status === "paused";
+  const isSpeaking = status === "speaking";
 
+  // Smooth horizontal sway of the luminous bottom glow inside the sphere
   useEffect(() => {
     if (!visible) return;
-    spinAnim.setValue(0);
+    swayAnim.setValue(0);
     const loop = Animated.loop(
-      Animated.timing(spinAnim, {
-        toValue: 1,
-        duration: isPaused ? 10000 : status === "speaking" ? 2200 : 4200,
-        easing: Easing.linear,
-        useNativeDriver: true,
-      }),
+      Animated.sequence([
+        Animated.timing(swayAnim, {
+          toValue: 1,
+          duration: isPaused ? 4200 : isSpeaking ? 1300 : 2400,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+        Animated.timing(swayAnim, {
+          toValue: -1,
+          duration: isPaused ? 4200 : isSpeaking ? 1300 : 2400,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+      ]),
     );
     loop.start();
     return () => loop.stop();
-  }, [visible, isPaused, status, spinAnim]);
+  }, [visible, isPaused, isSpeaking, swayAnim]);
 
+  // Voice-reactive breathing & rising glow intensity
   useEffect(() => {
     if (!visible) return;
-    if (status === "speaking" || status === "thinking") {
-      const loop = Animated.loop(
+    if (isSpeaking || status === "thinking") {
+      const pulseLoop = Animated.loop(
         Animated.sequence([
           Animated.timing(pulseAnim, {
-            toValue: status === "speaking" ? 1.16 : 1.07,
-            duration: status === "speaking" ? 380 : 650,
+            toValue: isSpeaking ? 1.1 : 1.05,
+            duration: isSpeaking ? 360 : 620,
             easing: Easing.inOut(Easing.ease),
             useNativeDriver: true,
           }),
           Animated.timing(pulseAnim, {
-            toValue: 0.96,
-            duration: status === "speaking" ? 380 : 650,
+            toValue: 0.98,
+            duration: isSpeaking ? 360 : 620,
             easing: Easing.inOut(Easing.ease),
             useNativeDriver: true,
           }),
         ]),
       );
-      loop.start();
-      return () => loop.stop();
+      const glowLoop = Animated.loop(
+        Animated.sequence([
+          Animated.timing(glowRiseAnim, {
+            toValue: isSpeaking ? 1 : 0.7,
+            duration: isSpeaking ? 340 : 600,
+            easing: Easing.inOut(Easing.ease),
+            useNativeDriver: true,
+          }),
+          Animated.timing(glowRiseAnim, {
+            toValue: isSpeaking ? 0.55 : 0.4,
+            duration: isSpeaking ? 340 : 600,
+            easing: Easing.inOut(Easing.ease),
+            useNativeDriver: true,
+          }),
+        ]),
+      );
+      pulseLoop.start();
+      glowLoop.start();
+      return () => {
+        pulseLoop.stop();
+        glowLoop.stop();
+      };
     }
 
-    const targetScale =
-      status === "listening" && !isMuted ? 1 + Math.min(0.28, micLevel * 0.36) : 1;
-    Animated.spring(pulseAnim, {
-      toValue: targetScale,
-      useNativeDriver: true,
-      speed: 24,
-      bounciness: 4,
-    }).start();
-  }, [visible, status, micLevel, isMuted, pulseAnim]);
+    const activeLevel =
+      status === "listening" && !isMuted ? Math.min(1, Math.max(0, micLevel)) : 0;
+    const targetScale = isPaused ? 0.96 : 1 + activeLevel * 0.16;
+    const targetGlow = isPaused ? 0.16 : isMuted ? 0.2 : 0.34 + activeLevel * 0.66;
+
+    Animated.parallel([
+      Animated.spring(pulseAnim, {
+        toValue: targetScale,
+        useNativeDriver: true,
+        speed: 24,
+        bounciness: 3,
+      }),
+      Animated.spring(glowRiseAnim, {
+        toValue: targetGlow,
+        useNativeDriver: true,
+        speed: 22,
+        bounciness: 2,
+      }),
+    ]).start();
+  }, [visible, status, micLevel, isMuted, isPaused, isSpeaking, pulseAnim, glowRiseAnim]);
 
   useEffect(() => {
     if (!visible) return;
-    if (status === "listening" || status === "speaking") {
+    if ((status === "listening" && !isMuted) || isSpeaking) {
       const loop = Animated.loop(
         Animated.sequence([
           Animated.timing(ringAnim, {
             toValue: 1,
-            duration: 1500,
+            duration: 1700,
             easing: Easing.out(Easing.quad),
             useNativeDriver: true,
           }),
@@ -150,7 +198,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
       return () => loop.stop();
     }
     ringAnim.setValue(0);
-  }, [visible, status, ringAnim]);
+  }, [visible, status, isMuted, isSpeaking, ringAnim]);
 
   useEffect(() => {
     if (transcriptTurns.length > 0) {
@@ -160,42 +208,76 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
     }
   }, [transcriptTurns]);
 
-  const statusMeta = (() => {
+  const statusMeta = useMemo(() => {
     switch (status) {
       case "connecting":
-        return { label: "Connecting to Gemini Live...", accent: "#4285F4" };
+        return { label: "Connecting to Live Voice...", accent: colors.primary };
       case "listening":
         return {
           label: isMuted ? "Mic muted" : "Listening — speak freely",
-          accent: isMuted ? colors.onSurfaceVariant : "#22C55E",
+          accent: isMuted ? colors.onSurfaceVariant : colors.primary,
         };
       case "speaking":
-        return { label: "Financy AI is speaking...", accent: "#22D3EE" };
+        return { label: "Financy AI is speaking...", accent: colors.tertiary || colors.primary };
       case "thinking":
-        return { label: "Checking your records...", accent: "#F59E0B" };
+        return { label: "Checking your records...", accent: colors.secondary || colors.primary };
       case "paused":
-        return { label: "Paused (idle) — tap orb to resume", accent: "#94A3B8" };
+        return { label: "Paused (idle) — tap orb to resume", accent: colors.onSurfaceVariant };
       case "error":
         return { label: "Connection interrupted", accent: colors.error };
       default:
         return { label: "Live Voice", accent: colors.primary };
     }
-  })();
+  }, [status, isMuted, colors]);
 
   const ringScale = ringAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [1, 1.58],
+    outputRange: [1, 1.52],
   });
   const ringOpacity = ringAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.35, 0],
-  });
-  const spinDeg = spinAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ["0deg", "360deg"],
+    outputRange: [0.3, 0],
   });
 
   const hasProposals = pendingProposals.length > 0;
+  const orbSize = hasProposals ? 88 : 134;
+
+  const glowTranslateY = glowRiseAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [orbSize * 0.42, -orbSize * 0.04],
+  });
+  const glowTranslateX = swayAnim.interpolate({
+    inputRange: [-1, 1],
+    outputRange: [-orbSize * 0.14, orbSize * 0.14],
+  });
+  const glowScale = glowRiseAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.92, 1.24],
+  });
+
+  // Material You luminous sphere colors (100% derived from active theme)
+  const sphereBaseColors = isDark
+    ? ([colors.surface, colors.background] as const)
+    : ([colors.surfaceVariant, colors.primaryContainer] as const);
+
+  const glowColors = isPaused
+    ? ([
+        "transparent",
+        hexWithAlpha(colors.onSurfaceVariant, "28"),
+        hexWithAlpha(colors.onSurfaceVariant, "55"),
+      ] as const)
+    : status === "error"
+      ? ([
+          "transparent",
+          hexWithAlpha(colors.error, "66"),
+          colors.error,
+        ] as const)
+      : ([
+          "transparent",
+          hexWithAlpha(colors.tertiary || colors.secondary || colors.primary, "88"),
+          hexWithAlpha(colors.primary, "DD"),
+          isDark ? colors.primary : colors.primaryContainer,
+        ] as const);
 
   return (
     <Modal
@@ -209,7 +291,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
         style={[
           styles.container,
           {
-            backgroundColor: isDark ? "#080A0F" : colors.background,
+            backgroundColor: colors.background,
             paddingTop: insets.top + 12,
             paddingBottom: Math.max(insets.bottom, 20) + 12,
           },
@@ -224,13 +306,13 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
             style={[
               styles.minimizeBtn,
               {
-                backgroundColor: isDark ? "#151B28" : colors.surfaceVariant,
+                backgroundColor: colors.surfaceVariant,
                 borderColor: colors.outlineVariant,
               },
             ]}
           >
-            <Ionicons name="chevron-down" size={18} color={colors.onBackground} />
-            <Text style={[styles.minimizeText, { color: colors.onBackground }]}>
+            <Ionicons name="chevron-down" size={18} color={colors.onSurface} />
+            <Text style={[styles.minimizeText, { color: colors.onSurface }]}>
               Minimize
             </Text>
           </TouchableOpacity>
@@ -239,13 +321,13 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
             style={[
               styles.liveBadge,
               {
-                backgroundColor: isDark ? "#121824" : colors.primaryContainer,
+                backgroundColor: colors.primaryContainer,
                 borderColor: colors.outlineVariant,
               },
             ]}
           >
             <View style={[styles.liveDot, { backgroundColor: statusMeta.accent }]} />
-            <Text style={[styles.liveBadgeText, { color: colors.onBackground }]}>
+            <Text style={[styles.liveBadgeText, { color: colors.onPrimaryContainer }]}>
               Live • {voiceName}
             </Text>
           </View>
@@ -259,90 +341,143 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
             style={[
               styles.overlayBanner,
               {
-                backgroundColor: isDark ? "#131C2E" : colors.primaryContainer,
-                borderColor: "rgba(66,133,244,0.45)",
+                backgroundColor: colors.secondaryContainer,
+                borderColor: colors.outlineVariant,
               },
             ]}
           >
-            <Ionicons name="layers-outline" size={16} color="#4285F4" />
+            <Ionicons name="layers-outline" size={16} color={colors.onSecondaryContainer} />
             <Text
               style={[
                 styles.overlayBannerText,
-                { color: isDark ? "#DBEAFE" : colors.onPrimaryContainer },
+                { color: colors.onSecondaryContainer },
               ]}
               numberOfLines={1}
             >
               Enable floating bubble over other apps
             </Text>
-            <Ionicons name="chevron-forward" size={15} color="#4285F4" />
+            <Ionicons name="chevron-forward" size={15} color={colors.onSecondaryContainer} />
           </TouchableOpacity>
         ) : null}
 
-        {/* Center Gemini Gradient Voice Orb */}
+        {/* Center Material You Luminous Voice Orb */}
         <View style={[styles.orbSection, hasProposals && styles.orbSectionCompact]}>
           <TouchableOpacity
-            onPress={isPaused ? onResume : status === "speaking" ? onInterrupt : undefined}
-            activeOpacity={isPaused ? 0.8 : 1}
-            style={[styles.orbWrapper, hasProposals && styles.orbWrapperCompact]}
+            onPress={isPaused ? onResume : isSpeaking ? onInterrupt : undefined}
+            activeOpacity={isPaused || isSpeaking ? 0.85 : 1}
+            style={[
+              styles.orbWrapper,
+              {
+                width: orbSize + 36,
+                height: orbSize + 36,
+              },
+              hasProposals && styles.orbWrapperCompact,
+            ]}
           >
             <Animated.View
               style={[
                 styles.outerRing,
-                hasProposals && styles.orbCompactSize,
                 {
+                  width: orbSize,
+                  height: orbSize,
+                  borderRadius: orbSize / 2,
                   borderColor: statusMeta.accent,
                   transform: [{ scale: ringScale }],
                   opacity: ringOpacity,
                 },
               ]}
             />
+
             <Animated.View
               style={[
-                styles.orbGradientShell,
-                hasProposals && styles.orbCompactSize,
-                { transform: [{ scale: pulseAnim }] },
+                styles.orbSphere,
+                {
+                  width: orbSize,
+                  height: orbSize,
+                  borderRadius: orbSize / 2,
+                  borderColor: hexWithAlpha(colors.primary, isDark ? "55" : "44"),
+                  shadowColor: colors.primary,
+                  transform: [{ scale: pulseAnim }],
+                },
               ]}
             >
+              {/* Deep Material You Sphere Base */}
+              <LinearGradient
+                colors={[...sphereBaseColors]}
+                start={{ x: 0.5, y: 0 }}
+                end={{ x: 0.5, y: 1 }}
+                style={styles.absFill}
+              />
+
+              {/* Bottom-Up Voice-Reactive Material You Luminous Glow */}
               <Animated.View
+                pointerEvents="none"
                 style={[
-                  styles.orbSpinBg,
-                  { transform: [{ rotate: spinDeg }] },
+                  styles.glowLayer,
+                  {
+                    width: orbSize * 1.4,
+                    height: orbSize * 1.2,
+                    left: -orbSize * 0.2,
+                    bottom: -orbSize * 0.25,
+                    transform: [
+                      { translateY: glowTranslateY },
+                      { translateX: glowTranslateX },
+                      { scale: glowScale },
+                    ],
+                  },
                 ]}
               >
                 <LinearGradient
-                  colors={isPaused ? [...PAUSED_GRADIENT] : [...GEMINI_GRADIENT]}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={styles.orbGradientFill}
+                  colors={[...glowColors]}
+                  start={{ x: 0.5, y: 0 }}
+                  end={{ x: 0.5, y: 1 }}
+                  style={styles.absFill}
                 />
               </Animated.View>
-              <View
-                style={[
-                  styles.orbInnerCore,
-                  { backgroundColor: isDark ? "#0D1322" : colors.surface },
-                ]}
-              >
-                {status === "connecting" ? (
-                  <ActivityIndicator size="large" color="#4285F4" />
-                ) : (
+
+              {/* Soft Luminous Rim Highlight at Bottom Edge */}
+              {!isPaused ? (
+                <LinearGradient
+                  colors={[
+                    "transparent",
+                    hexWithAlpha(colors.onPrimary, isDark ? "30" : "45"),
+                  ]}
+                  start={{ x: 0.5, y: 0.65 }}
+                  end={{ x: 0.5, y: 1 }}
+                  style={styles.absFill}
+                  pointerEvents="none"
+                />
+              ) : null}
+
+              {/* Minimal Center Affordance only when Connecting / Paused / Muted / Error */}
+              {status === "connecting" ? (
+                <ActivityIndicator size="large" color={colors.primary} />
+              ) : isPaused ? (
+                <View
+                  style={[
+                    styles.centerIconPill,
+                    { backgroundColor: hexWithAlpha(colors.surface, "CC") },
+                  ]}
+                >
                   <Ionicons
-                    name={
-                      isPaused
-                        ? "play"
-                        : status === "error"
-                          ? "warning-outline"
-                          : status === "speaking"
-                            ? "volume-high"
-                            : isMuted
-                              ? "mic-off"
-                              : "sparkles"
-                    }
-                    size={hasProposals ? 30 : 40}
-                    color={isPaused ? "#22C55E" : statusMeta.accent}
-                    style={isPaused ? { marginLeft: 4 } : undefined}
+                    name="play"
+                    size={hasProposals ? 22 : 30}
+                    color={colors.primary}
+                    style={{ marginLeft: 3 }}
                   />
-                )}
-              </View>
+                </View>
+              ) : status === "error" ? (
+                <Ionicons name="warning-outline" size={32} color={colors.error} />
+              ) : isMuted ? (
+                <View
+                  style={[
+                    styles.centerIconPill,
+                    { backgroundColor: hexWithAlpha(colors.errorContainer, "DD") },
+                  ]}
+                >
+                  <Ionicons name="mic-off" size={24} color={colors.onErrorContainer} />
+                </View>
+              ) : null}
             </Animated.View>
           </TouchableOpacity>
 
@@ -369,7 +504,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                 onPress={onRetry}
                 style={[styles.retryBtn, { backgroundColor: colors.error }]}
               >
-                <Text style={styles.retryBtnText}>Retry</Text>
+                <Text style={[styles.retryBtnText, { color: colors.onError }]}>Retry</Text>
               </TouchableOpacity>
             </View>
           ) : null}
@@ -387,14 +522,34 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                 const isConfirming = confirmingProposalId === item.id;
                 const badgeMeta =
                   item.kind === "delete_transaction"
-                    ? { label: "DELETE", bg: "#DC2626" }
+                    ? {
+                        label: "DELETE",
+                        bg: colors.errorContainer,
+                        fg: colors.onErrorContainer,
+                      }
                     : item.kind === "update_transaction"
-                      ? { label: "UPDATE", bg: "#2563EB" }
+                      ? {
+                          label: "UPDATE",
+                          bg: colors.secondaryContainer,
+                          fg: colors.onSecondaryContainer,
+                        }
                       : item.type === "transfer"
-                        ? { label: "TRANSFER", bg: "#0891B2" }
+                        ? {
+                            label: "TRANSFER",
+                            bg: colors.tertiaryContainer || colors.secondaryContainer,
+                            fg: colors.onTertiaryContainer || colors.onSecondaryContainer,
+                          }
                         : item.type === "income"
-                          ? { label: "INCOME", bg: "#16A34A" }
-                          : { label: "EXPENSE", bg: "#D97706" };
+                          ? {
+                              label: "INCOME",
+                              bg: colors.primaryContainer,
+                              fg: colors.onPrimaryContainer,
+                            }
+                          : {
+                              label: "EXPENSE",
+                              bg: colors.surfaceVariant,
+                              fg: colors.onSurfaceVariant,
+                            };
 
                 const amountLabel =
                   item.kind === "update_transaction" &&
@@ -421,21 +576,23 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                     style={[
                       styles.proposalCard,
                       {
-                        backgroundColor: isDark ? "#121722" : colors.surface,
-                        borderColor: "#4285F4",
+                        backgroundColor: colors.surface,
+                        borderColor: colors.primary,
                       },
                     ]}
                   >
                     <View style={styles.proposalTopRow}>
                       <View style={[styles.proposalBadge, { backgroundColor: badgeMeta.bg }]}>
-                        <Text style={styles.proposalBadgeText}>{badgeMeta.label}</Text>
+                        <Text style={[styles.proposalBadgeText, { color: badgeMeta.fg }]}>
+                          {badgeMeta.label}
+                        </Text>
                       </View>
-                      <Text style={[styles.proposalAmount, { color: colors.onBackground }]}>
+                      <Text style={[styles.proposalAmount, { color: colors.onSurface }]}>
                         {amountLabel}
                       </Text>
                     </View>
 
-                    <Text style={[styles.proposalDesc, { color: colors.onBackground }]}>
+                    <Text style={[styles.proposalDesc, { color: colors.onSurface }]}>
                       {item.description}
                     </Text>
 
@@ -451,7 +608,10 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                         disabled={isConfirming}
                         style={[
                           styles.proposalBtnSecondary,
-                          { borderColor: colors.outlineVariant },
+                          {
+                            backgroundColor: colors.surfaceVariant,
+                            borderColor: colors.outlineVariant,
+                          },
                         ]}
                       >
                         <Text
@@ -472,18 +632,43 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                           {
                             backgroundColor:
                               item.kind === "delete_transaction"
-                                ? "#DC2626"
+                                ? colors.error
                                 : colors.primary,
                             opacity: isConfirming ? 0.7 : 1,
                           },
                         ]}
                       >
                         {isConfirming ? (
-                          <ActivityIndicator size="small" color="#FFFFFF" />
+                          <ActivityIndicator
+                            size="small"
+                            color={
+                              item.kind === "delete_transaction"
+                                ? colors.onError
+                                : colors.onPrimary
+                            }
+                          />
                         ) : (
                           <>
-                            <Ionicons name="checkmark" size={16} color="#FFFFFF" />
-                            <Text style={styles.proposalBtnPrimaryText}>
+                            <Ionicons
+                              name="checkmark"
+                              size={16}
+                              color={
+                                item.kind === "delete_transaction"
+                                  ? colors.onError
+                                  : colors.onPrimary
+                              }
+                            />
+                            <Text
+                              style={[
+                                styles.proposalBtnPrimaryText,
+                                {
+                                  color:
+                                    item.kind === "delete_transaction"
+                                      ? colors.onError
+                                      : colors.onPrimary,
+                                },
+                              ]}
+                            >
                               {item.kind === "delete_transaction"
                                 ? "Confirm Delete"
                                 : "Confirm & Save"}
@@ -505,7 +690,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
             styles.captionsCard,
             hasProposals && styles.captionsCardCompact,
             {
-              backgroundColor: isDark ? "#10141D" : colors.surfaceVariant,
+              backgroundColor: colors.surface,
               borderColor: colors.outlineVariant,
             },
           ]}
@@ -529,13 +714,13 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                         color:
                           turn.role === "user"
                             ? colors.onSurfaceVariant
-                            : "#4285F4",
+                            : colors.primary,
                       },
                     ]}
                   >
                     {turn.role === "user" ? "You" : "Financy AI"}
                   </Text>
-                  <Text style={[styles.turnText, { color: colors.onBackground }]}>
+                  <Text style={[styles.turnText, { color: colors.onSurface }]}>
                     {turn.text}
                   </Text>
                 </View>
@@ -544,16 +729,21 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
           </ScrollView>
         </View>
 
-        {/* Bottom Call Controls */}
+        {/* Bottom Material You Tonal Call Controls */}
         <View style={styles.controlsRow}>
           {isPaused ? (
             <TouchableOpacity
               onPress={onResume}
               activeOpacity={0.82}
-              style={[styles.controlBtn, { backgroundColor: "#16A34A" }]}
+              style={[styles.controlBtn, { backgroundColor: colors.primary }]}
             >
-              <Ionicons name="play" size={24} color="#FFFFFF" style={{ marginLeft: 2 }} />
-              <Text style={[styles.controlLabel, { color: "#FFFFFF" }]}>
+              <Ionicons
+                name="play"
+                size={24}
+                color={colors.onPrimary}
+                style={{ marginLeft: 2 }}
+              />
+              <Text style={[styles.controlLabel, { color: colors.onPrimary }]}>
                 Resume
               </Text>
             </TouchableOpacity>
@@ -566,21 +756,19 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                 {
                   backgroundColor: isMuted
                     ? colors.errorContainer
-                    : isDark
-                      ? "#1A202E"
-                      : colors.surfaceVariant,
+                    : colors.surfaceVariant,
                 },
               ]}
             >
               <Ionicons
                 name={isMuted ? "mic-off" : "mic"}
                 size={24}
-                color={isMuted ? colors.error : colors.onBackground}
+                color={isMuted ? colors.onErrorContainer : colors.onSurface}
               />
               <Text
                 style={[
                   styles.controlLabel,
-                  { color: isMuted ? colors.error : colors.onSurfaceVariant },
+                  { color: isMuted ? colors.onErrorContainer : colors.onSurfaceVariant },
                 ]}
               >
                 {isMuted ? "Unmute" : "Mute"}
@@ -591,27 +779,31 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
           <TouchableOpacity
             onPress={onEndCall}
             activeOpacity={0.82}
-            style={[styles.endCallBtn, { backgroundColor: "#DC2626" }]}
+            style={[styles.endCallBtn, { backgroundColor: colors.error }]}
           >
             <Ionicons
               name="call"
               size={28}
-              color="#FFFFFF"
+              color={colors.onError}
               style={{ transform: [{ rotate: "135deg" }] }}
             />
           </TouchableOpacity>
 
-          {status === "speaking" ? (
+          {isSpeaking ? (
             <TouchableOpacity
               onPress={onInterrupt}
               activeOpacity={0.8}
               style={[
                 styles.controlBtn,
-                { backgroundColor: isDark ? "#1A202E" : colors.surfaceVariant },
+                { backgroundColor: colors.secondaryContainer },
               ]}
             >
-              <Ionicons name="hand-left-outline" size={23} color={colors.onBackground} />
-              <Text style={[styles.controlLabel, { color: colors.onSurfaceVariant }]}>
+              <Ionicons
+                name="hand-left-outline"
+                size={23}
+                color={colors.onSecondaryContainer}
+              />
+              <Text style={[styles.controlLabel, { color: colors.onSecondaryContainer }]}>
                 Interrupt
               </Text>
             </TouchableOpacity>
@@ -623,7 +815,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
               style={[
                 styles.controlBtn,
                 {
-                  backgroundColor: isDark ? "#1A202E" : colors.surfaceVariant,
+                  backgroundColor: colors.surfaceVariant,
                   opacity: status === "connecting" ? 0.45 : 1,
                 },
               ]}
@@ -631,7 +823,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
               <Ionicons
                 name={isPaused ? "play-outline" : "pause-outline"}
                 size={23}
-                color={colors.onBackground}
+                color={colors.onSurface}
               />
               <Text style={[styles.controlLabel, { color: colors.onSurfaceVariant }]}>
                 {isPaused ? "Resume" : "Pause"}
@@ -649,6 +841,13 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: 20,
     justifyContent: "space-between",
+  },
+  absFill: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
   },
   topBar: {
     flexDirection: "row",
@@ -692,9 +891,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
     paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 12,
-    borderWidth: 1,
+    paddingVertical: 9,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   overlayBannerText: {
     flex: 1,
@@ -710,52 +909,36 @@ const styles = StyleSheet.create({
     marginVertical: 2,
   },
   orbWrapper: {
-    width: 158,
-    height: 158,
     alignItems: "center",
     justifyContent: "center",
     marginBottom: 12,
   },
   orbWrapperCompact: {
-    width: 98,
-    height: 98,
     marginBottom: 8,
   },
   outerRing: {
     position: "absolute",
-    width: 122,
-    height: 122,
-    borderRadius: 61,
     borderWidth: 2,
   },
-  orbGradientShell: {
-    width: 122,
-    height: 122,
-    borderRadius: 61,
-    padding: 4,
+  orbSphere: {
     overflow: "hidden",
+    borderWidth: 1.5,
     alignItems: "center",
     justifyContent: "center",
+    shadowOpacity: 0.35,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 10,
   },
-  orbSpinBg: {
+  glowLayer: {
     position: "absolute",
-    width: 168,
-    height: 168,
   },
-  orbGradientFill: {
-    flex: 1,
-  },
-  orbInnerCore: {
-    flex: 1,
-    width: "100%",
-    borderRadius: 60,
+  centerIconPill: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
     alignItems: "center",
     justifyContent: "center",
-  },
-  orbCompactSize: {
-    width: 78,
-    height: 78,
-    borderRadius: 39,
   },
   statusLabel: {
     fontSize: 16.5,
@@ -784,7 +967,6 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   retryBtnText: {
-    color: "#FFFFFF",
     fontSize: 12.5,
     fontWeight: "700",
   },
@@ -815,7 +997,6 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   proposalBadgeText: {
-    color: "#FFFFFF",
     fontSize: 10,
     fontWeight: "800",
     letterSpacing: 0.4,
@@ -839,8 +1020,8 @@ const styles = StyleSheet.create({
   proposalBtnSecondary: {
     flex: 1,
     paddingVertical: 8,
-    borderRadius: 10,
-    borderWidth: 1,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -853,12 +1034,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: 5,
     paddingVertical: 8,
-    borderRadius: 10,
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
   },
   proposalBtnPrimaryText: {
-    color: "#FFFFFF",
     fontSize: 12.5,
     fontWeight: "700",
   },

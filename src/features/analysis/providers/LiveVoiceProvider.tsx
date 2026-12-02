@@ -26,6 +26,7 @@ import type {
   WalletAccount,
 } from "../../../shared/types";
 import { getActiveCurrency } from "../../../shared/utils";
+import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { useToast } from "../../../shared/ui";
 import {
   addTransaction,
@@ -150,6 +151,30 @@ function parseLocalDateForTx(dateStr?: string): Date {
 export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const dispatch = useDispatch<AppDispatch>();
   const { showSuccess, showError } = useToast();
+  const { colors, isDark } = useAppTheme();
+
+  const overlayThemePayload = useMemo(
+    () => ({
+      primary: colors.primary,
+      onPrimary: colors.onPrimary,
+      primaryContainer: colors.primaryContainer,
+      tertiary: colors.tertiary || colors.secondary || colors.primary,
+      surface: colors.surface,
+      surfaceVariant: colors.surfaceVariant,
+      onSurface: colors.onSurface,
+      onSurfaceVariant: colors.onSurfaceVariant,
+      background: colors.background,
+      outlineVariant: colors.outlineVariant,
+      error: colors.error,
+      onError: colors.onError,
+      errorContainer: colors.errorContainer,
+      onErrorContainer: colors.onErrorContainer,
+      isDark,
+    }),
+    [colors, isDark],
+  );
+  const overlayThemeRef = useRef(overlayThemePayload);
+  overlayThemeRef.current = overlayThemePayload;
 
   const transactions = useSelector(selectTransactions);
   const categories = useSelector(selectCategories);
@@ -293,6 +318,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           "connecting",
           false,
           pendingCountRef.current,
+          overlayThemeRef.current,
         );
       }
 
@@ -361,6 +387,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                   isMutedRef.current,
                   micLevelRef.current,
                   pendingCountRef.current,
+                  overlayThemeRef.current,
                 );
               }
             },
@@ -383,6 +410,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                     isMutedRef.current,
                     lvl,
                     pendingCountRef.current,
+                    overlayThemeRef.current,
                   );
                 }
               }
@@ -401,6 +429,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                     isMutedRef.current,
                     micLevelRef.current,
                     next.length,
+                    overlayThemeRef.current,
                   );
                 }
                 return next;
@@ -452,7 +481,13 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setMicLevel(0);
     setErrorMessage(null);
     if (Platform.OS === "android") {
-      LiveOverlayModule?.updateFloatingOverlay?.("paused", false, 0, pendingCountRef.current);
+      LiveOverlayModule?.updateFloatingOverlay?.(
+        "paused",
+        false,
+        0,
+        pendingCountRef.current,
+        overlayThemeRef.current,
+      );
     }
   }, []);
 
@@ -487,6 +522,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           next,
           0,
           pendingCountRef.current,
+          overlayThemeRef.current,
         );
       }
       return next;
@@ -508,6 +544,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           isMutedRef.current,
           micLevelRef.current,
           next.length,
+          overlayThemeRef.current,
         );
       }
       return next;
@@ -670,7 +707,20 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => clearInterval(timer);
   }, [isActive, status, pauseLiveSession]);
 
-  // Background / Foreground handoff for outside-app native Gemini floating bubble
+  // Sync dynamic Material You theme changes to the native overlay if active
+  useEffect(() => {
+    if (Platform.OS === "android" && isActive) {
+      LiveOverlayModule?.updateFloatingOverlay?.(
+        statusRef.current,
+        isMutedRef.current,
+        micLevelRef.current,
+        pendingCountRef.current,
+        overlayThemePayload,
+      );
+    }
+  }, [isActive, overlayThemePayload]);
+
+  // Background / Foreground handoff for outside-app native Material You floating orb
   useEffect(() => {
     const sub = AppState.addEventListener("change", (nextState) => {
       appStateRef.current = nextState;
@@ -685,6 +735,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           isMutedRef.current,
           micLevelRef.current,
           pendingCountRef.current,
+          overlayThemeRef.current,
         );
       }
     });
@@ -704,8 +755,14 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           case "toggleMute":
             toggleMute();
             break;
+          case "pause":
+            void pauseLiveSession();
+            break;
           case "resume":
             void resumeLiveSession();
+            break;
+          case "interrupt":
+            interruptAi();
             break;
           case "end":
             void endLiveSession();
@@ -714,7 +771,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       },
     );
     return () => sub.remove();
-  }, [endLiveSession, expandLiveSession, resumeLiveSession, toggleMute]);
+  }, [endLiveSession, expandLiveSession, interruptAi, pauseLiveSession, resumeLiveSession, toggleMute]);
 
   useEffect(() => {
     return () => {
@@ -789,7 +846,9 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           pendingProposalCount={pendingProposals.length}
           onExpand={expandLiveSession}
           onToggleMute={toggleMute}
+          onPause={pauseLiveSession}
           onResume={resumeLiveSession}
+          onInterrupt={interruptAi}
           onEndCall={endLiveSession}
         />
       ) : null}

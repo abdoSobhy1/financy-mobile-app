@@ -11,6 +11,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.uimanager.ViewManager
 
 class LiveOverlayModule(private val reactContext: ReactApplicationContext) :
@@ -50,12 +51,39 @@ class LiveOverlayModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
+  private fun putThemeExtras(intent: Intent, theme: ReadableMap?) {
+    if (theme == null) return
+    fun putStr(key: String, extraKey: String) {
+      if (theme.hasKey(key) && !theme.isNull(key)) {
+        theme.getString(key)?.let { intent.putExtra(extraKey, it) }
+      }
+    }
+    putStr("primary", LiveVoiceOverlayService.EXTRA_THEME_PRIMARY)
+    putStr("onPrimary", LiveVoiceOverlayService.EXTRA_THEME_ON_PRIMARY)
+    putStr("primaryContainer", LiveVoiceOverlayService.EXTRA_THEME_PRIMARY_CONTAINER)
+    putStr("tertiary", LiveVoiceOverlayService.EXTRA_THEME_TERTIARY)
+    putStr("surface", LiveVoiceOverlayService.EXTRA_THEME_SURFACE)
+    putStr("surfaceVariant", LiveVoiceOverlayService.EXTRA_THEME_SURFACE_VARIANT)
+    putStr("onSurface", LiveVoiceOverlayService.EXTRA_THEME_ON_SURFACE)
+    putStr("onSurfaceVariant", LiveVoiceOverlayService.EXTRA_THEME_ON_SURFACE_VARIANT)
+    putStr("background", LiveVoiceOverlayService.EXTRA_THEME_BACKGROUND)
+    putStr("outlineVariant", LiveVoiceOverlayService.EXTRA_THEME_OUTLINE_VARIANT)
+    putStr("error", LiveVoiceOverlayService.EXTRA_THEME_ERROR)
+    putStr("onError", LiveVoiceOverlayService.EXTRA_THEME_ON_ERROR)
+    putStr("errorContainer", LiveVoiceOverlayService.EXTRA_THEME_ERROR_CONTAINER)
+    putStr("onErrorContainer", LiveVoiceOverlayService.EXTRA_THEME_ON_ERROR_CONTAINER)
+    if (theme.hasKey("isDark") && !theme.isNull("isDark")) {
+      intent.putExtra(LiveVoiceOverlayService.EXTRA_THEME_IS_DARK, theme.getBoolean("isDark"))
+    }
+  }
+
   private fun dispatchServiceAction(
     action: String,
     status: String? = null,
     isMuted: Boolean? = null,
     level: Double? = null,
     pendingCount: Int? = null,
+    theme: ReadableMap? = null,
     startForegroundService: Boolean = false
   ) {
     try {
@@ -65,6 +93,7 @@ class LiveOverlayModule(private val reactContext: ReactApplicationContext) :
         isMuted?.let { putExtra(LiveVoiceOverlayService.EXTRA_MUTED, it) }
         level?.let { putExtra(LiveVoiceOverlayService.EXTRA_LEVEL, it.toFloat()) }
         pendingCount?.let { putExtra(LiveVoiceOverlayService.EXTRA_PENDING_COUNT, it) }
+        putThemeExtras(this, theme)
       }
       if (startForegroundService) {
         ContextCompat.startForegroundService(reactContext, intent)
@@ -76,36 +105,51 @@ class LiveOverlayModule(private val reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
-  fun startForegroundSession(status: String, isMuted: Boolean, pendingCount: Int) {
+  fun startForegroundSession(status: String, isMuted: Boolean, pendingCount: Int, theme: ReadableMap?) {
     dispatchServiceAction(
       action = LiveVoiceOverlayService.ACTION_START_FOREGROUND,
       status = status,
       isMuted = isMuted,
       pendingCount = pendingCount,
+      theme = theme,
       startForegroundService = true
     )
   }
 
   @ReactMethod
-  fun showFloatingOverlay(status: String, isMuted: Boolean, level: Double, pendingCount: Int) {
+  fun showFloatingOverlay(
+    status: String,
+    isMuted: Boolean,
+    level: Double,
+    pendingCount: Int,
+    theme: ReadableMap?
+  ) {
     dispatchServiceAction(
       action = LiveVoiceOverlayService.ACTION_SHOW_OVERLAY,
       status = status,
       isMuted = isMuted,
       level = level,
       pendingCount = pendingCount,
+      theme = theme,
       startForegroundService = true
     )
   }
 
   @ReactMethod
-  fun updateFloatingOverlay(status: String, isMuted: Boolean, level: Double, pendingCount: Int) {
+  fun updateFloatingOverlay(
+    status: String,
+    isMuted: Boolean,
+    level: Double,
+    pendingCount: Int,
+    theme: ReadableMap?
+  ) {
     dispatchServiceAction(
       action = LiveVoiceOverlayService.ACTION_UPDATE,
       status = status,
       isMuted = isMuted,
       level = level,
       pendingCount = pendingCount,
+      theme = theme,
       startForegroundService = false
     )
   }
