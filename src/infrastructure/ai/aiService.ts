@@ -197,7 +197,7 @@ function buildGeminiGenerationConfig(model: string, includeThinking = true): Rec
   if (includeThinking) {
     if (model.startsWith("gemini-3")) {
       generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
-    } else if (model.startsWith("gemini-2.5")) {
+    } else if (model.startsWith("gemini-2.5-flash")) {
       generationConfig.thinkingConfig = { thinkingBudget: 0 };
     }
   }
@@ -1345,7 +1345,7 @@ async function streamDirectGeminiConversation(
   if (includeThinking) {
     if (model.startsWith("gemini-3")) {
       generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
-    } else if (model.startsWith("gemini-2.5")) {
+    } else if (model.startsWith("gemini-2.5-flash")) {
       generationConfig.thinkingConfig = { thinkingBudget: 0 };
     }
   }
@@ -1457,6 +1457,8 @@ export async function streamConversationAIResponse(
   options: {
     onChunk: (delta: string) => void;
     audioInput?: PreparedAudio;
+    preferredModel?: string;
+    onModelResolved?: (model: string) => void;
   },
 ): Promise<string> {
   const online = await isOnline();
@@ -1476,7 +1478,13 @@ export async function streamConversationAIResponse(
   const apiKey = config.apiKey ? config.apiKey.trim() : "";
 
   if (config.provider === "gemini") {
-    const preferredModel = config.model ? config.model.toLowerCase().trim() : "gemini-3.6-flash";
+    const requestedOverride =
+      options.preferredModel && options.preferredModel !== "auto"
+        ? options.preferredModel.toLowerCase().trim()
+        : "";
+    const preferredModel =
+      requestedOverride ||
+      (config.model ? config.model.toLowerCase().trim() : "gemini-3.6-flash");
     const candidateModels = await getAvailableGeminiModels(preferredModel);
     if (candidateModels.length === 0) {
       throw new Error(
@@ -1532,6 +1540,7 @@ export async function streamConversationAIResponse(
         );
         if (result.text) {
           await recordModelSuccess(model);
+          options.onModelResolved?.(model);
           return result.text;
         }
         if (result.rateLimited) {
@@ -1561,6 +1570,7 @@ export async function streamConversationAIResponse(
         throw new Error(`Empty response from ${usedModel}`);
       }
       await recordModelSuccess(usedModel);
+      options.onModelResolved?.(usedModel);
       return response.text;
     } catch (err: any) {
       if (Array.isArray(err.details?.rateLimitedModels)) {
@@ -1666,36 +1676,12 @@ export async function synthesizeSpeechWithGemini(
 }
 
 const FALLBACK_FULL_GEMINI_VOICES: HostedGeminiVoiceOption[] = [
-  { name: "Kore", label: "Kore", style: "Clear", gender: "F" },
-  { name: "Aoede", label: "Aoede", style: "Warm", gender: "F" },
-  { name: "Zephyr", label: "Zephyr", style: "Bright", gender: "F" },
-  { name: "Leda", label: "Leda", style: "Soft", gender: "F" },
-  { name: "Puck", label: "Puck", style: "Upbeat", gender: "M" },
-  { name: "Charon", label: "Charon", style: "Calm", gender: "M" },
-  { name: "Orus", label: "Orus", style: "Confident", gender: "M" },
-  { name: "Fenrir", label: "Fenrir", style: "Deep", gender: "M" },
-  { name: "Callirrhoe", label: "Callirrhoe", style: "Easy", gender: "F" },
-  { name: "Autonoe", label: "Autonoe", style: "Bright", gender: "F" },
-  { name: "Enceladus", label: "Enceladus", style: "Breathy", gender: "M" },
-  { name: "Iapetus", label: "Iapetus", style: "Clear", gender: "M" },
-  { name: "Umbriel", label: "Umbriel", style: "Easy", gender: "M" },
-  { name: "Algieba", label: "Algieba", style: "Smooth", gender: "M" },
-  { name: "Despina", label: "Despina", style: "Smooth", gender: "F" },
-  { name: "Erinome", label: "Erinome", style: "Clear", gender: "F" },
-  { name: "Algenib", label: "Algenib", style: "Gravelly", gender: "M" },
-  { name: "Rasalgethi", label: "Rasalgethi", style: "Informed", gender: "M" },
-  { name: "Laomedeia", label: "Laomedeia", style: "Upbeat", gender: "F" },
-  { name: "Achernar", label: "Achernar", style: "Soft", gender: "F" },
-  { name: "Alnilam", label: "Alnilam", style: "Firm", gender: "M" },
-  { name: "Schedar", label: "Schedar", style: "Even", gender: "M" },
-  { name: "Gacrux", label: "Gacrux", style: "Mature", gender: "F" },
-  { name: "Pulcherrima", label: "Pulcherrima", style: "Forward", gender: "F" },
-  { name: "Achird", label: "Achird", style: "Friendly", gender: "M" },
-  { name: "Zubenelgenubi", label: "Zubenelgenubi", style: "Casual", gender: "M" },
-  { name: "Vindemiatrix", label: "Vindemiatrix", style: "Gentle", gender: "F" },
-  { name: "Sadachbia", label: "Sadachbia", style: "Lively", gender: "M" },
-  { name: "Sadaltager", label: "Sadaltager", style: "Wise", gender: "M" },
-  { name: "Sulafat", label: "Sulafat", style: "Warm", gender: "F" },
+  { name: "Kore", label: "Kore", style: "Clear & Natural", gender: "F" },
+  { name: "Aoede", label: "Aoede", style: "Warm & Friendly", gender: "F" },
+  { name: "Sulafat", label: "Sulafat", style: "Soft & Conversational", gender: "F" },
+  { name: "Puck", label: "Puck", style: "Upbeat & Lively", gender: "M" },
+  { name: "Charon", label: "Charon", style: "Calm & Steady", gender: "M" },
+  { name: "Orus", label: "Orus", style: "Confident & Deep", gender: "M" },
 ];
 
 export async function fetchAvailableGeminiVoices(): Promise<HostedGeminiVoicesResponse> {

@@ -38,6 +38,14 @@ export interface ModelQuotaMeta {
 }
 
 export const GEMINI_MODEL_METADATA: Record<string, ModelQuotaMeta> = {
+  "gemini-2.5-pro": {
+    name: "gemini-2.5-pro",
+    label: "Gemini 2.5 Pro",
+    rpm: 5,
+    rpd: 25,
+    tpm: "250K",
+    isGenerous: false,
+  },
   "gemini-3.6-flash": {
     name: "gemini-3.6-flash",
     label: "Gemini 3.6 Flash",

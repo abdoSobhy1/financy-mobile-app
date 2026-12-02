@@ -9,8 +9,8 @@ import type { AiAnalysisLanguage } from "./aiAnalysisService";
 
 const VOICE_REPLY_PREF_KEY = "@financy_ai_voice_reply_enabled_v1";
 const VOICE_NAME_PREF_KEY = "@financy_ai_voice_name_v1";
-const VOICE_CATALOG_CACHE_KEY = "@financy_ai_voice_catalog_v1";
-const VOICE_CATALOG_LAST_CHECK_KEY = "@financy_ai_voice_catalog_checked_at_v1";
+const VOICE_CATALOG_CACHE_KEY = "@financy_ai_voice_catalog_v2";
+const VOICE_CATALOG_LAST_CHECK_KEY = "@financy_ai_voice_catalog_checked_at_v2";
 const VOICE_SAMPLE_CACHE_KEY = "@financy_ai_voice_sample_cache_v1";
 const VOICE_CATALOG_CHECK_TTL_MS = 7 * 24 * 60 * 60 * 1000; // Check once per week
 
@@ -27,15 +27,14 @@ export interface AiVoiceOption {
   gender: "F" | "M";
 }
 
+// Curated bilingual Gemini TTS voices that sound natural in both Egyptian Arabic & English
 export const AI_VOICE_OPTIONS: AiVoiceOption[] = [
-  { name: "Kore", label: "Kore", style: "Clear", gender: "F" },
-  { name: "Aoede", label: "Aoede", style: "Warm", gender: "F" },
-  { name: "Zephyr", label: "Zephyr", style: "Bright", gender: "F" },
-  { name: "Leda", label: "Leda", style: "Soft", gender: "F" },
-  { name: "Puck", label: "Puck", style: "Upbeat", gender: "M" },
-  { name: "Charon", label: "Charon", style: "Calm", gender: "M" },
-  { name: "Orus", label: "Orus", style: "Confident", gender: "M" },
-  { name: "Fenrir", label: "Fenrir", style: "Deep", gender: "M" },
+  { name: "Kore", label: "Kore", style: "Clear & Natural", gender: "F" },
+  { name: "Aoede", label: "Aoede", style: "Warm & Friendly", gender: "F" },
+  { name: "Sulafat", label: "Sulafat", style: "Soft & Conversational", gender: "F" },
+  { name: "Puck", label: "Puck", style: "Upbeat & Lively", gender: "M" },
+  { name: "Charon", label: "Charon", style: "Calm & Steady", gender: "M" },
+  { name: "Orus", label: "Orus", style: "Confident & Deep", gender: "M" },
 ];
 
 export const DEFAULT_AI_VOICE_NAME = "Kore";
@@ -513,6 +512,15 @@ export async function stopAiSpeech(): Promise<void> {
  *   so the user can replay, pause, and seek forward/backward anytime!
  * - Falls back seamlessly to Android native TTS if Gemini TTS is unavailable.
  */
+function resolveSpeechLanguage(
+  text: string,
+  fallback: AiAnalysisLanguage,
+): AiAnalysisLanguage {
+  if (/[\u0600-\u06FF]/.test(text)) return "ar";
+  if (/[a-zA-Z]/.test(text)) return "en";
+  return fallback;
+}
+
 export async function speakAiReplyProgressively(
   rawText: string,
   language: AiAnalysisLanguage = "ar",
@@ -538,8 +546,11 @@ export async function speakAiReplyProgressively(
   }
 
   const fullClean = chunks.join(" ");
-  const isArabic = /[\u0600-\u06FF]/.test(fullClean) || language === "ar";
-  const resolvedLang: AiAnalysisLanguage = isArabic ? "ar" : "en";
+  const resolvedLang: AiAnalysisLanguage = resolveSpeechLanguage(
+    fullClean,
+    language,
+  );
+  const isArabic = resolvedLang === "ar";
 
   try {
     // Kick off prefetching of chunks (sliding window of 2 ahead) while playing chunk i immediately
@@ -667,8 +678,7 @@ export function createLiveVoiceStreamer(
     if (cancelled || !player) return;
     const clean = stripMarkdownForSpeech(rawChunk);
     if (!clean || clean.length < 3) return;
-    const isArabic = /[\u0600-\u06FF]/.test(clean) || language === "ar";
-    const resolvedLang: AiAnalysisLanguage = isArabic ? "ar" : "en";
+    const resolvedLang = resolveSpeechLanguage(clean, language);
     const fetchPromise = synthesizeSpeechWithGemini(
       clean,
       resolvedLang,
@@ -780,9 +790,9 @@ export function createLiveVoiceStreamer(
         } else if (playedCount === 0 && fullVisibleText.trim()) {
           // If Gemini TTS failed completely, fall back to Android TTS
           const clean = stripMarkdownForSpeech(fullVisibleText);
-          const isArabic = /[\u0600-\u06FF]/.test(clean) || language === "ar";
+          const fallbackLang = resolveSpeechLanguage(clean, language);
           callbacks.onChunkStarted?.(0);
-          await player.speakText(clean, isArabic ? "ar-EG" : "en-US").catch(() => {});
+          await player.speakText(clean, fallbackLang === "ar" ? "ar-EG" : "en-US").catch(() => {});
         }
         callbacks.onPlaybackDone?.();
       } else {

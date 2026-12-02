@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   ActivityIndicator,
   StyleSheet,
@@ -8,6 +8,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { formatCurrency } from "../../../shared/utils";
 import type { AiChatMessage } from "../services/aiChatService";
 import { FormattedAiText } from "./FormattedAiText";
 import { VoiceNotePlayer } from "./VoiceNotePlayer";
@@ -21,12 +22,15 @@ interface AiChatBubbleProps {
   isStreamingVoice?: boolean;
   isPlayingAudio?: boolean;
   isLoadingSpeech?: boolean;
+  isConfirmingProposal?: boolean;
   playbackPositionMs?: number;
   playbackDurationMs?: number;
   onTogglePlayVoice?: (message: AiChatMessage) => void;
   onSeekVoice?: (message: AiChatMessage, positionMs: number) => void;
   onSkipVoice?: (message: AiChatMessage, deltaMs: number) => void;
   onRetry?: (message: AiChatMessage) => void;
+  onConfirmProposal?: (messageId: string, selectedActionIds: string[]) => void;
+  onCancelProposal?: (messageId: string) => void;
   onSelectFollowUp: (prompt: string) => void;
 }
 
@@ -43,15 +47,18 @@ export function AiChatBubble({
   isStreamingVoice = false,
   isPlayingAudio = false,
   isLoadingSpeech = false,
+  isConfirmingProposal = false,
   playbackPositionMs = 0,
   playbackDurationMs = 0,
   onTogglePlayVoice,
   onSeekVoice,
   onSkipVoice,
   onRetry,
+  onConfirmProposal,
+  onCancelProposal,
   onSelectFollowUp,
 }: AiChatBubbleProps) {
-  const { colors } = useAppTheme();
+  const { colors, isDark, categoryPalette } = useAppTheme();
   const isUser = message.role === "user";
   const hasVoicePlayer = Boolean(
     message.audioUri || message.isVoiceMessage || isStreamingVoice,
@@ -59,6 +66,22 @@ export function AiChatBubble({
 
   // User voice bubbles start with transcript collapsed; AI voice bubbles show transcript open (collapsible anytime)
   const [transcriptExpanded, setTranscriptExpanded] = useState(!isUser);
+  const [deselectedActionIds, setDeselectedActionIds] = useState<string[]>([]);
+
+  const selectedActionIds = useMemo(() => {
+    const actions = message.proposedActions || [];
+    if (deselectedActionIds.length === 0) return actions.map((a) => a.id);
+    const deselected = new Set(deselectedActionIds);
+    return actions.filter((a) => !deselected.has(a.id)).map((a) => a.id);
+  }, [message.proposedActions, deselectedActionIds]);
+
+  const toggleActionSelection = (actionId: string) => {
+    setDeselectedActionIds((prev) =>
+      prev.includes(actionId)
+        ? prev.filter((id) => id !== actionId)
+        : [...prev, actionId],
+    );
+  };
 
   const isRtl = containsArabic(message.text) || message.language === "ar";
   const textAlign = isRtl ? "right" : "left";
@@ -450,6 +473,257 @@ export function AiChatBubble({
               ))}
             </View>
           ) : null}
+
+          {/* Human-in-the-loop Database Write Proposal Card */}
+          {message.proposedActions && message.proposedActions.length > 0 ? (
+            <View
+              style={[
+                styles.proposalCard,
+                {
+                  backgroundColor: colors.surfaceVariant,
+                  borderColor:
+                    message.proposalStatus === "confirmed"
+                      ? isDark
+                        ? categoryPalette.green.iconDark
+                        : categoryPalette.green.iconLight
+                      : colors.outlineVariant,
+                },
+              ]}
+            >
+              <View style={styles.proposalHeader}>
+                <View style={styles.proposalHeaderLeft}>
+                  <Ionicons
+                    name={
+                      message.proposalStatus === "confirmed"
+                        ? "checkmark-circle"
+                        : message.proposalStatus === "cancelled"
+                          ? "close-circle-outline"
+                          : "receipt-outline"
+                    }
+                    size={15}
+                    color={
+                      message.proposalStatus === "confirmed"
+                        ? isDark
+                          ? categoryPalette.green.iconDark
+                          : categoryPalette.green.iconLight
+                        : colors.primary
+                    }
+                  />
+                  <Text
+                    style={[
+                      styles.proposalHeaderTitle,
+                      { color: colors.onBackground },
+                    ]}
+                  >
+                    {message.proposalStatus === "confirmed"
+                      ? `Saved ${message.savedCount ?? message.proposedActions.length} ${
+                          (message.savedCount ?? message.proposedActions.length) === 1
+                            ? "entry"
+                            : "entries"
+                        }`
+                      : message.proposalStatus === "cancelled"
+                        ? "Proposal cancelled"
+                        : `Review & Confirm (${message.proposedActions.length})`}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.proposalItemsList}>
+                {message.proposedActions.map((act) => {
+                  const isPending =
+                    !message.proposalStatus ||
+                    message.proposalStatus === "pending";
+                  const isIncluded = selectedActionIds.includes(act.id);
+                  const typeColor =
+                    act.type === "income"
+                      ? isDark
+                        ? categoryPalette.green.iconDark
+                        : categoryPalette.green.iconLight
+                      : act.type === "transfer"
+                        ? isDark
+                          ? categoryPalette.blue.iconDark
+                          : categoryPalette.blue.iconLight
+                        : isDark
+                          ? categoryPalette.red.iconDark
+                          : categoryPalette.red.iconLight;
+                  const typeBg =
+                    act.type === "income"
+                      ? isDark
+                        ? categoryPalette.green.dark
+                        : categoryPalette.green.light
+                      : act.type === "transfer"
+                        ? isDark
+                          ? categoryPalette.blue.dark
+                          : categoryPalette.blue.light
+                        : isDark
+                          ? categoryPalette.red.dark
+                          : categoryPalette.red.light;
+                  const metaLine =
+                    act.type === "transfer"
+                      ? `${act.accountName} → ${act.toAccountName || ""} · ${act.date}`
+                      : `${act.categoryName || "General"} · ${act.accountName} · ${act.date}`;
+
+                  return (
+                    <TouchableOpacity
+                      key={act.id}
+                      disabled={!isPending || message.proposedActions!.length <= 1}
+                      onPress={() => toggleActionSelection(act.id)}
+                      activeOpacity={0.78}
+                      style={[
+                        styles.proposalItemRow,
+                        {
+                          backgroundColor: colors.surface,
+                          borderColor: colors.outlineVariant,
+                          opacity: isPending && !isIncluded ? 0.45 : 1,
+                        },
+                      ]}
+                    >
+                      {isPending && message.proposedActions!.length > 1 ? (
+                        <Ionicons
+                          name={isIncluded ? "checkbox" : "square-outline"}
+                          size={18}
+                          color={
+                            isIncluded
+                              ? colors.primary
+                              : colors.onSurfaceVariant
+                          }
+                        />
+                      ) : null}
+
+                      <View style={styles.proposalItemMain}>
+                        <View style={styles.proposalItemTop}>
+                          <Text
+                            style={[
+                              styles.proposalItemDesc,
+                              { color: colors.onBackground },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {act.description}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.proposalItemAmount,
+                              { color: typeColor },
+                            ]}
+                          >
+                            {act.type === "income"
+                              ? "+"
+                              : act.type === "expense"
+                                ? "-"
+                                : ""}
+                            {formatCurrency(act.amount)}
+                          </Text>
+                        </View>
+
+                        <View style={styles.proposalItemBottom}>
+                          <View
+                            style={[
+                              styles.proposalTypePill,
+                              { backgroundColor: typeBg },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.proposalTypePillText,
+                                { color: typeColor },
+                              ]}
+                            >
+                              {act.type === "income"
+                                ? "Income"
+                                : act.type === "transfer"
+                                  ? "Transfer"
+                                  : "Expense"}
+                            </Text>
+                          </View>
+                          <Text
+                            style={[
+                              styles.proposalItemMeta,
+                              { color: colors.onSurfaceVariant },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {metaLine}
+                          </Text>
+                        </View>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              {(!message.proposalStatus ||
+                message.proposalStatus === "pending") &&
+              onConfirmProposal &&
+              onCancelProposal ? (
+                <View style={styles.proposalButtonsRow}>
+                  <TouchableOpacity
+                    onPress={() => onCancelProposal(message.id)}
+                    disabled={isConfirmingProposal}
+                    activeOpacity={0.78}
+                    style={[
+                      styles.proposalCancelBtn,
+                      {
+                        borderColor: colors.outlineVariant,
+                        backgroundColor: colors.surface,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.proposalCancelText,
+                        { color: colors.onSurfaceVariant },
+                      ]}
+                    >
+                      Cancel
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={() =>
+                      onConfirmProposal(message.id, selectedActionIds)
+                    }
+                    disabled={
+                      isConfirmingProposal || selectedActionIds.length === 0
+                    }
+                    activeOpacity={0.82}
+                    style={[
+                      styles.proposalConfirmBtn,
+                      {
+                        backgroundColor: colors.primary,
+                        opacity:
+                          isConfirmingProposal || selectedActionIds.length === 0
+                            ? 0.55
+                            : 1,
+                      },
+                    ]}
+                  >
+                    {isConfirmingProposal ? (
+                      <ActivityIndicator size={14} color={colors.onPrimary} />
+                    ) : (
+                      <Ionicons
+                        name="checkmark"
+                        size={15}
+                        color={colors.onPrimary}
+                      />
+                    )}
+                    <Text
+                      style={[
+                        styles.proposalConfirmText,
+                        { color: colors.onPrimary },
+                      ]}
+                    >
+                      {isConfirmingProposal
+                        ? "Saving..."
+                        : selectedActionIds.length > 1
+                          ? `Confirm & Save (${selectedActionIds.length})`
+                          : "Confirm & Save"}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
         </View>
 
         {showFollowUps && message.followUps && message.followUps.length > 0 ? (
@@ -667,6 +941,108 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: "700",
     marginTop: 1,
+  },
+  proposalCard: {
+    marginTop: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 11,
+    gap: 9,
+  },
+  proposalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  proposalHeaderLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  proposalHeaderTitle: {
+    fontSize: 12.5,
+    fontWeight: "700",
+  },
+  proposalItemsList: {
+    gap: 7,
+  },
+  proposalItemRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+  },
+  proposalItemMain: {
+    flex: 1,
+    gap: 4,
+  },
+  proposalItemTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  proposalItemDesc: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: "700",
+  },
+  proposalItemAmount: {
+    fontSize: 13.5,
+    fontWeight: "800",
+  },
+  proposalItemBottom: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  proposalTypePill: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  proposalTypePillText: {
+    fontSize: 10,
+    fontWeight: "700",
+  },
+  proposalItemMeta: {
+    flex: 1,
+    fontSize: 11.5,
+  },
+  proposalButtonsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginTop: 2,
+  },
+  proposalCancelBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  proposalCancelText: {
+    fontSize: 12.5,
+    fontWeight: "600",
+  },
+  proposalConfirmBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 12,
+  },
+  proposalConfirmText: {
+    fontSize: 12.5,
+    fontWeight: "700",
   },
   followUpsWrap: {
     gap: 8,

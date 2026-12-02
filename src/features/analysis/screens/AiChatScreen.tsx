@@ -27,6 +27,8 @@ import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { AiChatBubble } from "../components/AiChatBubble";
 import { AiChatDrawer } from "../components/AiChatDrawer";
+import { AiModelPickerModal } from "../components/AiModelPickerModal";
+import { AiVoicePickerModal } from "../components/AiVoicePickerModal";
 import { useAiChatScreen } from "../hooks/useAiChatScreen";
 
 function formatRecTime(seconds: number): string {
@@ -40,7 +42,6 @@ export const AiChatScreen: React.FC = () => {
     periodFilter,
     setPeriodFilter,
     language,
-    setLanguage,
     includeSecretVaults,
     toggleIncludeSecretVaults,
     hasSecretWallets,
@@ -49,6 +50,18 @@ export const AiChatScreen: React.FC = () => {
     messages,
     showDrawer,
     setShowDrawer,
+    showVoicePicker,
+    setShowVoicePicker,
+    handleCloseVoicePicker,
+    showModelPicker,
+    setShowModelPicker,
+    selectedModelId,
+    selectedModelLabel,
+    modelChoices,
+    handleSelectModel,
+    confirmingProposalMessageId,
+    handleConfirmProposedActions,
+    handleCancelProposedActions,
     quotaSummary,
     inputText,
     setInputText,
@@ -186,6 +199,7 @@ export const AiChatScreen: React.FC = () => {
   const chatAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: drawerProgress.value * drawerWidth }],
     borderRadius: drawerProgress.value * 26,
+    borderLeftWidth: drawerProgress.value > 0.01 ? StyleSheet.hairlineWidth : 0,
   }));
 
   const scrimAnimatedStyle = useAnimatedStyle(() => ({
@@ -227,16 +241,14 @@ export const AiChatScreen: React.FC = () => {
             sessions={sessions}
             activeSessionId={activeSessionId}
             periodFilter={periodFilter}
-            language={language}
             quota={quotaSummary}
-            voiceOptions={voiceOptions}
-            cachedSampleKeys={cachedSampleKeys}
             selectedVoiceName={selectedVoiceName}
-            previewingVoiceName={previewingVoiceName}
+            selectedModelLabel={selectedModelLabel}
             onClose={() => animateDrawer(false)}
             onSelectSession={handleSelectSession}
             onSelectPeriod={setPeriodFilter}
-            onSelectVoice={handleSelectVoice}
+            onOpenVoicePicker={() => setShowVoicePicker(true)}
+            onOpenModelPicker={() => setShowModelPicker(true)}
             onNewChat={handleNewChat}
             onDeleteSession={handleDeleteSession}
             onClearAll={handleClearAllSessions}
@@ -309,59 +321,39 @@ export const AiChatScreen: React.FC = () => {
             </View>
 
             <View style={styles.headerActions}>
-              {/* AI Reply Language Switcher (AR default / EN) */}
-              <View
+              {/* Model Switcher Pill */}
+              <TouchableOpacity
+                onPress={() => setShowModelPicker(true)}
+                activeOpacity={0.78}
+                accessibilityLabel="Switch AI model"
                 style={[
-                  styles.langSwitch,
+                  styles.modelChipBtn,
                   {
                     backgroundColor: colors.surfaceVariant,
                     borderColor: colors.outlineVariant,
                   },
                 ]}
               >
-                <TouchableOpacity
-                  onPress={() => setLanguage("ar")}
+                <Ionicons
+                  name="sparkles-outline"
+                  size={13}
+                  color={colors.primary}
+                />
+                <Text
                   style={[
-                    styles.langBtn,
-                    language === "ar" && { backgroundColor: colors.primary },
+                    styles.modelChipText,
+                    { color: colors.onBackground },
                   ]}
+                  numberOfLines={1}
                 >
-                  <Text
-                    style={[
-                      styles.langText,
-                      {
-                        color:
-                          language === "ar"
-                            ? colors.onPrimary
-                            : colors.onSurfaceVariant,
-                      },
-                    ]}
-                  >
-                    AR
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => setLanguage("en")}
-                  style={[
-                    styles.langBtn,
-                    language === "en" && { backgroundColor: colors.primary },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.langText,
-                      {
-                        color:
-                          language === "en"
-                            ? colors.onPrimary
-                            : colors.onSurfaceVariant,
-                      },
-                    ]}
-                  >
-                    EN
-                  </Text>
-                </TouchableOpacity>
-              </View>
+                  {selectedModelLabel}
+                </Text>
+                <Ionicons
+                  name="chevron-down"
+                  size={13}
+                  color={colors.onSurfaceVariant}
+                />
+              </TouchableOpacity>
 
               {/* New Chat Button */}
               <TouchableOpacity
@@ -518,6 +510,9 @@ export const AiChatScreen: React.FC = () => {
                     isStreamingVoice={isStreamingThisVoice}
                     isPlayingAudio={isPlayingThis}
                     isLoadingSpeech={loadingSpeechMessageId === item.id}
+                    isConfirmingProposal={
+                      confirmingProposalMessageId === item.id
+                    }
                     playbackPositionMs={
                       isPlayingThis ? playbackPositionMs : 0
                     }
@@ -530,6 +525,8 @@ export const AiChatScreen: React.FC = () => {
                     onSeekVoice={handleSeekVoice}
                     onSkipVoice={handleSkipVoice}
                     onRetry={handleRetryMessage}
+                    onConfirmProposal={handleConfirmProposedActions}
+                    onCancelProposal={handleCancelProposedActions}
                     onSelectFollowUp={(prompt) => sendMessage(prompt)}
                   />
                 );
@@ -559,9 +556,9 @@ export const AiChatScreen: React.FC = () => {
                       { color: colors.onSurfaceVariant },
                     ]}
                   >
-                    Type or record a voice note about your spending, budgets,
-                    wallets, or debts. Replies stream live in{" "}
-                    {isArabicReply ? "Egyptian Arabic" : "English"}.
+                    Ask about your finances or describe expenses to log them
+                    after your approval. Replies automatically match your
+                    language.
                   </Text>
 
                   <View style={styles.startersContainer}>
@@ -817,6 +814,24 @@ export const AiChatScreen: React.FC = () => {
             />
           </Animated.View>
         </Animated.View>
+
+        <AiVoicePickerModal
+          visible={showVoicePicker}
+          voiceOptions={voiceOptions}
+          selectedVoiceName={selectedVoiceName}
+          previewingVoiceName={previewingVoiceName}
+          cachedSampleKeys={cachedSampleKeys}
+          onSelectVoice={handleSelectVoice}
+          onClose={handleCloseVoicePicker}
+        />
+
+        <AiModelPickerModal
+          visible={showModelPicker}
+          models={modelChoices}
+          selectedModelId={selectedModelId}
+          onSelectModel={handleSelectModel}
+          onClose={() => setShowModelPicker(false)}
+        />
       </View>
     </GestureDetector>
   );
@@ -835,7 +850,6 @@ const styles = StyleSheet.create({
     left: 0,
   },
   chatLayerEdge: {
-    borderLeftWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
   chatScrim: {
@@ -883,19 +897,18 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
-  langSwitch: {
+  modelChipBtn: {
     flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: 999,
     borderWidth: 1,
-    padding: 2,
+    maxWidth: 118,
   },
-  langBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 999,
-  },
-  langText: {
-    fontSize: 11,
+  modelChipText: {
+    fontSize: 12,
     fontWeight: "700",
   },
   iconBtn: {

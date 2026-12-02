@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PermissionsAndroid, Platform } from "react-native";
 import { useNavigation, useRoute } from "@react-navigation/native";
-import { useSelector } from "react-redux";
+import { useDispatch, useSelector } from "react-redux";
 import { createSelector } from "@reduxjs/toolkit";
-import type { RootState } from "../../../app/store";
+import type { AppDispatch, RootState } from "../../../app/store";
 import type {
   Budget,
   Category,
@@ -19,11 +19,17 @@ import {
   GEMINI_MODEL_METADATA,
   getDailyGeminiUsage,
   resetDailyGeminiUsage,
+  type GeminiDailyUsage,
 } from "../../../infrastructure/ai/geminiQuotaService";
 import { useIsOwner } from "../../auth/hooks/useIsOwner";
+import {
+  addTransaction,
+  fetchTransactions,
+} from "../../transactions/store/transactionsSlice";
 import { walletService } from "../../wallets/services/walletService";
 import { isSecretWallet } from "../../wallets/model/walletVisibility";
 import type { DrawerQuotaSummary } from "../components/AiChatDrawer";
+import type { AiChatModelChoice } from "../components/AiModelPickerModal";
 import {
   buildFinancialContext,
   getBillingCycleRangeForFilter,
@@ -38,9 +44,12 @@ import {
   clearAllAiChatSessions,
   createEmptyChatSession,
   deleteAiChatSession,
+  detectMessageLanguage,
   getAiChatSessions,
   getAiChatStarterPrompts,
+  getSelectedChatModel,
   saveAiChatSession,
+  saveSelectedChatModel,
   sendAiChatMessage,
   type AiChatMessage,
   type AiChatSession,
@@ -103,10 +112,62 @@ export interface AiChatRouteParams {
 }
 
 const KEY_DRAWER_MODELS = [
+  { name: "gemini-2.5-pro", shortLabel: "2.5 Pro" },
   { name: "gemini-3.6-flash", shortLabel: "3.6 Flash" },
+  { name: "gemini-3.8-flash", shortLabel: "3.8 Flash" },
   { name: "gemini-3.5-flash-lite", shortLabel: "3.5 Lite" },
-  { name: "gemini-3.1-flash-lite", shortLabel: "3.1 Lite" },
   { name: "gemini-2.5-flash", shortLabel: "2.5 Flash" },
+];
+
+const CHAT_MODEL_CATALOG: Omit<AiChatModelChoice, "used" | "rpd" | "isRateLimited">[] = [
+  {
+    id: "auto",
+    label: "Auto",
+    shortLabel: "Auto",
+    tagline: "Balanced speed & intelligence with automatic fallback",
+    badge: "Recommended",
+    icon: "sparkles-outline",
+  },
+  {
+    id: "gemini-2.5-pro",
+    label: "Gemini 2.5 Pro",
+    shortLabel: "2.5 Pro",
+    tagline: "Deepest reasoning for complex plans & tough analysis",
+    badge: "Smartest",
+    icon: "bulb-outline",
+  },
+  {
+    id: "gemini-3.8-flash",
+    label: "Gemini 3.8 Flash",
+    shortLabel: "3.8 Flash",
+    tagline: "Sharp next-gen intelligence with fast streaming",
+    badge: "Smart & Fast",
+    icon: "flash-outline",
+  },
+  {
+    id: "gemini-3.6-flash",
+    label: "Gemini 3.6 Flash",
+    shortLabel: "3.6 Flash",
+    tagline: "Crisp everyday financial assistant",
+    badge: "Balanced",
+    icon: "speedometer-outline",
+  },
+  {
+    id: "gemini-2.5-flash",
+    label: "Gemini 2.5 Flash",
+    shortLabel: "2.5 Flash",
+    tagline: "Reliable reasoning & natural Arabic fluency",
+    badge: "Reliable",
+    icon: "shield-checkmark-outline",
+  },
+  {
+    id: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Flash Lite",
+    shortLabel: "3.5 Lite",
+    tagline: "Ultra-fast replies with generous 500/day quota",
+    badge: "High Quota",
+    icon: "rocket-outline",
+  },
 ];
 
 function formatChatErrorMessage(err: any): string {
@@ -140,6 +201,7 @@ async function requestMicPermission(): Promise<boolean> {
 }
 
 export function useAiChatScreen() {
+  const dispatch = useDispatch<AppDispatch>();
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
   const { showError, showSuccess } = useToast();
@@ -162,15 +224,22 @@ export function useAiChatScreen() {
   const [language, setLanguageState] = useState<AiAnalysisLanguage>("ar");
   const [includeSecretVaults, setIncludeSecretVaultsState] = useState(false);
 
-  // Multi-session chat & Gemini-style drawer
+  // Multi-session chat, drawer & picker popups
   const [sessions, setSessions] = useState<AiChatSession[]>([]);
   const [activeSession, setActiveSession] = useState<AiChatSession>(() =>
     createEmptyChatSession(params.initialPeriod || "This Month", "ar"),
   );
   const [showDrawer, setShowDrawer] = useState(false);
+  const [showVoicePicker, setShowVoicePicker] = useState(false);
+  const [showModelPicker, setShowModelPicker] = useState(false);
+  const [selectedModelId, setSelectedModelIdState] = useState<string>("auto");
+  const [dailyUsageSnapshot, setDailyUsageSnapshot] =
+    useState<GeminiDailyUsage | null>(null);
   const [quotaSummary, setQuotaSummary] = useState<DrawerQuotaSummary | null>(
     null,
   );
+  const [confirmingProposalMessageId, setConfirmingProposalMessageId] =
+    useState<string | null>(null);
 
   // Composer & live streaming state
   const [inputText, setInputText] = useState("");
@@ -215,6 +284,8 @@ export function useAiChatScreen() {
   voiceRepliesEnabledRef.current = voiceRepliesEnabled;
   const selectedVoiceNameRef = useRef<string>(selectedVoiceName);
   selectedVoiceNameRef.current = selectedVoiceName;
+  const selectedModelIdRef = useRef<string>(selectedModelId);
+  selectedModelIdRef.current = selectedModelId;
 
   const initialPromptHandledRef = useRef(false);
   const speechTokenRef = useRef(0);
@@ -229,6 +300,7 @@ export function useAiChatScreen() {
         getAIConfigStatus(),
         getDailyGeminiUsage(),
       ]);
+      setDailyUsageSnapshot(daily);
       let totalToday = 0;
       for (const rec of Object.values(daily.models || {})) {
         totalToday += rec?.requestCount || 0;
@@ -277,6 +349,7 @@ export function useAiChatScreen() {
       getAiChatSessions(),
       getVoiceReplyPreference(),
       getSelectedVoiceName(),
+      getSelectedChatModel(),
       getCachedVoiceOptions(),
       getCachedVoiceSampleKeys(),
     ])
@@ -286,6 +359,7 @@ export function useAiChatScreen() {
           savedSessions,
           voicePref,
           savedVoice,
+          savedModel,
           cachedVoices,
           sampleKeys,
         ]) => {
@@ -294,6 +368,7 @@ export function useAiChatScreen() {
           setIncludeSecretVaultsState(prefs.includeSecretVaults);
           setVoiceRepliesEnabledState(voicePref);
           setSelectedVoiceNameState(savedVoice);
+          setSelectedModelIdState(savedModel);
           setVoiceOptions(cachedVoices);
           setCachedSampleKeys(sampleKeys);
           setSessions(savedSessions);
@@ -469,7 +544,7 @@ export function useAiChatScreen() {
   }, []);
 
   const handleSelectVoice = useCallback(
-    async (voiceName: string) => {
+    async (voiceName: string, sampleLanguage?: AiAnalysisLanguage) => {
       if (previewingVoiceName === voiceName) {
         await handleStopSpeaking();
         return;
@@ -486,7 +561,7 @@ export function useAiChatScreen() {
       try {
         const previewRes = await previewAiVoice(
           voiceName,
-          languageRef.current,
+          sampleLanguage || languageRef.current,
           () => speechTokenRef.current !== myToken,
         );
         if (previewRes?.cacheKey) {
@@ -509,6 +584,39 @@ export function useAiChatScreen() {
     },
     [previewingVoiceName, handleStopSpeaking, showError, refreshQuotaSummary],
   );
+
+  const handleCloseVoicePicker = useCallback(() => {
+    setShowVoicePicker(false);
+    if (previewingVoiceName) {
+      handleStopSpeaking().catch(() => {});
+    }
+  }, [previewingVoiceName, handleStopSpeaking]);
+
+  const handleSelectModel = useCallback((modelId: string) => {
+    setSelectedModelIdState(modelId);
+    saveSelectedChatModel(modelId).catch(() => {});
+  }, []);
+
+  const modelChoices: AiChatModelChoice[] = useMemo(() => {
+    return CHAT_MODEL_CATALOG.map((item) => {
+      if (item.id === "auto") return item;
+      const meta = GEMINI_MODEL_METADATA[item.id];
+      const rec = dailyUsageSnapshot?.models?.[item.id];
+      return {
+        ...item,
+        used: rec?.requestCount || 0,
+        rpd: meta?.rpd,
+        isRateLimited: Boolean(rec?.isRateLimited),
+      };
+    });
+  }, [dailyUsageSnapshot]);
+
+  const selectedModelLabel = useMemo(() => {
+    return (
+      CHAT_MODEL_CATALOG.find((m) => m.id === selectedModelId)?.shortLabel ||
+      "Auto"
+    );
+  }, [selectedModelId]);
 
   // Play / Pause / Progressive TTS on any voice note or text bubble
   const handleTogglePlayVoice = useCallback(
@@ -774,13 +882,17 @@ export function useAiChatScreen() {
       let draftInserted = false;
       let latestUserTranscript: string | undefined;
 
+      const detectedTurnLang: AiAnalysisLanguage = textToSend
+        ? detectMessageLanguage(textToSend, languageRef.current)
+        : languageRef.current;
+
       // Progressive live voice streamer when Voice Reply mode is ON
       let liveVoiceStreamer: ReturnType<typeof createLiveVoiceStreamer> | null =
         null;
       const myVoiceToken = ++speechTokenRef.current;
       if (wantVoiceReply) {
         liveVoiceStreamer = createLiveVoiceStreamer(
-          language,
+          detectedTurnLang,
           `ai_${draftAssistantId}.wav`,
           {
             voiceName: selectedVoiceNameRef.current,
@@ -821,7 +933,8 @@ export function useAiChatScreen() {
           userAudioUri: options?.userAudioUri,
           snapshot,
           dataset,
-          language,
+          language: "auto",
+          preferredModel: selectedModelIdRef.current,
           onStatusChange: setStatusText,
           onUserTranscript: (transcript) => {
             latestUserTranscript = transcript;
@@ -834,6 +947,7 @@ export function useAiChatScreen() {
           },
           onStreamText: (visibleText) => {
             if (activeSessionRef.current.id !== currentSession.id) return;
+            const liveLang = detectMessageLanguage(visibleText, detectedTurnLang);
             if (!draftInserted) {
               draftInserted = true;
               setStreamingMessageId(draftAssistantId);
@@ -844,7 +958,7 @@ export function useAiChatScreen() {
                 id: draftAssistantId,
                 role: "assistant",
                 text: visibleText,
-                language,
+                language: liveLang,
                 isVoiceMessage: wantVoiceReply,
                 createdAt: new Date().toISOString(),
               };
@@ -871,6 +985,9 @@ export function useAiChatScreen() {
         });
 
         const finalTranscript = result.userTranscript || latestUserTranscript;
+        if (result.assistantMessage.language) {
+          setLanguageState(result.assistantMessage.language);
+        }
         const finalAssistant: AiChatMessage = {
           ...result.assistantMessage,
           id: draftAssistantId,
@@ -1100,6 +1217,115 @@ export function useAiChatScreen() {
     showSuccess("Daily Gemini counters reset.");
   }, [refreshQuotaSummary, showSuccess]);
 
+  const handleConfirmProposedActions = useCallback(
+    async (messageId: string, selectedActionIds: string[]) => {
+      if (confirmingProposalMessageId) return;
+      const session = activeSessionRef.current;
+      const targetMsg = session.messages.find((m) => m.id === messageId);
+      if (
+        !targetMsg ||
+        !targetMsg.proposedActions?.length ||
+        targetMsg.proposalStatus === "confirmed"
+      ) {
+        return;
+      }
+
+      const selectedSet = new Set(selectedActionIds);
+      const actionsToRun = targetMsg.proposedActions.filter((a) =>
+        selectedSet.has(a.id),
+      );
+      if (actionsToRun.length === 0) return;
+
+      setConfirmingProposalMessageId(messageId);
+      let savedCount = 0;
+      let didTransfer = false;
+
+      try {
+        for (const action of actionsToRun) {
+          if (action.type === "transfer" && action.toAccountId) {
+            await walletService.transferBetweenWallets(
+              action.accountId,
+              action.toAccountId,
+              action.amount,
+            );
+            didTransfer = true;
+            savedCount += 1;
+          } else {
+            const parsedDate = new Date(`${action.date}T12:00:00`);
+            const safeDate = Number.isNaN(parsedDate.getTime())
+              ? new Date()
+              : parsedDate;
+            await dispatch(
+              addTransaction({
+                amount: String(action.amount),
+                type: action.type,
+                categoryId: action.categoryId || "",
+                accountId: action.accountId,
+                description: action.description,
+                date: safeDate,
+                note: action.note,
+              }),
+            ).unwrap();
+            savedCount += 1;
+          }
+        }
+
+        if (didTransfer) {
+          await dispatch(fetchTransactions()).unwrap().catch(() => {});
+        }
+        walletService
+          .refreshCache()
+          .then((freshWallets) => setWallets(freshWallets))
+          .catch(() => {});
+
+        updateSessionMessage(
+          session.id,
+          messageId,
+          (m) => ({
+            ...m,
+            proposalStatus: "confirmed",
+            savedCount,
+          }),
+          true,
+        );
+        showSuccess(
+          savedCount === 1
+            ? "Transaction saved to Financy."
+            : `Saved ${savedCount} transactions to Financy.`,
+        );
+      } catch (err: any) {
+        showError(
+          err?.message || "Could not save transaction. Please try again.",
+        );
+      } finally {
+        setConfirmingProposalMessageId(null);
+      }
+    },
+    [
+      confirmingProposalMessageId,
+      dispatch,
+      updateSessionMessage,
+      showSuccess,
+      showError,
+    ],
+  );
+
+  const handleCancelProposedActions = useCallback(
+    (messageId: string) => {
+      const session = activeSessionRef.current;
+      updateSessionMessage(
+        session.id,
+        messageId,
+        (m) => ({
+          ...m,
+          proposalStatus: "cancelled",
+        }),
+        true,
+      );
+    },
+    [updateSessionMessage],
+  );
+
   useEffect(() => {
     if (
       historyLoaded &&
@@ -1132,6 +1358,18 @@ export function useAiChatScreen() {
     messages: activeSession.messages,
     showDrawer,
     setShowDrawer,
+    showVoicePicker,
+    setShowVoicePicker,
+    handleCloseVoicePicker,
+    showModelPicker,
+    setShowModelPicker,
+    selectedModelId,
+    selectedModelLabel,
+    modelChoices,
+    handleSelectModel,
+    confirmingProposalMessageId,
+    handleConfirmProposedActions,
+    handleCancelProposedActions,
     quotaSummary,
     inputText,
     setInputText,

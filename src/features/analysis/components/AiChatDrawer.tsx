@@ -1,8 +1,6 @@
 import React, { useMemo, useState } from "react";
 import {
-  ActivityIndicator,
   FlatList,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -16,7 +14,6 @@ import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { formatRelativeTime } from "../../../shared/utils";
 import type { AnalysisPeriodFilter } from "../model/financialContextBuilder";
 import type { AiChatSession } from "../services/aiChatService";
-import type { AiVoiceOption } from "../services/aiVoiceService";
 
 export interface DrawerModelQuotaItem {
   name: string;
@@ -41,16 +38,14 @@ interface AiChatDrawerProps {
   sessions: AiChatSession[];
   activeSessionId: string;
   periodFilter: AnalysisPeriodFilter;
-  language: "ar" | "en";
   quota: DrawerQuotaSummary | null;
-  voiceOptions: AiVoiceOption[];
-  cachedSampleKeys: string[];
   selectedVoiceName: string;
-  previewingVoiceName: string | null;
+  selectedModelLabel: string;
   onClose: () => void;
   onSelectSession: (sessionId: string) => void;
   onSelectPeriod: (period: AnalysisPeriodFilter) => void;
-  onSelectVoice: (voiceName: string) => void;
+  onOpenVoicePicker: () => void;
+  onOpenModelPicker: () => void;
   onNewChat: () => void;
   onDeleteSession: (sessionId: string) => void;
   onClearAll: () => void;
@@ -72,16 +67,14 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
   sessions,
   activeSessionId,
   periodFilter,
-  language,
   quota,
-  voiceOptions,
-  cachedSampleKeys,
   selectedVoiceName,
-  previewingVoiceName,
+  selectedModelLabel,
   onClose,
   onSelectSession,
   onSelectPeriod,
-  onSelectVoice,
+  onOpenVoicePicker,
+  onOpenModelPicker,
   onNewChat,
   onDeleteSession,
   onClearAll,
@@ -94,12 +87,6 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [limitsExpanded, setLimitsExpanded] = useState(false);
   const [periodMenuOpen, setPeriodMenuOpen] = useState(false);
-  const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
-
-  const cachedSampleSet = useMemo(
-    () => new Set(cachedSampleKeys),
-    [cachedSampleKeys],
-  );
 
   const filteredSessions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -272,7 +259,7 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
         ) : null}
 
         <TouchableOpacity
-          onPress={() => setVoiceMenuOpen((prev) => !prev)}
+          onPress={onOpenVoicePicker}
           activeOpacity={0.7}
           style={styles.navRow}
         >
@@ -284,102 +271,32 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
           <Text style={[styles.navRowText, { color: colors.onBackground }]}>
             AI Voice: {selectedVoiceName}
           </Text>
-          {previewingVoiceName ? (
-            <ActivityIndicator size={14} color={colors.primary} />
-          ) : (
-            <Ionicons
-              name={voiceMenuOpen ? "chevron-up" : "chevron-down"}
-              size={16}
-              color={colors.onSurfaceVariant}
-            />
-          )}
+          <Ionicons
+            name="chevron-forward"
+            size={16}
+            color={colors.onSurfaceVariant}
+          />
         </TouchableOpacity>
 
-        {voiceMenuOpen ? (
-          <ScrollView
-            style={styles.voiceScroll}
-            contentContainerStyle={styles.voiceChipsWrap}
-            nestedScrollEnabled
-            showsVerticalScrollIndicator={false}
-          >
-            {voiceOptions.map((voice) => {
-              const isSelected = voice.name === selectedVoiceName;
-              const isPreviewing = voice.name === previewingVoiceName;
-              const isCached = cachedSampleSet.has(
-                `${voice.name.toLowerCase()}:${language}`,
-              );
-              return (
-                <TouchableOpacity
-                  key={voice.name}
-                  onPress={() => onSelectVoice(voice.name)}
-                  activeOpacity={0.78}
-                  style={[
-                    styles.voiceChip,
-                    {
-                      backgroundColor: isSelected
-                        ? colors.primaryContainer
-                        : colors.surface,
-                      borderColor: isSelected
-                        ? colors.primary
-                        : colors.outlineVariant,
-                    },
-                  ]}
-                >
-                  {isPreviewing ? (
-                    <ActivityIndicator
-                      size={12}
-                      color={
-                        isSelected ? colors.onPrimaryContainer : colors.primary
-                      }
-                    />
-                  ) : (
-                    <Ionicons
-                      name={
-                        isSelected
-                          ? "volume-high"
-                          : isCached
-                            ? "play"
-                            : "cloud-download-outline"
-                      }
-                      size={13}
-                      color={
-                        isSelected
-                          ? colors.onPrimaryContainer
-                          : isCached
-                            ? colors.primary
-                            : colors.onSurfaceVariant
-                      }
-                    />
-                  )}
-                  <Text
-                    style={[
-                      styles.voiceChipName,
-                      {
-                        color: isSelected
-                          ? colors.onPrimaryContainer
-                          : colors.onBackground,
-                      },
-                    ]}
-                  >
-                    {voice.label}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.voiceChipStyle,
-                      {
-                        color: isSelected
-                          ? colors.onPrimaryContainer
-                          : colors.onSurfaceVariant,
-                      },
-                    ]}
-                  >
-                    {voice.style}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-        ) : null}
+        <TouchableOpacity
+          onPress={onOpenModelPicker}
+          activeOpacity={0.7}
+          style={styles.navRow}
+        >
+          <Ionicons
+            name="sparkles-outline"
+            size={20}
+            color={colors.onSurface}
+          />
+          <Text style={[styles.navRowText, { color: colors.onBackground }]}>
+            Model: {selectedModelLabel}
+          </Text>
+          <Ionicons
+            name="chevron-forward"
+            size={16}
+            color={colors.onSurfaceVariant}
+          />
+        </TouchableOpacity>
 
         <TouchableOpacity
           onPress={onExitChat}
