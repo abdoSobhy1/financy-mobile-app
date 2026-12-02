@@ -33,10 +33,10 @@ export const GEMINI_FALLBACK_MODELS = [
 ] as const;
 
 export const HIGH_QUOTA_BACKGROUND_MODELS = [
-  "gemma-4-31b",
-  "gemma-4-26b",
   "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
+  "gemma-4-31b",
+  "gemma-4-26b",
 ] as const;
 
 export const GEMINI_TTS_FALLBACK_MODELS = [
