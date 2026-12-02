@@ -1,3 +1,4 @@
+import { format } from "date-fns";
 import {
   DeviceEventEmitter,
   NativeModules,
@@ -7,13 +8,21 @@ import {
 import { getFirebaseAuth } from "../../../infrastructure/firebase/client";
 import { authService } from "../../auth/services/authService";
 import { getAIConfig } from "../../../infrastructure/ai/aiConfigService";
+import { findMatchingBudgetForCategory } from "../../budgets/utils/budgetMatching";
+import type { TransactionType } from "../../../shared/types";
 import type { FinancialContextSnapshot } from "../model/financialContextBuilder";
 import {
   executeFinancialQuery,
   type FinancialQueryDataset,
   type FinancialQueryToolName,
 } from "../model/financialQueryEngine";
-import type { AiMemoryItem } from "./aiMemoryService";
+import type { AiProposedTransactionAction } from "./aiChatService";
+import {
+  addAiMemory,
+  isSafeMemoryContent,
+  sanitizeMemoryCategory,
+  type AiMemoryItem,
+} from "./aiMemoryService";
 
 const { VoicePlayerModule } = NativeModules;
 
@@ -37,6 +46,8 @@ export interface LiveVoiceCallbacks {
   onModelReady?: (model: string) => void;
   onMicLevel?: (level: number) => void;
   onTranscriptUpdate?: (turns: LiveTranscriptTurn[]) => void;
+  onProposalCreated?: (proposal: AiProposedTransactionAction) => void;
+  onMemorySaved?: (memory: AiMemoryItem) => void;
   onError?: (message: string) => void;
   onEnded?: (turns: LiveTranscriptTurn[]) => void;
 }
@@ -56,7 +67,7 @@ const LIVE_FINANCIAL_TOOLS = [
       {
         name: "searchTransactions",
         description:
-          "Search the user's real local financial transactions by keyword, category, type, wallet, or date range.",
+          "Search the user's real local financial transactions by keyword, category, type, wallet, or date range. Always call this BEFORE proposeUpdateTransaction or proposeDeleteTransaction to get the exact transactionId.",
         parameters: {
           type: "OBJECT",
           properties: {
@@ -93,12 +104,81 @@ const LIVE_FINANCIAL_TOOLS = [
           properties: {},
         },
       },
+      {
+        name: "proposeAddTransaction",
+        description:
+          "Propose a new expense, income, or wallet transfer for the user to confirm with one tap on screen. Never claim it is already saved — tell the user a confirmation card is ready on screen.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            amount: { type: "NUMBER", description: "Positive numeric amount" },
+            type: { type: "STRING", description: "expense, income, or transfer" },
+            description: { type: "STRING", description: "Clear transaction description in user's language" },
+            categoryName: { type: "STRING", description: "Exact category name from user's categories (omit for transfer)" },
+            budgetName: { type: "STRING", description: "Exact budget name from user's budgets if applicable" },
+            walletName: { type: "STRING", description: "Source wallet name (e.g. Cash, Debit meza)" },
+            toWalletName: { type: "STRING", description: "Destination wallet name (only for transfer)" },
+            date: { type: "STRING", description: "YYYY-MM-DD (defaults to today)" },
+            note: { type: "STRING", description: "Optional short note" },
+          },
+          required: ["amount", "type", "description"],
+        },
+      },
+      {
+        name: "proposeUpdateTransaction",
+        description:
+          "Propose updating an existing transaction for user confirmation. You MUST call searchTransactions first to get the exact transactionId.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            transactionId: { type: "STRING", description: "Exact id from searchTransactions" },
+            amount: { type: "NUMBER", description: "Updated positive amount" },
+            type: { type: "STRING", description: "expense or income" },
+            description: { type: "STRING", description: "Updated description" },
+            categoryName: { type: "STRING", description: "Updated category name" },
+            budgetName: { type: "STRING", description: "Updated budget name" },
+            walletName: { type: "STRING", description: "Updated wallet name" },
+            date: { type: "STRING", description: "Updated YYYY-MM-DD" },
+            note: { type: "STRING", description: "Updated note" },
+          },
+          required: ["transactionId"],
+        },
+      },
+      {
+        name: "proposeDeleteTransaction",
+        description:
+          "Propose deleting an existing transaction for user confirmation. You MUST call searchTransactions first to get the exact transactionId.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            transactionId: { type: "STRING", description: "Exact id from searchTransactions" },
+          },
+          required: ["transactionId"],
+        },
+      },
+      {
+        name: "saveMemory",
+        description:
+          "Remember a useful long-term personal finance preference, wallet/budget rule, or goal the user explicitly mentions.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            content: { type: "STRING", description: "Concise fact/rule to remember (max 140 chars)" },
+            category: {
+              type: "STRING",
+              description: "budget_rule, wallet_rule, goal, habit, or preference",
+            },
+          },
+          required: ["content", "category"],
+        },
+      },
     ],
   },
 ];
 
 function buildLiveSystemInstruction(
   context: FinancialContextSnapshot,
+  dataset: FinancialQueryDataset,
   memories: AiMemoryItem[] = [],
 ): string {
   const isArabicCurrency =
@@ -112,12 +192,18 @@ function buildLiveSystemInstruction(
     .map((c) => `${c.name}: ${c.amount}`)
     .join(", ");
 
+  const allCategories = dataset.categories
+    .filter((c) => c && !c.deleted)
+    .slice(0, 35)
+    .map((c) => `${c.name}(${c.type})`)
+    .join(", ");
+
   const wallets = context.wallets.items
     .map((w) => `${w.name} (${w.type}): ${w.balance}`)
     .join(", ");
 
   const budgets = context.budgets
-    .slice(0, 6)
+    .slice(0, 8)
     .map((b) => `${b.name}: spent ${b.used}/${b.limit} (remaining ${b.remaining})`)
     .join(", ");
 
@@ -129,17 +215,229 @@ function buildLiveSystemInstruction(
   return [
     "You are Financy AI in Live Voice Mode — a warm, ultra-responsive personal finance coach speaking directly with the user.",
     "LANGUAGE: Automatically match the user's spoken language. When speaking Arabic, use natural, warm Egyptian Arabic (العامية المصرية) with short, clear spoken sentences.",
-    "VOICE STYLE: Keep answers concise and conversational (1-3 crisp sentences) unless the user asks for a deep breakdown. Never read raw IDs, JSON, markdown asterisks, or code aloud.",
+    "VOICE STYLE: Keep answers concise and conversational (1-3 crisp sentences) unless the user asks for a deep breakdown. NEVER speak internal transaction IDs, database keys, JSON, markdown asterisks, or code aloud.",
     `CURRENCY: ${currencyRule}`,
-    "HONESTY: Only quote real numbers from the snapshot below or from calling your tools (searchTransactions, getCategoryBreakdown, getBudgetAndDebtDetails). Never invent transactions.",
+    "READ & WRITE CAPABILITIES:",
+    "- Use searchTransactions, getCategoryBreakdown, getBudgetAndDebtDetails to read real data before answering.",
+    "- When the user asks to ADD, UPDATE, or DELETE a transaction (or transfer between wallets), call proposeAddTransaction, proposeUpdateTransaction, or proposeDeleteTransaction so a confirmation card appears on screen. Never claim it's saved until the user taps Confirm!",
+    "- For UPDATE or DELETE, ALWAYS call searchTransactions first to find the exact transactionId (pick newest matching record if ambiguous, or ask to clarify). Never read the transactionId aloud!",
+    "- Use saveMemory when the user shares a lasting rule, wallet preference, or savings goal.",
     `TODAY: ${context.todaySummary.date} | Today spent: ${context.todaySummary.expenseTotal} (${context.todaySummary.transactionCount} tx) | Period (${context.period.label}): spent ${context.summary.totalExpenses}, income ${context.summary.totalIncome}, net ${context.summary.netCashFlow}, liquid balance ${context.wallets.totalLiquidBalance}.`,
     wallets ? `WALLETS: ${wallets}` : "",
+    allCategories ? `CATEGORIES: ${allCategories}` : "",
     topCategories ? `TOP CATEGORIES: ${topCategories}` : "",
     budgets ? `BUDGETS: ${budgets}` : "",
     memoryBlock ? `USER MEMORIES:\n${memoryBlock}` : "",
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+function normalizeLookup(value: unknown): string {
+  return typeof value === "string"
+    ? value
+        .toLowerCase()
+        .trim()
+        .replace(/[أإآ]/g, "ا")
+        .replace(/ة/g, "ه")
+        .replace(/ى/g, "ي")
+    : "";
+}
+
+function resolveLiveProposal(
+  toolName: "proposeAddTransaction" | "proposeUpdateTransaction" | "proposeDeleteTransaction",
+  args: Record<string, unknown>,
+  dataset: FinancialQueryDataset,
+): { proposal?: AiProposedTransactionAction; error?: string } {
+  const activeWallets = dataset.wallets.filter((w) => w && !w.deleted && !w.archived);
+  const activeCategories = dataset.categories.filter((c) => c && !c.deleted);
+  const activeBudgets = dataset.budgets.filter((b) => b && !b.deleted);
+  const todayStr = format(dataset.referenceDate || new Date(), "yyyy-MM-dd");
+
+  const findWallet = (name?: unknown) => {
+    const q = normalizeLookup(name);
+    if (!q) return undefined;
+    return (
+      activeWallets.find((w) => normalizeLookup(w.name) === q) ||
+      activeWallets.find((w) => normalizeLookup(w.name).includes(q) || q.includes(normalizeLookup(w.name)))
+    );
+  };
+
+  const defaultWallet =
+    activeWallets.find((w) => w.type === "cash" && !w.isSecret) ||
+    activeWallets.find((w) => w.id === "default_cash") ||
+    activeWallets[0] || { id: "default_cash", name: "Cash" };
+
+  const findCategory = (name?: unknown, type?: TransactionType) => {
+    const q = normalizeLookup(name);
+    if (!q) return undefined;
+    const pool = type === "income" || type === "expense"
+      ? activeCategories.filter((c) => c.type === type)
+      : activeCategories;
+    return (
+      pool.find((c) => normalizeLookup(c.name) === q) ||
+      pool.find((c) => normalizeLookup(c.name).includes(q) || q.includes(normalizeLookup(c.name))) ||
+      activeCategories.find((c) => normalizeLookup(c.name).includes(q))
+    );
+  };
+
+  const findBudget = (name?: unknown, categoryId?: string) => {
+    const q = normalizeLookup(name);
+    if (q) {
+      const exact =
+        activeBudgets.find((b) => normalizeLookup(b.name) === q) ||
+        activeBudgets.find((b) => normalizeLookup(b.name).includes(q) || q.includes(normalizeLookup(b.name)));
+      if (exact) return exact;
+    }
+    if (categoryId) {
+      return findMatchingBudgetForCategory(activeBudgets, categoryId);
+    }
+    return undefined;
+  };
+
+  const parseDateStr = (val?: unknown): string => {
+    if (typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
+      return val.trim();
+    }
+    return todayStr;
+  };
+
+  if (toolName === "proposeAddTransaction") {
+    const rawAmount = typeof args.amount === "number" ? args.amount : parseFloat(String(args.amount || ""));
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+      return { error: "Amount must be a positive number." };
+    }
+    const rawType = String(args.type || "expense").toLowerCase().trim();
+    const txType: TransactionType =
+      rawType === "income" ? "income" : rawType === "transfer" ? "transfer" : "expense";
+    const description =
+      typeof args.description === "string" && args.description.trim()
+        ? args.description.trim()
+        : txType === "transfer"
+          ? "تحويل بين المحافظ"
+          : "معاملة جديدة";
+
+    const wallet = findWallet(args.walletName) || defaultWallet;
+    const toWallet = txType === "transfer" ? findWallet(args.toWalletName) : undefined;
+    if (txType === "transfer" && (!toWallet || toWallet.id === wallet.id)) {
+      return { error: "Please specify two different wallets for a transfer." };
+    }
+
+    const category = txType !== "transfer" ? findCategory(args.categoryName, txType) : undefined;
+    const budget = txType === "expense" ? findBudget(args.budgetName, category?.id) : undefined;
+
+    return {
+      proposal: {
+        id: `live_prop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: "add_transaction",
+        type: txType,
+        amount: Math.round(rawAmount * 100) / 100,
+        description,
+        categoryId: category?.id,
+        categoryName: category?.name || (typeof args.categoryName === "string" ? args.categoryName.trim() : undefined),
+        budgetId: budget?.id,
+        budgetName: budget?.name,
+        accountId: wallet.id,
+        accountName: wallet.name,
+        toAccountId: toWallet?.id,
+        toAccountName: toWallet?.name,
+        date: parseDateStr(args.date),
+        note: typeof args.note === "string" && args.note.trim() ? args.note.trim() : undefined,
+      },
+    };
+  }
+
+  const txId = typeof args.transactionId === "string" ? args.transactionId.trim() : "";
+  const existing = dataset.transactions.find((t) => t && !t.deleted && t.id === txId);
+  if (!existing) {
+    return {
+      error: "Transaction not found. Call searchTransactions first to get the exact transactionId.",
+    };
+  }
+
+  const existingWallet =
+    activeWallets.find((w) => w.id === existing.accountId) || defaultWallet;
+  const existingCategory = activeCategories.find((c) => c.id === existing.categoryId);
+  const existingBudget = activeBudgets.find((b) => b.id === existing.budgetId);
+  const existingDate = existing.date ? existing.date.slice(0, 10) : todayStr;
+
+  if (toolName === "proposeDeleteTransaction") {
+    return {
+      proposal: {
+        id: `live_prop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: "delete_transaction",
+        transactionId: existing.id,
+        previousAmount: existing.amount,
+        previousDescription: existing.description,
+        type: existing.type,
+        amount: existing.amount,
+        description: existing.description,
+        categoryId: existingCategory?.id,
+        categoryName: existingCategory?.name,
+        budgetId: existingBudget?.id,
+        budgetName: existingBudget?.name,
+        accountId: existingWallet.id,
+        accountName: existingWallet.name,
+        date: existingDate,
+        note: existing.note,
+      },
+    };
+  }
+
+  // proposeUpdateTransaction
+  const nextAmountRaw =
+    args.amount !== undefined
+      ? typeof args.amount === "number"
+        ? args.amount
+        : parseFloat(String(args.amount))
+      : existing.amount;
+  const nextAmount =
+    Number.isFinite(nextAmountRaw) && nextAmountRaw > 0
+      ? Math.round(nextAmountRaw * 100) / 100
+      : existing.amount;
+  const nextType: TransactionType =
+    args.type === "income" || args.type === "expense" ? args.type : existing.type;
+  const nextDesc =
+    typeof args.description === "string" && args.description.trim()
+      ? args.description.trim()
+      : existing.description;
+  const nextCategory =
+    args.categoryName !== undefined
+      ? findCategory(args.categoryName, nextType) || existingCategory
+      : existingCategory;
+  const nextBudget =
+    args.budgetName !== undefined
+      ? findBudget(args.budgetName, nextCategory?.id) || existingBudget
+      : existingBudget;
+  const nextWallet =
+    args.walletName !== undefined
+      ? findWallet(args.walletName) || existingWallet
+      : existingWallet;
+  const nextDate =
+    args.date !== undefined ? parseDateStr(args.date) : existingDate;
+  const nextNote =
+    typeof args.note === "string" ? args.note.trim() : existing.note;
+
+  return {
+    proposal: {
+      id: `live_prop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: "update_transaction",
+      transactionId: existing.id,
+      previousAmount: existing.amount,
+      previousDescription: existing.description,
+      type: nextType,
+      amount: nextAmount,
+      description: nextDesc,
+      categoryId: nextCategory?.id,
+      categoryName: nextCategory?.name,
+      budgetId: nextBudget?.id,
+      budgetName: nextBudget?.name,
+      accountId: nextWallet.id,
+      accountName: nextWallet.name,
+      date: nextDate,
+      note: nextNote,
+    },
+  };
 }
 
 function toWebSocketUrl(httpUrl: string): string {
@@ -216,13 +514,17 @@ export class AiLiveVoiceController {
     this.callbacks?.onTranscriptUpdate?.([...this.turns]);
   }
 
+  public updateDataset(nextDataset: FinancialQueryDataset) {
+    this.dataset = nextDataset;
+  }
+
   private async handleToolCalls(
     functionCalls: Array<{ id?: string; name?: string; args?: Record<string, unknown> }>,
   ) {
     if (!this.dataset || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.setStatus("thinking");
 
-    const allowedTools = new Set<FinancialQueryToolName>([
+    const allowedReadTools = new Set<FinancialQueryToolName>([
       "searchTransactions",
       "getCategoryBreakdown",
       "comparePeriods",
@@ -230,33 +532,100 @@ export class AiLiveVoiceController {
       "getBudgetAndDebtDetails",
     ]);
 
-    const functionResponses = functionCalls.map((call) => {
-      const toolName = String(call?.name || "") as FinancialQueryToolName;
-      if (!allowedTools.has(toolName)) {
-        return {
+    const functionResponses: Array<{ id?: string; name?: string; response: Record<string, unknown> }> = [];
+
+    for (const call of functionCalls) {
+      const toolName = String(call?.name || "");
+      const args = (call.args || {}) as Record<string, unknown>;
+
+      if (
+        toolName === "proposeAddTransaction" ||
+        toolName === "proposeUpdateTransaction" ||
+        toolName === "proposeDeleteTransaction"
+      ) {
+        const resolved = resolveLiveProposal(toolName, args, this.dataset);
+        if (resolved.error || !resolved.proposal) {
+          functionResponses.push({
+            id: call.id,
+            name: call.name,
+            response: { error: resolved.error || "Could not prepare proposal." },
+          });
+        } else {
+          this.callbacks?.onProposalCreated?.(resolved.proposal);
+          functionResponses.push({
+            id: call.id,
+            name: call.name,
+            response: {
+              status: "proposed_for_user_confirmation",
+              kind: resolved.proposal.kind,
+              amount: resolved.proposal.amount,
+              description: resolved.proposal.description,
+              wallet: resolved.proposal.accountName,
+              toWallet: resolved.proposal.toAccountName,
+              category: resolved.proposal.categoryName,
+              budget: resolved.proposal.budgetName,
+            },
+          });
+        }
+        continue;
+      }
+
+      if (toolName === "saveMemory") {
+        const content = typeof args.content === "string" ? args.content.trim() : "";
+        const category = sanitizeMemoryCategory(args.category);
+        if (!content || !isSafeMemoryContent(content)) {
+          functionResponses.push({
+            id: call.id,
+            name: call.name,
+            response: { error: "Memory content was rejected by safety filter." },
+          });
+        } else {
+          try {
+            const { added } = await addAiMemory(content, category, "ai");
+            if (added) this.callbacks?.onMemorySaved?.(added);
+            functionResponses.push({
+              id: call.id,
+              name: call.name,
+              response: { status: "saved", content, category },
+            });
+          } catch (err: any) {
+            functionResponses.push({
+              id: call.id,
+              name: call.name,
+              response: { error: err?.message || "Could not save memory." },
+            });
+          }
+        }
+        continue;
+      }
+
+      if (!allowedReadTools.has(toolName as FinancialQueryToolName)) {
+        functionResponses.push({
           id: call.id,
           name: call.name,
           response: { error: `Unknown tool: ${toolName}` },
-        };
-      }
-      try {
-        const result = executeFinancialQuery(this.dataset!, {
-          tool: toolName,
-          args: call.args || {},
         });
-        return {
+        continue;
+      }
+
+      try {
+        const result = executeFinancialQuery(this.dataset, {
+          tool: toolName as FinancialQueryToolName,
+          args,
+        });
+        functionResponses.push({
           id: call.id,
           name: call.name,
           response: { result: result.data },
-        };
+        });
       } catch (err: any) {
-        return {
+        functionResponses.push({
           id: call.id,
           name: call.name,
           response: { error: err?.message || "Query failed" },
-        };
+        });
       }
-    });
+    }
 
     try {
       if (this.usingDirectApi) {
@@ -296,7 +665,11 @@ export class AiLiveVoiceController {
 
     const config = await getAIConfig();
     const customApiKey = config.provider === "gemini" ? config.apiKey?.trim() || "" : "";
-    const systemInstruction = buildLiveSystemInstruction(options.context, options.memories);
+    const systemInstruction = buildLiveSystemInstruction(
+      options.context,
+      options.dataset,
+      options.memories,
+    );
 
     let wsUrl = "";
     let firebaseToken = "";

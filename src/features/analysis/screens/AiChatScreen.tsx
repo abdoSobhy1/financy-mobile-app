@@ -29,7 +29,6 @@ import { CategoryCreationModal } from "../../categories/components/CategoryCreat
 import { VoiceEntryEditorModal } from "../../voice/components/VoiceEntryEditorModal";
 import { AiChatBubble } from "../components/AiChatBubble";
 import { AiChatDrawer } from "../components/AiChatDrawer";
-import { AiLiveVoiceModal } from "../components/AiLiveVoiceModal";
 import { AiMemoryModal } from "../components/AiMemoryModal";
 import { AiModelPickerModal } from "../components/AiModelPickerModal";
 import { AiVoicePickerModal } from "../components/AiVoicePickerModal";
@@ -61,18 +60,8 @@ export const AiChatScreen: React.FC = () => {
     setShowModelPicker,
     showMemoryModal,
     setShowMemoryModal,
-    showLiveVoiceModal,
     liveVoiceSupported,
-    liveVoiceStatus,
-    liveVoiceModel,
-    liveVoiceMuted,
-    liveMicLevel,
-    liveVoiceError,
-    liveTranscriptTurns,
     startLiveVoiceSession,
-    handleToggleLiveMute,
-    handleInterruptLiveAi,
-    handleEndLiveVoice,
     memories,
     handleAddManualMemory,
     handleDeleteMemory,
@@ -901,21 +890,6 @@ export const AiChatScreen: React.FC = () => {
           onDeleteMemory={handleDeleteMemory}
           onClearAll={handleClearAllMemories}
           onClose={() => setShowMemoryModal(false)}
-        />
-
-        <AiLiveVoiceModal
-          visible={showLiveVoiceModal}
-          status={liveVoiceStatus}
-          modelName={liveVoiceModel}
-          voiceName={selectedVoiceName}
-          isMuted={liveVoiceMuted}
-          micLevel={liveMicLevel}
-          errorMessage={liveVoiceError}
-          transcriptTurns={liveTranscriptTurns}
-          onToggleMute={handleToggleLiveMute}
-          onInterrupt={handleInterruptLiveAi}
-          onRetry={startLiveVoiceSession}
-          onEndCall={handleEndLiveVoice}
         />
 
         <VoiceEntryEditorModal

@@ -12,6 +12,7 @@ import { store } from "./src/app/store";
 import { ErrorBoundary, GlobalAlertProvider, ToastProvider } from "./src/shared/ui";
 
 import { AuthProvider } from "./src/features/auth/providers/AuthContext";
+import { LiveVoiceProvider } from "./src/features/analysis/providers/LiveVoiceProvider";
 import { SyncProvider } from "./src/infrastructure/sync/providers/SyncProvider";
 
 import { ShimmerProvider } from "react-native-fast-shimmer";
@@ -72,7 +73,9 @@ export default function App() {
                     <BottomSheetModalProvider>
                       <SyncProvider>
                         <GlobalAlertProvider>
-                          {!isLoading && !dbError && <AppWithSyncRefresh />}
+                          <LiveVoiceProvider>
+                            {!isLoading && !dbError && <AppWithSyncRefresh />}
+                          </LiveVoiceProvider>
                         </GlobalAlertProvider>
                       </SyncProvider>
                     </BottomSheetModalProvider>

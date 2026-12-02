@@ -13,6 +13,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import type { AiProposedTransactionAction } from "../services/aiChatService";
 import type {
   LiveTranscriptTurn,
   LiveVoiceStatus,
@@ -27,6 +28,11 @@ interface AiLiveVoiceModalProps {
   micLevel: number;
   errorMessage: string | null;
   transcriptTurns: LiveTranscriptTurn[];
+  pendingProposals: AiProposedTransactionAction[];
+  confirmingProposalId: string | null;
+  onConfirmProposal: (proposalId: string) => void;
+  onDismissProposal: (proposalId: string) => void;
+  onMinimize: () => void;
   onToggleMute: () => void;
   onInterrupt: () => void;
   onRetry: () => void;
@@ -42,6 +48,11 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
   micLevel,
   errorMessage,
   transcriptTurns,
+  pendingProposals,
+  confirmingProposalId,
+  onConfirmProposal,
+  onDismissProposal,
+  onMinimize,
   onToggleMute,
   onInterrupt,
   onRetry,
@@ -60,7 +71,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
       const loop = Animated.loop(
         Animated.sequence([
           Animated.timing(pulseAnim, {
-            toValue: status === "speaking" ? 1.18 : 1.08,
+            toValue: status === "speaking" ? 1.16 : 1.07,
             duration: status === "speaking" ? 420 : 700,
             easing: Easing.inOut(Easing.ease),
             useNativeDriver: true,
@@ -77,7 +88,8 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
       return () => loop.stop();
     }
 
-    const targetScale = status === "listening" && !isMuted ? 1 + Math.min(0.28, micLevel * 0.35) : 1;
+    const targetScale =
+      status === "listening" && !isMuted ? 1 + Math.min(0.28, micLevel * 0.35) : 1;
     Animated.spring(pulseAnim, {
       toValue: targetScale,
       useNativeDriver: true,
@@ -140,12 +152,14 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
 
   const ringScale = ringAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [1, 1.65],
+    outputRange: [1, 1.6],
   });
   const ringOpacity = ringAnim.interpolate({
     inputRange: [0, 1],
     outputRange: [0.35, 0],
   });
+
+  const hasProposals = pendingProposals.length > 0;
 
   return (
     <Modal
@@ -153,7 +167,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
       animationType="slide"
       transparent={false}
       statusBarTranslucent
-      onRequestClose={onEndCall}
+      onRequestClose={onMinimize}
     >
       <View
         style={[
@@ -165,8 +179,26 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
           },
         ]}
       >
-        {/* Top Bar */}
+        {/* Top Bar: Minimize + Live Badge + Voice */}
         <View style={styles.topBar}>
+          <TouchableOpacity
+            onPress={onMinimize}
+            activeOpacity={0.8}
+            accessibilityLabel="Minimize live call to floating bubble"
+            style={[
+              styles.minimizeBtn,
+              {
+                backgroundColor: isDark ? "#151B28" : colors.surfaceVariant,
+                borderColor: colors.outlineVariant,
+              },
+            ]}
+          >
+            <Ionicons name="chevron-down" size={18} color={colors.onBackground} />
+            <Text style={[styles.minimizeText, { color: colors.onBackground }]}>
+              Minimize
+            </Text>
+          </TouchableOpacity>
+
           <View
             style={[
               styles.liveBadge,
@@ -178,21 +210,18 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
           >
             <View style={[styles.liveDot, { backgroundColor: statusMeta.accent }]} />
             <Text style={[styles.liveBadgeText, { color: colors.onBackground }]}>
-              Gemini Live • Unlimited
+              Live • {voiceName}
             </Text>
           </View>
-
-          <Text style={[styles.voiceMetaText, { color: colors.onSurfaceVariant }]}>
-            Voice: {voiceName}
-          </Text>
         </View>
 
         {/* Center Pulsing Voice Orb */}
-        <View style={styles.orbSection}>
-          <View style={styles.orbWrapper}>
+        <View style={[styles.orbSection, hasProposals && styles.orbSectionCompact]}>
+          <View style={[styles.orbWrapper, hasProposals && styles.orbWrapperCompact]}>
             <Animated.View
               style={[
                 styles.outerRing,
+                hasProposals && styles.orbCompactSize,
                 {
                   borderColor: statusMeta.accent,
                   transform: [{ scale: ringScale }],
@@ -203,6 +232,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
             <Animated.View
               style={[
                 styles.orbCore,
+                hasProposals && styles.orbCompactSize,
                 {
                   backgroundColor: isDark ? "#121A2B" : colors.primaryContainer,
                   borderColor: statusMeta.accent,
@@ -223,7 +253,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                           ? "mic-off"
                           : "radio-outline"
                   }
-                  size={44}
+                  size={hasProposals ? 32 : 44}
                   color={statusMeta.accent}
                 />
               )}
@@ -235,7 +265,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
           </Text>
           {modelName ? (
             <Text style={[styles.modelCaption, { color: colors.onSurfaceVariant }]}>
-              {modelName}
+              {modelName} • Unlimited
             </Text>
           ) : null}
 
@@ -259,10 +289,135 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
           ) : null}
         </View>
 
+        {/* Live Action Proposal Cards (Add / Update / Delete / Transfer) */}
+        {hasProposals ? (
+          <View style={styles.proposalsWrap}>
+            <ScrollView
+              style={styles.proposalsScroll}
+              contentContainerStyle={styles.proposalsContent}
+              showsVerticalScrollIndicator={false}
+            >
+              {pendingProposals.map((item) => {
+                const isConfirming = confirmingProposalId === item.id;
+                const badgeMeta =
+                  item.kind === "delete_transaction"
+                    ? { label: "DELETE", bg: "#DC2626" }
+                    : item.kind === "update_transaction"
+                      ? { label: "UPDATE", bg: "#2563EB" }
+                      : item.type === "transfer"
+                        ? { label: "TRANSFER", bg: "#0891B2" }
+                        : item.type === "income"
+                          ? { label: "INCOME", bg: "#16A34A" }
+                          : { label: "EXPENSE", bg: "#D97706" };
+
+                const amountLabel =
+                  item.kind === "update_transaction" &&
+                  typeof item.previousAmount === "number" &&
+                  item.previousAmount !== item.amount
+                    ? `${item.previousAmount} → ${item.amount} EGP`
+                    : `${item.amount} EGP`;
+
+                const walletRoute =
+                  item.type === "transfer" && item.toAccountName
+                    ? `${item.accountName} → ${item.toAccountName}`
+                    : item.accountName;
+
+                const metaParts = [
+                  item.categoryName,
+                  item.budgetName ? `Budget: ${item.budgetName}` : undefined,
+                  walletRoute,
+                  item.date,
+                ].filter(Boolean);
+
+                return (
+                  <View
+                    key={item.id}
+                    style={[
+                      styles.proposalCard,
+                      {
+                        backgroundColor: isDark ? "#121722" : colors.surface,
+                        borderColor: colors.primary,
+                      },
+                    ]}
+                  >
+                    <View style={styles.proposalTopRow}>
+                      <View style={[styles.proposalBadge, { backgroundColor: badgeMeta.bg }]}>
+                        <Text style={styles.proposalBadgeText}>{badgeMeta.label}</Text>
+                      </View>
+                      <Text style={[styles.proposalAmount, { color: colors.onBackground }]}>
+                        {amountLabel}
+                      </Text>
+                    </View>
+
+                    <Text style={[styles.proposalDesc, { color: colors.onBackground }]}>
+                      {item.description}
+                    </Text>
+
+                    {metaParts.length > 0 ? (
+                      <Text style={[styles.proposalMeta, { color: colors.onSurfaceVariant }]}>
+                        {metaParts.join(" · ")}
+                      </Text>
+                    ) : null}
+
+                    <View style={styles.proposalActions}>
+                      <TouchableOpacity
+                        onPress={() => onDismissProposal(item.id)}
+                        disabled={isConfirming}
+                        style={[
+                          styles.proposalBtnSecondary,
+                          { borderColor: colors.outlineVariant },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.proposalBtnSecondaryText,
+                            { color: colors.onSurfaceVariant },
+                          ]}
+                        >
+                          Cancel
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={() => onConfirmProposal(item.id)}
+                        disabled={isConfirming}
+                        style={[
+                          styles.proposalBtnPrimary,
+                          {
+                            backgroundColor:
+                              item.kind === "delete_transaction"
+                                ? "#DC2626"
+                                : colors.primary,
+                            opacity: isConfirming ? 0.7 : 1,
+                          },
+                        ]}
+                      >
+                        {isConfirming ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <>
+                            <Ionicons name="checkmark" size={16} color="#FFFFFF" />
+                            <Text style={styles.proposalBtnPrimaryText}>
+                              {item.kind === "delete_transaction"
+                                ? "Confirm Delete"
+                                : "Confirm & Save"}
+                            </Text>
+                          </>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                );
+              })}
+            </ScrollView>
+          </View>
+        ) : null}
+
         {/* Live Scrolling Captions */}
         <View
           style={[
             styles.captionsCard,
+            hasProposals && styles.captionsCardCompact,
             {
               backgroundColor: isDark ? "#10141D" : colors.surfaceVariant,
               borderColor: colors.outlineVariant,
@@ -276,7 +431,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
           >
             {transcriptTurns.length === 0 ? (
               <Text style={[styles.captionPlaceholder, { color: colors.onSurfaceVariant }]}>
-                Talk naturally in Egyptian Arabic or English — ask about your spending, wallets, or budgets.
+                Speak freely in Egyptian Arabic or English — ask about your spending, or tell me to add, update, or delete a transaction.
               </Text>
             ) : (
               transcriptTurns.slice(-8).map((turn) => (
@@ -339,7 +494,12 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
             activeOpacity={0.82}
             style={[styles.endCallBtn, { backgroundColor: "#DC2626" }]}
           >
-            <Ionicons name="call" size={28} color="#FFFFFF" style={{ transform: [{ rotate: "135deg" }] }} />
+            <Ionicons
+              name="call"
+              size={28}
+              color="#FFFFFF"
+              style={{ transform: [{ rotate: "135deg" }] }}
+            />
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -376,6 +536,19 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
+  minimizeBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  minimizeText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+  },
   liveBadge: {
     flexDirection: "row",
     alignItems: "center",
@@ -394,48 +567,57 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: "700",
   },
-  voiceMetaText: {
-    fontSize: 12,
-    fontWeight: "600",
-  },
   orbSection: {
     alignItems: "center",
     justifyContent: "center",
-    marginVertical: 12,
+    marginVertical: 8,
+  },
+  orbSectionCompact: {
+    marginVertical: 2,
   },
   orbWrapper: {
-    width: 170,
-    height: 170,
+    width: 158,
+    height: 158,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 18,
+    marginBottom: 14,
+  },
+  orbWrapperCompact: {
+    width: 102,
+    height: 102,
+    marginBottom: 8,
   },
   outerRing: {
     position: "absolute",
-    width: 122,
-    height: 122,
-    borderRadius: 61,
+    width: 118,
+    height: 118,
+    borderRadius: 59,
     borderWidth: 2,
   },
   orbCore: {
-    width: 122,
-    height: 122,
-    borderRadius: 61,
+    width: 118,
+    height: 118,
+    borderRadius: 59,
     borderWidth: 2.5,
     alignItems: "center",
     justifyContent: "center",
   },
+  orbCompactSize: {
+    width: 78,
+    height: 78,
+    borderRadius: 39,
+  },
   statusLabel: {
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: "700",
     textAlign: "center",
   },
   modelCaption: {
     fontSize: 11.5,
-    marginTop: 4,
+    marginTop: 3,
   },
   errorCard: {
-    marginTop: 14,
+    marginTop: 12,
     padding: 12,
     borderRadius: 14,
     width: "100%",
@@ -456,21 +638,98 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: "700",
   },
+  proposalsWrap: {
+    maxHeight: 205,
+    marginVertical: 6,
+  },
+  proposalsScroll: {
+    flexGrow: 0,
+  },
+  proposalsContent: {
+    gap: 8,
+  },
+  proposalCard: {
+    borderRadius: 16,
+    borderWidth: 1.2,
+    padding: 12,
+    gap: 6,
+  },
+  proposalTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  proposalBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+  },
+  proposalBadgeText: {
+    color: "#FFFFFF",
+    fontSize: 10,
+    fontWeight: "800",
+    letterSpacing: 0.4,
+  },
+  proposalAmount: {
+    fontSize: 15,
+    fontWeight: "800",
+  },
+  proposalDesc: {
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  proposalMeta: {
+    fontSize: 11.5,
+  },
+  proposalActions: {
+    flexDirection: "row",
+    gap: 8,
+    marginTop: 4,
+  },
+  proposalBtnSecondary: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  proposalBtnSecondaryText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+  },
+  proposalBtnPrimary: {
+    flex: 1.6,
+    flexDirection: "row",
+    gap: 5,
+    paddingVertical: 8,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  proposalBtnPrimaryText: {
+    color: "#FFFFFF",
+    fontSize: 12.5,
+    fontWeight: "700",
+  },
   captionsCard: {
-    height: 175,
+    height: 160,
     borderRadius: 20,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 14,
     paddingVertical: 12,
   },
+  captionsCardCompact: {
+    height: 108,
+  },
   captionsContent: {
-    gap: 10,
+    gap: 8,
   },
   captionPlaceholder: {
-    fontSize: 13.5,
-    lineHeight: 20,
+    fontSize: 13,
+    lineHeight: 19,
     textAlign: "center",
-    marginTop: 42,
+    marginTop: 28,
   },
   turnRow: {
     gap: 2,
@@ -481,19 +740,19 @@ const styles = StyleSheet.create({
     textTransform: "uppercase",
   },
   turnText: {
-    fontSize: 14,
-    lineHeight: 20,
+    fontSize: 13.5,
+    lineHeight: 19,
   },
   controlsRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-evenly",
-    marginTop: 16,
+    marginTop: 12,
   },
   controlBtn: {
-    width: 74,
-    height: 74,
-    borderRadius: 37,
+    width: 72,
+    height: 72,
+    borderRadius: 36,
     alignItems: "center",
     justifyContent: "center",
     gap: 3,
@@ -503,9 +762,9 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   endCallBtn: {
-    width: 74,
-    height: 74,
-    borderRadius: 37,
+    width: 72,
+    height: 72,
+    borderRadius: 36,
     alignItems: "center",
     justifyContent: "center",
     elevation: 4,

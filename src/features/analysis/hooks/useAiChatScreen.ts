@@ -66,12 +66,8 @@ import {
   getAiMemories,
   type AiMemoryItem,
 } from "../services/aiMemoryService";
-import {
-  AiLiveVoiceController,
-  isLiveVoiceSupported,
-  type LiveTranscriptTurn,
-  type LiveVoiceStatus,
-} from "../services/aiLiveVoiceService";
+import { useLiveVoice } from "../providers/LiveVoiceProvider";
+import type { LiveTranscriptTurn } from "../services/aiLiveVoiceService";
 import {
   AI_VOICE_OPTIONS,
   DEFAULT_AI_VOICE_NAME,
@@ -1621,122 +1617,80 @@ export function useAiChatScreen() {
     }
   }, [historyLoaded, params.initialPrompt, sendMessage]);
 
-  const [showLiveVoiceModal, setShowLiveVoiceModal] = useState(false);
-  const [liveVoiceStatus, setLiveVoiceStatus] = useState<LiveVoiceStatus>("idle");
-  const [liveVoiceModel, setLiveVoiceModel] = useState("");
-  const [liveVoiceMuted, setLiveVoiceMuted] = useState(false);
-  const [liveMicLevel, setLiveMicLevel] = useState(0);
-  const [liveVoiceError, setLiveVoiceError] = useState<string | null>(null);
-  const [liveTranscriptTurns, setLiveTranscriptTurns] = useState<LiveTranscriptTurn[]>([]);
-  const liveVoiceControllerRef = useRef<AiLiveVoiceController | null>(null);
+  const liveVoice = useLiveVoice();
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
-  const liveVoiceSupported = isLiveVoiceSupported();
+  const liveVoiceSupported = liveVoice.isSupported;
 
   const startLiveVoiceSession = useCallback(async () => {
-    const granted = await requestMicPermission();
-    if (!granted) {
-      showError("Microphone permission is needed for Gemini Live voice.");
+    if (liveVoice.isActive) {
+      liveVoice.expandLiveSession();
       return;
     }
 
     await handleStopSpeaking().catch(() => {});
     await cancelVoiceRecording().catch(() => {});
 
-    setShowLiveVoiceModal(true);
-    setLiveVoiceError(null);
-    setLiveVoiceMuted(false);
-    setLiveMicLevel(0);
-    setLiveTranscriptTurns([]);
-    setLiveVoiceStatus("connecting");
-
-    if (!liveVoiceControllerRef.current) {
-      liveVoiceControllerRef.current = new AiLiveVoiceController();
-    }
-
-    try {
-      await liveVoiceControllerRef.current.start({
-        voiceName: selectedVoiceName,
-        language,
-        context: snapshot,
-        dataset,
-        memories,
-        callbacks: {
-          onStatusChange: (nextStatus) => setLiveVoiceStatus(nextStatus),
-          onModelReady: (model) => setLiveVoiceModel(model),
-          onMicLevel: (level) => setLiveMicLevel(level),
-          onTranscriptUpdate: (turns) => setLiveTranscriptTurns(turns),
-          onError: (errMsg) => setLiveVoiceError(errMsg),
-        },
-      });
-    } catch (err: any) {
-      setLiveVoiceStatus("error");
-      setLiveVoiceError(err?.message || "Could not start Gemini Live voice.");
-    }
+    await liveVoice.startLiveSession({
+      voiceName: selectedVoiceName,
+      language,
+      periodFilter,
+      includeSecretVaults,
+      onMemorySaved: () => {
+        if (!isMountedRef.current) return;
+        getAiMemories()
+          .then((list) => {
+            if (isMountedRef.current) setMemories(list);
+          })
+          .catch(() => {});
+      },
+      onSessionEnded: (turns: LiveTranscriptTurn[], resolvedModel: string) => {
+        if (turns.length === 0) return;
+        const converted: AiChatMessage[] = turns.map((t) => ({
+          id: t.id,
+          role: t.role,
+          text: t.text,
+          createdAt: new Date(t.createdAt).toISOString(),
+          modelUsed: t.role === "assistant" ? resolvedModel || "gemini-live" : undefined,
+        }));
+        const current = activeSessionRef.current;
+        const firstUserText = turns.find((t) => t.role === "user")?.text;
+        const updatedSession: AiChatSession = {
+          ...current,
+          title:
+            current.messages.length === 0 && firstUserText
+              ? firstUserText.slice(0, 42)
+              : current.title,
+          updatedAt: new Date().toISOString(),
+          messages: [...current.messages, ...converted],
+        };
+        if (isMountedRef.current) {
+          setActiveSession(updatedSession);
+        }
+        saveAiChatSession(updatedSession)
+          .then((list) => {
+            if (isMountedRef.current) setSessions(list);
+          })
+          .catch(() => {});
+      },
+    });
   }, [
-    dataset,
     handleStopSpeaking,
+    includeSecretVaults,
     language,
-    memories,
+    liveVoice,
+    periodFilter,
     selectedVoiceName,
-    showError,
-    snapshot,
   ]);
 
-  const handleToggleLiveMute = useCallback(() => {
-    setLiveVoiceMuted((prev) => {
-      const next = !prev;
-      liveVoiceControllerRef.current?.setMuted(next);
-      return next;
-    });
-  }, []);
-
-  const handleInterruptLiveAi = useCallback(() => {
-    liveVoiceControllerRef.current?.interruptAi();
-  }, []);
-
-  const handleEndLiveVoice = useCallback(async () => {
-    const controller = liveVoiceControllerRef.current;
-    const turns = controller ? await controller.stop(false) : [];
-    setShowLiveVoiceModal(false);
-    setLiveVoiceStatus("idle");
-    setLiveMicLevel(0);
-    setLiveVoiceMuted(false);
-    setLiveVoiceError(null);
-
-    if (turns.length > 0) {
-      const converted: AiChatMessage[] = turns.map((t) => ({
-        id: t.id,
-        role: t.role,
-        text: t.text,
-        createdAt: new Date(t.createdAt).toISOString(),
-        modelUsed: t.role === "assistant" ? liveVoiceModel || "gemini-live" : undefined,
-      }));
-      const current = activeSessionRef.current;
-      const firstUserText = turns.find((t) => t.role === "user")?.text;
-      const updatedSession: AiChatSession = {
-        ...current,
-        title:
-          current.messages.length === 0 && firstUserText
-            ? firstUserText.slice(0, 42)
-            : current.title,
-        updatedAt: new Date().toISOString(),
-        messages: [...current.messages, ...converted],
-      };
-      setActiveSession(updatedSession);
-      saveAiChatSession(updatedSession)
-        .then((list) => setSessions(list))
-        .catch(() => {});
-    }
-  }, [liveVoiceModel]);
-
-  useEffect(() => {
-    return () => {
-      liveVoiceControllerRef.current?.stop(false).catch(() => {});
-    };
-  }, []);
-
   const handleGoBack = useCallback(() => {
-    liveVoiceControllerRef.current?.stop(false).catch(() => {});
+    // Do NOT stop an active Live Voice call when navigating back — keep it floating!
     handleStopSpeaking().catch(() => {});
     cancelVoiceRecording().catch(() => {});
     if (navigation.canGoBack()) {
@@ -1764,18 +1718,8 @@ export function useAiChatScreen() {
     setShowModelPicker,
     showMemoryModal,
     setShowMemoryModal,
-    showLiveVoiceModal,
     liveVoiceSupported,
-    liveVoiceStatus,
-    liveVoiceModel,
-    liveVoiceMuted,
-    liveMicLevel,
-    liveVoiceError,
-    liveTranscriptTurns,
     startLiveVoiceSession,
-    handleToggleLiveMute,
-    handleInterruptLiveAi,
-    handleEndLiveVoice,
     memories,
     handleAddManualMemory,
     handleDeleteMemory,
