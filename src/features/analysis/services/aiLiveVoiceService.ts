@@ -485,6 +485,7 @@ export class AiLiveVoiceController {
   private turns: LiveTranscriptTurn[] = [];
   private activeUserTurnId: string | null = null;
   private activeAssistantTurnId: string | null = null;
+  private pendingUserBuffer = "";
   private speakingTimeout: ReturnType<typeof setTimeout> | null = null;
   private callbacks: LiveVoiceCallbacks | null = null;
   private dataset: FinancialQueryDataset | null = null;
@@ -495,35 +496,118 @@ export class AiLiveVoiceController {
     this.callbacks?.onStatusChange(next);
   }
 
-  private appendTranscript(role: "user" | "assistant", deltaText: string) {
-    const clean = deltaText;
-    if (!clean) return;
+  private normalizeTranscriptCompare(text: string): string {
+    return text
+      .toLowerCase()
+      .replace(/[\u064B-\u065F\u0670]/g, "")
+      .replace(/[أإآ]/g, "ا")
+      .replace(/ة/g, "ه")
+      .replace(/ى/g, "ي")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
 
+  private cleanTranscriptDisplay(text: string): string {
+    return text.replace(/[ \t]{2,}/g, " ").trim();
+  }
+
+  private reconcileTranscript(existing: string, incoming: string, isFinished = false): string {
+    const rawIn = incoming || "";
+    const trimmedIn = rawIn.trim();
+    if (!trimmedIn) return existing;
+    if (!existing.trim()) return rawIn.trimStart();
+
+    const normEx = this.normalizeTranscriptCompare(existing);
+    const normIn = this.normalizeTranscriptCompare(rawIn);
+    if (!normIn) return existing;
+
+    // 1. Exact suffix duplicate -> ignore
+    if (normEx.endsWith(normIn)) {
+      return existing;
+    }
+
+    // 2. Full or revised re-transcription from start -> REPLACE with latest correction!
+    const prefixLen = Math.min(8, normEx.length);
+    if (
+      prefixLen >= 4 &&
+      normIn.length >= prefixLen &&
+      (normIn.startsWith(normEx.slice(0, prefixLen)) ||
+        (isFinished && normIn.length >= normEx.length * 0.6 && normIn.includes(normEx.slice(0, Math.min(6, normEx.length)))))
+    ) {
+      return this.cleanTranscriptDisplay(rawIn);
+    }
+
+    // 3. Overlapping suffix/prefix stitch (avoid duplicated syllables/words)
+    const maxOverlap = Math.min(existing.length, rawIn.length, 48);
+    for (let k = maxOverlap; k >= 2; k -= 1) {
+      const exTail = this.normalizeTranscriptCompare(existing.slice(-k));
+      const inHead = this.normalizeTranscriptCompare(rawIn.slice(0, k));
+      if (exTail && exTail === inHead) {
+        return this.cleanTranscriptDisplay(`${existing}${rawIn.slice(k)}`);
+      }
+    }
+
+    // 4. Incremental delta append
+    return `${existing}${rawIn}`.replace(/[ \t]{2,}/g, " ");
+  }
+
+  private flushPendingUserTranscript() {
+    const cleaned = this.cleanTranscriptDisplay(this.pendingUserBuffer);
+    if (!cleaned) return;
+    if (!this.activeUserTurnId) {
+      const id = `live_u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      this.activeUserTurnId = id;
+      this.turns = [...this.turns, { id, role: "user", text: cleaned, createdAt: Date.now() }];
+    } else {
+      this.turns = this.turns.map((t) =>
+        t.id === this.activeUserTurnId ? { ...t, text: cleaned } : t,
+      );
+    }
+    this.callbacks?.onTranscriptUpdate?.([...this.turns]);
+  }
+
+  private appendTranscript(role: "user" | "assistant", deltaText: string, isFinished = false) {
     if (role === "user") {
       this.activeAssistantTurnId = null;
-      if (!this.activeUserTurnId) {
-        const id = `live_u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        this.activeUserTurnId = id;
-        this.turns = [...this.turns, { id, role: "user", text: clean.trimStart(), createdAt: Date.now() }];
-      } else {
-        this.turns = this.turns.map((t) =>
-          t.id === this.activeUserTurnId ? { ...t, text: `${t.text}${clean}` } : t,
+      if (deltaText) {
+        this.pendingUserBuffer = this.reconcileTranscript(
+          this.pendingUserBuffer,
+          deltaText,
+          isFinished,
         );
       }
+      // Show/update the user transcript on screen once finalized (or if already committed and receiving
+      // a late correction, update it in-place with the latest corrected text instead of keeping rough first guess!)
+      if (isFinished || this.activeUserTurnId) {
+        this.flushPendingUserTranscript();
+      }
+      if (isFinished) {
+        this.pendingUserBuffer = "";
+      }
+      return;
+    }
+
+    // Assistant started replying -> commit any pending finalized user text first
+    if (this.pendingUserBuffer.trim()) {
+      this.flushPendingUserTranscript();
+      this.pendingUserBuffer = "";
+    }
+    this.activeUserTurnId = null;
+
+    if (!deltaText) return;
+    if (!this.activeAssistantTurnId) {
+      const id = `live_a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      this.activeAssistantTurnId = id;
+      this.turns = [
+        ...this.turns,
+        { id, role: "assistant", text: deltaText.trimStart(), createdAt: Date.now() },
+      ];
     } else {
-      this.activeUserTurnId = null;
-      if (!this.activeAssistantTurnId) {
-        const id = `live_a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        this.activeAssistantTurnId = id;
-        this.turns = [
-          ...this.turns,
-          { id, role: "assistant", text: clean.trimStart(), createdAt: Date.now() },
-        ];
-      } else {
-        this.turns = this.turns.map((t) =>
-          t.id === this.activeAssistantTurnId ? { ...t, text: `${t.text}${clean}` } : t,
-        );
-      }
+      this.turns = this.turns.map((t) =>
+        t.id === this.activeAssistantTurnId
+          ? { ...t, text: this.reconcileTranscript(t.text, deltaText, isFinished) }
+          : t,
+      );
     }
 
     this.callbacks?.onTranscriptUpdate?.([...this.turns]);
@@ -674,6 +758,7 @@ export class AiLiveVoiceController {
     this.turns = Array.isArray(options.previousTurns) ? [...options.previousTurns] : [];
     this.activeUserTurnId = null;
     this.activeAssistantTurnId = null;
+    this.pendingUserBuffer = "";
     this.callbacks = options.callbacks;
     this.dataset = options.dataset;
     this.setStatus("connecting");
@@ -799,10 +884,9 @@ export class AiLiveVoiceController {
                 realtimeInputConfig: {
                   automaticActivityDetection: {
                     disabled: false,
-                    startOfSpeechSensitivity: "START_SENSITIVITY_LOW",
                     endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
-                    prefixPaddingMs: 300,
-                    silenceDurationMs: 850,
+                    prefixPaddingMs: 350,
+                    silenceDurationMs: 1500,
                   },
                 },
                 systemInstruction: { parts: [{ text: systemInstruction }] },
@@ -837,6 +921,10 @@ export class AiLiveVoiceController {
               return;
             }
             if (msg.toolCall?.functionCalls) {
+              if (this.pendingUserBuffer.trim()) {
+                this.flushPendingUserTranscript();
+                this.pendingUserBuffer = "";
+              }
               void this.handleToolCalls(msg.toolCall.functionCalls);
             }
             const sc = msg.serverContent;
@@ -847,19 +935,31 @@ export class AiLiveVoiceController {
                 this.activeAssistantTurnId = null;
                 this.setStatus("listening");
               }
-              if (sc.inputTranscription?.text) {
+              if (sc.inputTranscription?.text || sc.inputTranscription?.finished) {
                 this.suppressTrailingAudio = false;
-                this.appendTranscript("user", sc.inputTranscription.text);
+                this.appendTranscript(
+                  "user",
+                  sc.inputTranscription?.text || "",
+                  Boolean(sc.inputTranscription?.finished),
+                );
               }
               if (sc.outputTranscription?.text) {
                 if (!this.suppressTrailingAudio) {
-                  this.appendTranscript("assistant", sc.outputTranscription.text);
+                  this.appendTranscript(
+                    "assistant",
+                    sc.outputTranscription.text,
+                    Boolean(sc.outputTranscription?.finished),
+                  );
                 }
               }
               const parts = sc.modelTurn?.parts;
               if (Array.isArray(parts) && !this.suppressTrailingAudio) {
                 for (const part of parts) {
                   if (part?.inlineData?.data) {
+                    if (this.pendingUserBuffer.trim()) {
+                      this.flushPendingUserTranscript();
+                      this.pendingUserBuffer = "";
+                    }
                     this.markSpeakingBurst();
                     VoicePlayerModule.feedLiveAudioChunk?.(part.inlineData.data);
                   }
@@ -882,23 +982,33 @@ export class AiLiveVoiceController {
               break;
             case "audio":
               if (!this.suppressTrailingAudio && typeof msg.data === "string" && msg.data.length > 0) {
+                if (this.pendingUserBuffer.trim()) {
+                  this.flushPendingUserTranscript();
+                  this.pendingUserBuffer = "";
+                }
                 this.markSpeakingBurst();
                 VoicePlayerModule.feedLiveAudioChunk?.(msg.data);
               }
               break;
             case "inputTranscript":
               this.suppressTrailingAudio = false;
-              if (typeof msg.text === "string") {
-                this.appendTranscript("user", msg.text);
-              }
+              this.appendTranscript(
+                "user",
+                typeof msg.text === "string" ? msg.text : "",
+                Boolean(msg.finished),
+              );
               break;
             case "outputTranscript":
               if (!this.suppressTrailingAudio && typeof msg.text === "string") {
-                this.appendTranscript("assistant", msg.text);
+                this.appendTranscript("assistant", msg.text, Boolean(msg.finished));
               }
               break;
             case "toolCall":
               this.suppressTrailingAudio = false;
+              if (this.pendingUserBuffer.trim()) {
+                this.flushPendingUserTranscript();
+                this.pendingUserBuffer = "";
+              }
               if (Array.isArray(msg.functionCalls)) {
                 void this.handleToolCalls(msg.functionCalls);
               }
@@ -1019,11 +1129,16 @@ export class AiLiveVoiceController {
 
     this.activeUserTurnId = null;
     this.activeAssistantTurnId = null;
+    this.pendingUserBuffer = "";
     this.callbacks?.onMicLevel?.(0);
     this.setStatus("paused");
   }
 
   public async stop(notifyEnded = true): Promise<LiveTranscriptTurn[]> {
+    if (this.pendingUserBuffer.trim()) {
+      this.flushPendingUserTranscript();
+      this.pendingUserBuffer = "";
+    }
     const finalTurns = this.turns
       .map((t) => ({ ...t, text: t.text.trim() }))
       .filter((t) => t.text.length > 0);

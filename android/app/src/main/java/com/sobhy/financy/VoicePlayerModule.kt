@@ -1,6 +1,7 @@
 package com.sobhy.financy
 
 import android.content.Context
+import android.database.ContentObserver
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
@@ -18,6 +19,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
@@ -71,8 +73,8 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
   private var liveAudioTrack: AudioTrack? = null
   private val livePlaybackExecutor = Executors.newSingleThreadExecutor()
   private val livePlaybackGeneration = AtomicLong(0L)
-  private val speakerPlaybackEndMs = AtomicLong(0L)
-  @Volatile private var livePlaybackSampleRate: Int = 24000
+  @Volatile private var liveUsingVoiceCommStream: Boolean = false
+  private var volumeContentObserver: ContentObserver? = null
   private var previousAudioMode: Int = AudioManager.MODE_NORMAL
   private var audioModeOverridden = false
   private var usedCommunicationDeviceApi = false
@@ -929,9 +931,73 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     return false
   }
 
+  private fun computeVoiceCallPerceptualGain(am: AudioManager): Float {
+    return try {
+      val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL).coerceAtLeast(1)
+      val minVol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        am.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL).coerceIn(0, maxVol - 1)
+      } else {
+        1.coerceAtMost(maxVol - 1)
+      }
+      val curVol = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL).coerceIn(minVol, maxVol)
+      val span = (maxVol - minVol).coerceAtLeast(1)
+      val norm = ((curVol - minVol).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+      // Samsung STREAM_VOICE_CALL stays very loud even at its lowest notch; apply a smooth
+      // perceptual gain curve so turning Call Volume down makes the speaker genuinely quiet (0.05f -> 1.0f).
+      0.05f + 0.95f * (norm * norm)
+    } catch (_: Exception) {
+      1.0f
+    }
+  }
+
+  private fun syncLiveTrackVolume() {
+    val track = liveAudioTrack ?: return
+    if (!liveUsingVoiceCommStream) {
+      try {
+        track.setVolume(1.0f)
+      } catch (_: Exception) {
+      }
+      return
+    }
+    try {
+      val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+      val gain = computeVoiceCallPerceptualGain(am)
+      track.setVolume(gain)
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun registerVolumeObserver() {
+    unregisterVolumeObserver()
+    try {
+      val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+          syncLiveTrackVolume()
+        }
+      }
+      reactContext.contentResolver.registerContentObserver(
+        Settings.System.CONTENT_URI,
+        true,
+        observer
+      )
+      volumeContentObserver = observer
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun unregisterVolumeObserver() {
+    val obs = volumeContentObserver ?: return
+    volumeContentObserver = null
+    try {
+      reactContext.contentResolver.unregisterContentObserver(obs)
+    } catch (_: Exception) {
+    }
+  }
+
   private fun stopLiveAudioPlaybackInternal() {
     livePlaybackGeneration.incrementAndGet()
-    speakerPlaybackEndMs.set(0L)
+    liveUsingVoiceCommStream = false
+    unregisterVolumeObserver()
     val track = liveAudioTrack
     liveAudioTrack = null
     try {
@@ -1056,13 +1122,11 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
       liveAudioRecord = recorder
       liveMicActive.set(true)
       liveMicMuted.set(false)
-      acquireAudioFocus("live_mic", exclusive = true, forCommunication = false)
+      acquireAudioFocus("live_mic", exclusive = true, forCommunication = !hasExternalHeadset)
       recorder.startRecording()
 
       val thread = Thread({
         val buf = ByteArray(chunkBytes)
-        var cachedHasHeadset = hasExternalHeadset
-        var lastHeadsetCheckMs = System.currentTimeMillis()
         while (liveMicActive.get() && !Thread.currentThread().isInterrupted) {
           val read = try {
             recorder.read(buf, 0, buf.size)
@@ -1074,28 +1138,6 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
             emitLiveMicChunk("", 0.0)
             continue
           }
-
-          val now = System.currentTimeMillis()
-          if (now - lastHeadsetCheckMs >= 1000L) {
-            lastHeadsetCheckMs = now
-            cachedHasHeadset = try {
-              val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-              am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.any { dev ->
-                isExternalHeadsetDeviceType(dev.type)
-              } == true
-            } catch (_: Exception) {
-              cachedHasHeadset
-            }
-          }
-
-          // When on built-in loudspeaker (no earbuds/headphones), gate the mic while AI speech
-          // is playing out of USAGE_MEDIA + 340ms room-reverb tail so the AI never hears its own
-          // speaker output and interrupts itself. Full-duplex barge-in stays active on earbuds!
-          if (!cachedHasHeadset && now < speakerPlaybackEndMs.get() + 340L) {
-            emitLiveMicChunk("", 0.0)
-            continue
-          }
-
           val level = computePcm16Level(buf, read)
           val base64 = Base64.encodeToString(buf, 0, read, Base64.NO_WRAP)
           emitLiveMicChunk(base64, level)
@@ -1128,13 +1170,45 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     stopLiveAudioPlaybackInternal()
     val safeRate = if (sampleRate in 8000..48000) sampleRate else 24000
     try {
-      // Keep MODE_NORMAL + USAGE_MEDIA (STREAM_MUSIC) so:
-      // 1) Hardware Volume Down/Up smoothly adjusts AI volume all the way from 0% to 100%
-      //    (never stuck on Samsung's high STREAM_VOICE_CALL minimum floor!).
-      // 2) Bluetooth earbuds (AirPods / Soundcore) stay in full-bandwidth A2DP stereo instead
-      //    of dropping into crushed 8kHz SCO hands-free call codec, keeping both playback and
-      //    16kHz Egyptian Arabic mic capture crystal clear!
-      // 3) Audio automatically routes cleanly to earbuds, wired headphones, or phone speaker.
+      // Hybrid optimal audio routing:
+      // - Bluetooth earbuds / wired headphones: MODE_NORMAL + USAGE_MEDIA (full A2DP stereo,
+      //   0-100% Media Volume, 16kHz wideband mic, zero echo, true full-duplex barge-in!).
+      // - Phone loudspeaker (no headset): MODE_IN_COMMUNICATION + BUILTIN_SPEAKER +
+      //   USAGE_VOICE_COMMUNICATION so hardware AcousticEchoCanceler works (true full-duplex
+      //   barge-in with zero self-interruption), PLUS real-time perceptual AudioTrack.setVolume()
+      //   mapped to STREAM_VOICE_CALL so Volume Down smoothly lowers speakerphone to a quiet whisper!
+      var useVoiceCommAttributes = false
+      try {
+        val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        am?.let {
+          val outputDevices = it.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+          val hasExternalHeadset = outputDevices.any { dev -> isExternalHeadsetDeviceType(dev.type) }
+
+          if (!hasExternalHeadset) {
+            previousAudioMode = it.mode
+            it.mode = AudioManager.MODE_IN_COMMUNICATION
+            audioModeOverridden = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+              val speaker = it.availableCommunicationDevices.firstOrNull { d ->
+                d.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+              }
+              if (speaker != null) {
+                it.setCommunicationDevice(speaker)
+                usedCommunicationDeviceApi = true
+              } else {
+                @Suppress("DEPRECATION")
+                it.isSpeakerphoneOn = true
+              }
+            } else {
+              @Suppress("DEPRECATION")
+              it.isSpeakerphoneOn = true
+            }
+            useVoiceCommAttributes = true
+          }
+        }
+      } catch (_: Exception) {
+      }
+
       val minBuf = AudioTrack.getMinBufferSize(
         safeRate,
         AudioFormat.CHANNEL_OUT_MONO,
@@ -1143,7 +1217,10 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
       val bufferSize = maxOf(minBuf * 3, safeRate * 2 / 4) // >= 250ms smooth ring buffer
 
       val attrs = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setUsage(
+          if (useVoiceCommAttributes) AudioAttributes.USAGE_VOICE_COMMUNICATION
+          else AudioAttributes.USAGE_MEDIA
+        )
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
@@ -1160,11 +1237,15 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
         .setBufferSizeInBytes(bufferSize)
         .build()
 
-      acquireAudioFocus("live_play", exclusive = true, forCommunication = false)
-      livePlaybackSampleRate = safeRate
-      speakerPlaybackEndMs.set(0L)
-      track.play()
+      liveUsingVoiceCommStream = useVoiceCommAttributes
       liveAudioTrack = track
+      if (useVoiceCommAttributes) {
+        syncLiveTrackVolume()
+        registerVolumeObserver()
+      }
+
+      acquireAudioFocus("live_play", exclusive = true, forCommunication = useVoiceCommAttributes)
+      track.play()
       promise.resolve(true)
     } catch (e: Exception) {
       stopLiveAudioPlaybackInternal()
@@ -1176,22 +1257,15 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
   fun feedLiveAudioChunk(base64Pcm: String) {
     val generation = livePlaybackGeneration.get()
     if (base64Pcm.isBlank()) return
-    // Engage speaker echo gate immediately before executor dispatch to avoid any first-frame leak
-    val immediateNow = System.currentTimeMillis()
-    if (speakerPlaybackEndMs.get() < immediateNow + 120L) {
-      speakerPlaybackEndMs.set(immediateNow + 120L)
-    }
     livePlaybackExecutor.execute {
       if (livePlaybackGeneration.get() != generation) return@execute
       val track = liveAudioTrack ?: return@execute
       try {
         val pcmBytes = Base64.decode(base64Pcm, Base64.DEFAULT)
         if (pcmBytes.isEmpty()) return@execute
-        val bytesPerMs = (livePlaybackSampleRate * 2L).coerceAtLeast(16000L)
-        val chunkDurationMs = (pcmBytes.size * 1000L) / bytesPerMs
-        val now = System.currentTimeMillis()
-        val prevEnd = speakerPlaybackEndMs.get()
-        speakerPlaybackEndMs.set(maxOf(now, prevEnd) + chunkDurationMs)
+        if (liveUsingVoiceCommStream) {
+          syncLiveTrackVolume()
+        }
         if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
           track.play()
         }
@@ -1204,7 +1278,6 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
   @ReactMethod
   fun clearLiveAudioPlayback() {
     livePlaybackGeneration.incrementAndGet()
-    speakerPlaybackEndMs.set(0L)
     val track = liveAudioTrack ?: return
     try {
       track.pause()
