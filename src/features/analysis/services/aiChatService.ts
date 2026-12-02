@@ -31,6 +31,8 @@ export interface AiProposedTransactionAction {
   description: string;
   categoryId?: string;
   categoryName?: string;
+  budgetId?: string;
+  budgetName?: string;
   accountId: string;
   accountName: string;
   toAccountId?: string;
@@ -319,6 +321,28 @@ function resolveCategory(
   return pool[0];
 }
 
+function resolveBudget(
+  dataset: FinancialQueryDataset,
+  budgetId?: string,
+  budgetName?: string,
+) {
+  const activeBudgets = dataset.budgets.filter((b) => !b.deleted);
+  if (budgetId) {
+    const byId = activeBudgets.find((b) => b.id === budgetId);
+    if (byId) return byId;
+  }
+  const needle = normalizeLookupText(budgetName || budgetId || "");
+  if (!needle) return undefined;
+  const exact = activeBudgets.find(
+    (b) => normalizeLookupText(b.name) === needle,
+  );
+  if (exact) return exact;
+  return activeBudgets.find((b) => {
+    const n = normalizeLookupText(b.name);
+    return n.includes(needle) || needle.includes(n);
+  });
+}
+
 function isValidIsoDate(val: unknown): val is string {
   return typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
 }
@@ -388,6 +412,10 @@ export function normalizeProposedActions(
       item.categoryId,
       item.categoryName,
     );
+    const budget =
+      type === "expense"
+        ? resolveBudget(dataset, item.budgetId, item.budgetName)
+        : undefined;
     normalized.push({
       id: `prop_${Date.now()}_${i}`,
       kind: "add_transaction",
@@ -396,6 +424,8 @@ export function normalizeProposedActions(
       description: rawDesc || cat?.name || (type === "income" ? "Income" : "Expense"),
       categoryId: cat?.id,
       categoryName: cat?.name || (typeof item.categoryName === "string" ? item.categoryName.trim() : undefined),
+      budgetId: budget?.id,
+      budgetName: budget?.name,
       accountId: sourceWallet.id,
       accountName: sourceWallet.name,
       date,
@@ -429,6 +459,16 @@ function buildChatSystemPrompt(
     )
     .slice(0, 16)
     .map((w) => ({ id: w.id, name: w.name, type: w.type }));
+  const activeBudgets = dataset.budgets
+    .filter((b) => !b.deleted)
+    .slice(0, 20)
+    .map((b) => ({
+      id: b.id,
+      name: b.name,
+      limit: b.amount,
+      period: b.period || "monthly",
+      ...(b.categoryId ? { categoryId: b.categoryId } : {}),
+    }));
 
   const displayCurrency =
     snapshot.currency === "GBP" || snapshot.currency === "EGP"
@@ -474,10 +514,17 @@ CONTEXT (use ONLY when relevant to the user's question):
 - Active period: "${snapshot.period.label}" (${snapshot.period.startDate} to ${snapshot.period.endDate}, payday cycle day ${snapshot.period.billingPeriodStartDay})
 - Expense categories: ${JSON.stringify(expenseCategories)}
 - Income categories: ${JSON.stringify(incomeCategories)}
+- Active Budgets (optional spending envelopes — SEPARATE from Categories!): ${JSON.stringify(activeBudgets)}
 - Wallets: ${JSON.stringify(visibleWallets)}
-- Pre-computed period snapshot (100% verified numbers): ${JSON.stringify(promptSnapshot)}
+- Pre-computed period snapshot (100% verified numbers, includes todaySummary): ${JSON.stringify(promptSnapshot)}
 
-LOCAL READ QUERY TOOLS (use ONLY if the snapshot lacks detail needed for the user's question):
+FINANCY DATA MODEL (CRITICAL — DO NOT CONFUSE THESE THREE):
+1. Category ("categoryId"): WHAT was bought (e.g. فطار، أكل، مواصلات، علاج). Every expense/income has a category.
+2. Budget ("budgetId"): An OPTIONAL spending envelope/cap from Active Budgets (e.g. "مصاريف البيت"). An expense can have BOTH a Category (e.g. فطار) AND a Budget (e.g. مصاريف البيت)! NEVER overwrite the Category with a Budget name — set BOTH "categoryId" and "budgetId"!
+3. Wallet/Account ("accountId"): WHERE the money came from or went to (e.g. Cash, Debit meza).
+
+LOCAL READ QUERY TOOLS:
+- For questions about TODAY's details, YESTERDAY, or any specific date/item/category, ALWAYS call "searchTransactions" first (NEVER assume 0 transactions from notableExpenses — notableExpenses only contains the top 5 largest expenses!).
 1. "searchTransactions": { query?: string, categoryName?: string, type?: "income"|"expense"|"all", fromDate?: "YYYY-MM-DD", toDate?: "YYYY-MM-DD", sortBy?: "date"|"amount", limit?: number }
 2. "getCategoryBreakdown": { fromDate?: "YYYY-MM-DD", toDate?: "YYYY-MM-DD", type?: "expense"|"income" }
 3. "comparePeriods": { periodAStart: "YYYY-MM-DD", periodAEnd: "YYYY-MM-DD", periodBStart: "YYYY-MM-DD", periodBEnd: "YYYY-MM-DD", categoryName?: string }
@@ -486,10 +533,11 @@ LOCAL READ QUERY TOOLS (use ONLY if the snapshot lacks detail needed for the use
 
 PROPOSING DATABASE WRITES (HUMAN-IN-THE-LOOP APPROVAL):
 - When the user asks to log, add, record, save, or register one or more expenses, incomes, or transfers (e.g., "صرفت 150 أكل من الكاش و 60 أوبر", "add 200 coffee from bank", "حولت 1000 من البنك للكاش"):
-  1. Match the best categoryId/categoryName from the Expense/Income categories above and the best accountId/accountName from Wallets above (default to Cash wallet if not specified; default date to ${snapshot.generatedForDate}, resolving "yesterday"/"امبارح" accurately).
-  2. NEVER claim the transaction is already saved! Tell the user briefly that you prepared the entry/entries below for them to review and confirm.
+  1. Match the best categoryId/categoryName from Expense/Income categories, the best budgetId/budgetName from Active Budgets (whenever a budget applies or the user names a budget like "مصاريف البيت"), and the best accountId/accountName from Wallets (default to Cash if unspecified; default date to ${snapshot.generatedForDate}).
+  2. NEVER claim the transaction is already saved! Tell the user briefly that you prepared the entry/entries below (and they can tap any item to edit it before confirming).
   3. Append ONE single marker at the end of your reply:
-@@PROPOSE{"actions":[{"kind":"add_transaction","type":"expense","amount":150,"description":"أكل","categoryId":"...","categoryName":"أكل","accountId":"default_cash","accountName":"Cash","date":"${snapshot.generatedForDate}"}]}@@
+@@PROPOSE{"actions":[{"kind":"add_transaction","type":"expense","amount":150,"description":"أكل","categoryId":"...","categoryName":"أكل","budgetId":"...","budgetName":"مصاريف البيت","accountId":"default_cash","accountName":"Cash","date":"${snapshot.generatedForDate}"}]}@@
+  - Omit budgetId/budgetName only if no budget applies or for income/transfer.
   - For transfers, set "type":"transfer" and include both "accountId"/"accountName" (source) and "toAccountId"/"toAccountName" (destination).
 
 GENERAL RULES:

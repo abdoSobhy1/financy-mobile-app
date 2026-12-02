@@ -29,6 +29,7 @@ interface AiChatBubbleProps {
   onSeekVoice?: (message: AiChatMessage, positionMs: number) => void;
   onSkipVoice?: (message: AiChatMessage, deltaMs: number) => void;
   onRetry?: (message: AiChatMessage) => void;
+  onEditProposalAction?: (messageId: string, actionId: string) => void;
   onConfirmProposal?: (messageId: string, selectedActionIds: string[]) => void;
   onCancelProposal?: (messageId: string) => void;
   onSelectFollowUp: (prompt: string) => void;
@@ -54,6 +55,7 @@ export function AiChatBubble({
   onSeekVoice,
   onSkipVoice,
   onRetry,
+  onEditProposalAction,
   onConfirmProposal,
   onCancelProposal,
   onSelectFollowUp,
@@ -561,14 +563,23 @@ export function AiChatBubble({
                   const metaLine =
                     act.type === "transfer"
                       ? `${act.accountName} → ${act.toAccountName || ""} · ${act.date}`
-                      : `${act.categoryName || "General"} · ${act.accountName} · ${act.date}`;
+                      : [
+                          act.categoryName || "General",
+                          act.budgetName ? `Budget: ${act.budgetName}` : null,
+                          act.accountName,
+                          act.date,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ");
+
+                  const canEditRow =
+                    isPending &&
+                    act.type !== "transfer" &&
+                    Boolean(onEditProposalAction);
 
                   return (
-                    <TouchableOpacity
+                    <View
                       key={act.id}
-                      disabled={!isPending || message.proposedActions!.length <= 1}
-                      onPress={() => toggleActionSelection(act.id)}
-                      activeOpacity={0.78}
                       style={[
                         styles.proposalItemRow,
                         {
@@ -579,18 +590,30 @@ export function AiChatBubble({
                       ]}
                     >
                       {isPending && message.proposedActions!.length > 1 ? (
-                        <Ionicons
-                          name={isIncluded ? "checkbox" : "square-outline"}
-                          size={18}
-                          color={
-                            isIncluded
-                              ? colors.primary
-                              : colors.onSurfaceVariant
-                          }
-                        />
+                        <TouchableOpacity
+                          onPress={() => toggleActionSelection(act.id)}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        >
+                          <Ionicons
+                            name={isIncluded ? "checkbox" : "square-outline"}
+                            size={18}
+                            color={
+                              isIncluded
+                                ? colors.primary
+                                : colors.onSurfaceVariant
+                            }
+                          />
+                        </TouchableOpacity>
                       ) : null}
 
-                      <View style={styles.proposalItemMain}>
+                      <TouchableOpacity
+                        disabled={!canEditRow}
+                        onPress={() =>
+                          onEditProposalAction?.(message.id, act.id)
+                        }
+                        activeOpacity={0.75}
+                        style={styles.proposalItemMain}
+                      >
                         <View style={styles.proposalItemTop}>
                           <Text
                             style={[
@@ -601,19 +624,28 @@ export function AiChatBubble({
                           >
                             {act.description}
                           </Text>
-                          <Text
-                            style={[
-                              styles.proposalItemAmount,
-                              { color: typeColor },
-                            ]}
-                          >
-                            {act.type === "income"
-                              ? "+"
-                              : act.type === "expense"
-                                ? "-"
-                                : ""}
-                            {formatCurrency(act.amount)}
-                          </Text>
+                          <View style={styles.proposalAmountEditRow}>
+                            <Text
+                              style={[
+                                styles.proposalItemAmount,
+                                { color: typeColor },
+                              ]}
+                            >
+                              {act.type === "income"
+                                ? "+"
+                                : act.type === "expense"
+                                  ? "-"
+                                  : ""}
+                              {formatCurrency(act.amount)}
+                            </Text>
+                            {canEditRow ? (
+                              <Ionicons
+                                name="create-outline"
+                                size={14}
+                                color={colors.onSurfaceVariant}
+                              />
+                            ) : null}
+                          </View>
                         </View>
 
                         <View style={styles.proposalItemBottom}>
@@ -646,8 +678,8 @@ export function AiChatBubble({
                             {metaLine}
                           </Text>
                         </View>
-                      </View>
-                    </TouchableOpacity>
+                      </TouchableOpacity>
+                    </View>
                   );
                 })}
               </View>
@@ -993,6 +1025,11 @@ const styles = StyleSheet.create({
   proposalItemAmount: {
     fontSize: 13.5,
     fontWeight: "800",
+  },
+  proposalAmountEditRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
   },
   proposalItemBottom: {
     flexDirection: "row",

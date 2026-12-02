@@ -72,6 +72,11 @@ function safeParseDate(value: unknown): Date | null {
   }
 }
 
+function formatLocalDateKey(value: string): string {
+  const parsed = safeParseDate(value);
+  return parsed ? format(parsed, "yyyy-MM-dd") : value.slice(0, 10);
+}
+
 function normalizeSearchText(value: string): string {
   return value
     .toLowerCase()
@@ -142,6 +147,9 @@ export function executeFinancialQuery(
 ): FinancialQueryExecutionResult {
   const args = request.args || {};
   const categoryMap = getCategoryMap(dataset.categories);
+  const budgetMap = new Map(
+    dataset.budgets.filter((b) => !b.deleted).map((b) => [b.id, b]),
+  );
   const eligible = getEligibleTransactions(dataset);
   const refDate = dataset.referenceDate || new Date();
 
@@ -208,13 +216,16 @@ export function executeFinancialQuery(
           maxAmount: amounts.length > 0 ? normalizeMoney(Math.max(...amounts)) : 0,
           minAmount: amounts.length > 0 ? normalizeMoney(Math.min(...amounts)) : 0,
           transactions: sorted.slice(0, limit).map((tx) => ({
-            date: tx.date.slice(0, 10),
+            date: formatLocalDateKey(tx.date),
             type: tx.type,
             amount: normalizeMoney(tx.amount),
             description: (tx.description || "").slice(0, 60),
             category:
               (tx.categoryId ? categoryMap.get(tx.categoryId)?.name : undefined) ??
               "Uncategorized",
+            ...(tx.budgetId && budgetMap.get(tx.budgetId)?.name
+              ? { budget: budgetMap.get(tx.budgetId)!.name }
+              : {}),
           })),
         },
       };

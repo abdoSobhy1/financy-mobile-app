@@ -98,6 +98,12 @@ export interface NotableTransactionSnapshot {
 export interface FinancialContextSnapshot {
   generatedForDate: string;
   currency: string;
+  todaySummary: {
+    date: string;
+    expenseTotal: number;
+    incomeTotal: number;
+    transactionCount: number;
+  };
   period: {
     label: AnalysisPeriodFilter;
     startDate: string;
@@ -576,10 +582,28 @@ export function buildFinancialContext(
       ? Math.max(medianExpense * 2.5, totalExpenses * 0.15)
       : Number.POSITIVE_INFINITY;
 
+  const formatLocalDate = (raw: string): string => {
+    const parsed = safeParseDate(raw);
+    return parsed ? format(parsed, "yyyy-MM-dd") : raw.slice(0, 10);
+  };
+
+  const todayKey = format(referenceDate, "yyyy-MM-dd");
+  const todayTransactions = eligibleTransactions.filter(
+    (tx) => formatLocalDate(tx.date) === todayKey,
+  );
+  const todayExpenseTotal = sumMoney(
+    todayTransactions.filter((t) => t.type === "expense"),
+    (t) => t.amount,
+  );
+  const todayIncomeTotal = sumMoney(
+    todayTransactions.filter((t) => t.type === "income"),
+    (t) => t.amount,
+  );
+
   const toNotable = (tx: Transaction): NotableTransactionSnapshot => ({
     description: (tx.description || "Expense").trim().slice(0, 60),
     amount: normalizeMoney(tx.amount),
-    date: tx.date.slice(0, 10),
+    date: formatLocalDate(tx.date),
     category:
       (tx.categoryId ? categoryMap.get(tx.categoryId)?.name : undefined) ??
       "Uncategorized",
@@ -609,6 +633,12 @@ export function buildFinancialContext(
   return {
     generatedForDate: format(referenceDate, "yyyy-MM-dd"),
     currency,
+    todaySummary: {
+      date: todayKey,
+      expenseTotal: todayExpenseTotal,
+      incomeTotal: todayIncomeTotal,
+      transactionCount: todayTransactions.length,
+    },
     period: {
       label: periodLabel,
       startDate: format(startDate, "yyyy-MM-dd"),

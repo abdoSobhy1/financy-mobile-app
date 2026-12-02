@@ -25,6 +25,8 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { CategoryCreationModal } from "../../categories/components/CategoryCreationModal";
+import { VoiceEntryEditorModal } from "../../voice/components/VoiceEntryEditorModal";
 import { AiChatBubble } from "../components/AiChatBubble";
 import { AiChatDrawer } from "../components/AiChatDrawer";
 import { AiModelPickerModal } from "../components/AiModelPickerModal";
@@ -62,6 +64,21 @@ export const AiChatScreen: React.FC = () => {
     confirmingProposalMessageId,
     handleConfirmProposedActions,
     handleCancelProposedActions,
+    editingProposalIndex,
+    editingProposalItems,
+    proposalEditData,
+    setProposalEditData,
+    showCreateCategoryModal,
+    setShowCreateCategoryModal,
+    categoriesMap,
+    categoryIds,
+    budgetsMap,
+    budgetIds,
+    visibleEditorWallets,
+    handleEditProposedAction,
+    handleSetProposalEditorIndex,
+    handleSaveProposedActionEdit,
+    handleQuickCreateCategory,
     quotaSummary,
     inputText,
     setInputText,
@@ -525,6 +542,7 @@ export const AiChatScreen: React.FC = () => {
                     onSeekVoice={handleSeekVoice}
                     onSkipVoice={handleSkipVoice}
                     onRetry={handleRetryMessage}
+                    onEditProposalAction={handleEditProposedAction}
                     onConfirmProposal={handleConfirmProposedActions}
                     onCancelProposal={handleCancelProposedActions}
                     onSelectFollowUp={(prompt) => sendMessage(prompt)}
@@ -831,6 +849,28 @@ export const AiChatScreen: React.FC = () => {
           selectedModelId={selectedModelId}
           onSelectModel={handleSelectModel}
           onClose={() => setShowModelPicker(false)}
+        />
+
+        <VoiceEntryEditorModal
+          editingIndex={editingProposalIndex}
+          setEditingIndex={handleSetProposalEditorIndex}
+          parsedTransactions={editingProposalItems}
+          editData={proposalEditData}
+          setEditData={setProposalEditData}
+          categoryIds={categoryIds}
+          categoriesMap={categoriesMap}
+          setShowCreateCategoryModal={setShowCreateCategoryModal}
+          budgetIds={budgetIds}
+          budgetsMap={budgetsMap}
+          wallets={visibleEditorWallets}
+          saveEdit={handleSaveProposedActionEdit}
+        />
+
+        <CategoryCreationModal
+          visible={showCreateCategoryModal}
+          onClose={() => setShowCreateCategoryModal(false)}
+          onCreateCategory={handleQuickCreateCategory}
+          type={proposalEditData.type}
         />
       </View>
     </GestureDetector>

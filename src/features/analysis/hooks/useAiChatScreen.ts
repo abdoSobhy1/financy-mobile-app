@@ -22,10 +22,12 @@ import {
   type GeminiDailyUsage,
 } from "../../../infrastructure/ai/geminiQuotaService";
 import { useIsOwner } from "../../auth/hooks/useIsOwner";
+import { addCategory } from "../../categories/store/categoriesSlice";
 import {
   addTransaction,
   fetchTransactions,
 } from "../../transactions/store/transactionsSlice";
+import type { VoiceEntryEditData } from "../../voice/components/VoiceEntryEditorModal";
 import { walletService } from "../../wallets/services/walletService";
 import { isSecretWallet } from "../../wallets/model/walletVisibility";
 import type { DrawerQuotaSummary } from "../components/AiChatDrawer";
@@ -217,6 +219,12 @@ export function useAiChatScreen() {
   const debts = useSelector(selectDebtsArray);
   const debtPayments = useSelector(selectDebtPaymentsArray);
   const settingsData = useSelector((state: RootState) => state.settings?.data);
+  const { items: categoriesMap, ids: categoryIds } = useSelector(
+    (state: RootState) => state.categories,
+  );
+  const { items: budgetsMap, ids: budgetIds } = useSelector(
+    (state: RootState) => state.budgets,
+  );
 
   const [wallets, setWallets] = useState<WalletAccount[]>(() =>
     walletService.getCachedWallets(),
@@ -240,6 +248,20 @@ export function useAiChatScreen() {
   );
   const [confirmingProposalMessageId, setConfirmingProposalMessageId] =
     useState<string | null>(null);
+  const [editingProposalTarget, setEditingProposalTarget] = useState<{
+    messageId: string;
+    actionId: string;
+    index: number;
+  } | null>(null);
+  const [proposalEditData, setProposalEditData] = useState<VoiceEntryEditData>({
+    amount: "",
+    description: "",
+    categoryId: "",
+    type: "expense",
+    budgetId: undefined,
+    accountId: undefined,
+  });
+  const [showCreateCategoryModal, setShowCreateCategoryModal] = useState(false);
 
   // Composer & live streaming state
   const [inputText, setInputText] = useState("");
@@ -1272,6 +1294,7 @@ export function useAiChatScreen() {
                 amount: String(action.amount),
                 type: action.type,
                 categoryId: action.categoryId || "",
+                budgetId: action.budgetId,
                 accountId: action.accountId,
                 description: action.description,
                 date: safeDate,
@@ -1338,6 +1361,141 @@ export function useAiChatScreen() {
     [updateSessionMessage],
   );
 
+  const visibleEditorWallets = useMemo(
+    () =>
+      wallets.filter(
+        (w) =>
+          !w.deleted &&
+          !w.archived &&
+          (includeSecretVaults || !isSecretWallet(w)),
+      ),
+    [wallets, includeSecretVaults],
+  );
+
+  const handleEditProposedAction = useCallback(
+    (messageId: string, actionId: string) => {
+      const msg = activeSessionRef.current.messages.find(
+        (m) => m.id === messageId,
+      );
+      if (!msg?.proposedActions?.length) return;
+      const idx = msg.proposedActions.findIndex((a) => a.id === actionId);
+      if (idx < 0) return;
+      const act = msg.proposedActions[idx];
+      if (act.type === "transfer") return;
+
+      setProposalEditData({
+        description: act.description || "",
+        amount: String(act.amount ?? ""),
+        type: act.type === "income" ? "income" : "expense",
+        categoryId: act.categoryId || "",
+        budgetId: act.budgetId,
+        accountId: act.accountId,
+      });
+      setEditingProposalTarget({ messageId, actionId, index: idx });
+    },
+    [],
+  );
+
+  const handleSetProposalEditorIndex = useCallback((idx: number | null) => {
+    if (idx === null) {
+      setEditingProposalTarget(null);
+    }
+  }, []);
+
+  const handleSaveProposedActionEdit = useCallback(() => {
+    if (!editingProposalTarget) return;
+    const numericAmount = parseFloat(proposalEditData.amount.replace(/,/g, ""));
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      showError("Enter a valid amount greater than 0.");
+      return;
+    }
+
+    const chosenCat = proposalEditData.categoryId
+      ? categoriesMap[proposalEditData.categoryId]
+      : undefined;
+    const chosenBudget =
+      proposalEditData.type === "expense" && proposalEditData.budgetId
+        ? budgetsMap[proposalEditData.budgetId]
+        : undefined;
+    const chosenWallet = proposalEditData.accountId
+      ? wallets.find((w) => w.id === proposalEditData.accountId)
+      : undefined;
+
+    const cleanDesc =
+      proposalEditData.description.trim() ||
+      chosenCat?.name ||
+      (proposalEditData.type === "income" ? "Income" : "Expense");
+
+    const session = activeSessionRef.current;
+    updateSessionMessage(
+      session.id,
+      editingProposalTarget.messageId,
+      (m) => ({
+        ...m,
+        proposedActions: (m.proposedActions || []).map((a) =>
+          a.id === editingProposalTarget.actionId
+            ? {
+                ...a,
+                type: proposalEditData.type,
+                amount: Math.round(numericAmount * 100) / 100,
+                description: cleanDesc,
+                categoryId: chosenCat?.id || undefined,
+                categoryName: chosenCat?.name || undefined,
+                budgetId: chosenBudget?.id || undefined,
+                budgetName: chosenBudget?.name || undefined,
+                accountId: chosenWallet?.id || a.accountId,
+                accountName: chosenWallet?.name || a.accountName,
+              }
+            : a,
+        ),
+      }),
+      true,
+    );
+    setEditingProposalTarget(null);
+  }, [
+    editingProposalTarget,
+    proposalEditData,
+    categoriesMap,
+    budgetsMap,
+    wallets,
+    updateSessionMessage,
+    showError,
+  ]);
+
+  const handleQuickCreateCategory = useCallback(
+    async (data: {
+      name: string;
+      type: "income" | "expense";
+      color?: string;
+      icon?: string;
+    }) => {
+      try {
+        const created = await dispatch(
+          addCategory({
+            name: data.name,
+            type: data.type || "expense",
+            color: data.color || "#14B8A6",
+            icon: data.icon || "pricetag",
+          }),
+        ).unwrap();
+        setProposalEditData((prev) => ({ ...prev, categoryId: created.id }));
+        setShowCreateCategoryModal(false);
+        showSuccess(`Created "${created.name}"`);
+      } catch {
+        showError("Could not create category");
+      }
+    },
+    [dispatch, showSuccess, showError],
+  );
+
+  const editingProposalItems = useMemo(() => {
+    if (!editingProposalTarget) return [];
+    const msg = activeSession.messages.find(
+      (m) => m.id === editingProposalTarget.messageId,
+    );
+    return msg?.proposedActions || [];
+  }, [editingProposalTarget, activeSession.messages]);
+
   useEffect(() => {
     if (
       historyLoaded &&
@@ -1382,6 +1540,21 @@ export function useAiChatScreen() {
     confirmingProposalMessageId,
     handleConfirmProposedActions,
     handleCancelProposedActions,
+    editingProposalIndex: editingProposalTarget?.index ?? null,
+    editingProposalItems,
+    proposalEditData,
+    setProposalEditData,
+    showCreateCategoryModal,
+    setShowCreateCategoryModal,
+    categoriesMap,
+    categoryIds,
+    budgetsMap,
+    budgetIds,
+    visibleEditorWallets,
+    handleEditProposedAction,
+    handleSetProposalEditorIndex,
+    handleSaveProposedActionEdit,
+    handleQuickCreateCategory,
     quotaSummary,
     inputText,
     setInputText,

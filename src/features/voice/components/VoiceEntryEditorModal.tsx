@@ -1,26 +1,50 @@
+import React from "react";
 import { useAppTheme, resolveCategoryColor } from "../../../shared/theme/ThemeProvider";
+import type { Budget, Category, WalletAccount } from "../../../shared/types";
 import { styles } from "./VoiceVerifySection.styles";
-import type { VoiceVerifyScreenController } from "../hooks/useVoiceVerifyScreen";
 
 import { View, Text, TouchableOpacity, ScrollView, Modal, TextInput, TouchableWithoutFeedback, KeyboardAvoidingView, Platform } from "react-native";
 
 import { Ionicons } from "@expo/vector-icons";
 
-interface VoiceEntryEditorModalProps {
-  editingIndex: VoiceVerifyScreenController["editingIndex"];
-  setEditingIndex: VoiceVerifyScreenController["setEditingIndex"];
-  parsedTransactions: VoiceVerifyScreenController["parsedTransactions"];
-  editData: VoiceVerifyScreenController["editData"];
-  setEditData: VoiceVerifyScreenController["setEditData"];
-  categoryIds: VoiceVerifyScreenController["categoryIds"];
-  categoriesMap: VoiceVerifyScreenController["categoriesMap"];
-  setShowCreateCategoryModal: VoiceVerifyScreenController["setShowCreateCategoryModal"];
-  budgetIds: VoiceVerifyScreenController["budgetIds"];
-  budgetsMap: VoiceVerifyScreenController["budgetsMap"];
-  saveEdit: VoiceVerifyScreenController["saveEdit"];
-
+export interface VoiceEntryEditData {
+  amount: string;
+  description: string;
+  categoryId: string;
+  type: "income" | "expense";
+  budgetId?: string;
+  accountId?: string;
 }
-export function VoiceEntryEditorModal({ editingIndex, setEditingIndex, parsedTransactions, editData, setEditData, categoryIds, categoriesMap, setShowCreateCategoryModal, budgetIds, budgetsMap, saveEdit }: VoiceEntryEditorModalProps) {
+
+interface VoiceEntryEditorModalProps<T extends VoiceEntryEditData = VoiceEntryEditData> {
+  editingIndex: number | null;
+  setEditingIndex: (idx: number | null) => void;
+  parsedTransactions: ReadonlyArray<unknown>;
+  editData: T;
+  setEditData: React.Dispatch<React.SetStateAction<T>>;
+  categoryIds: string[];
+  categoriesMap: Record<string, Category>;
+  setShowCreateCategoryModal: (show: boolean) => void;
+  budgetIds: string[];
+  budgetsMap: Record<string, Budget>;
+  wallets?: WalletAccount[];
+  saveEdit: () => void;
+}
+
+export function VoiceEntryEditorModal<T extends VoiceEntryEditData = VoiceEntryEditData>({
+  editingIndex,
+  setEditingIndex,
+  parsedTransactions,
+  editData,
+  setEditData,
+  categoryIds,
+  categoriesMap,
+  setShowCreateCategoryModal,
+  budgetIds,
+  budgetsMap,
+  wallets,
+  saveEdit,
+}: VoiceEntryEditorModalProps<T>) {
   const { colors, typography, isDark } = useAppTheme();
 
   return (<Modal
@@ -179,6 +203,7 @@ export function VoiceEntryEditorModal({ editingIndex, setEditingIndex, parsedTra
           </TouchableOpacity>
           {budgetIds.map((id) => {
             const b = budgetsMap[id];
+            if (!b || b.deleted) return null;
             const isSelected = editData.budgetId === id;
             return (
               <TouchableOpacity
@@ -201,6 +226,41 @@ export function VoiceEntryEditorModal({ editingIndex, setEditingIndex, parsedTra
             );
           })}
         </ScrollView>
+
+        {wallets && wallets.length > 0 ? (
+          <>
+            <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
+              Wallet
+            </Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={{ marginBottom: 20, paddingBottom: 8 }}>
+              {wallets.map((w) => {
+                const isSelected = editData.accountId === w.id;
+                return (
+                  <TouchableOpacity
+                    key={w.id}
+                    onPress={() => setEditData((prev) => ({ ...prev, accountId: w.id }))}
+                    style={[
+                      styles.modalCatPill,
+                      { backgroundColor: isSelected ? colors.primary : colors.surfaceVariant },
+                    ]}>
+                    <Ionicons
+                      name={(w.icon || "wallet-outline") as React.ComponentProps<typeof Ionicons>["name"]}
+                      size={14}
+                      color={isSelected ? colors.onPrimary : colors.onSurfaceVariant}
+                      style={{ marginRight: 4 }}
+                    />
+                    <Text style={[typography.label, { color: isSelected ? colors.onPrimary : colors.onSurfaceVariant }]}>
+                      {w.name}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </>
+        ) : null}
 
         <TouchableOpacity
           style={[styles.saveBtn, { backgroundColor: colors.primary }]}

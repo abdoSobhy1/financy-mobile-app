@@ -353,7 +353,7 @@ async function run() {
   assert.equal(containsGeneratedCode("صرفت **150 ج.م** على الأكل النهاردة."), false);
 
   const streamProposal = parseStreamedChatOutput(
-    `جهزتلك المصروف ده للمراجعة:\n@@PROPOSE{"actions":[{"kind":"add_transaction","type":"expense","amount":150,"description":"غدا","categoryName":"Food","accountName":"Cash","date":"2026-12-10"}]}@@`,
+    `جهزتلك المصروف ده للمراجعة:\n@@PROPOSE{"actions":[{"kind":"add_transaction","type":"expense","amount":150,"description":"غدا","categoryName":"Food","budgetName":"Food Budget","accountName":"Cash","date":"2026-12-10"}]}@@`,
   );
   assert.equal(streamProposal.visibleText, "جهزتلك المصروف ده للمراجعة:");
   assert.equal(streamProposal.rawProposedActions?.length, 1);
@@ -365,6 +365,8 @@ async function run() {
   );
   assert.equal(normalizedActions.length, 1);
   assert.equal(normalizedActions[0].categoryId, "c_food");
+  assert.equal(normalizedActions[0].budgetId, "b_food");
+  assert.equal(normalizedActions[0].budgetName, "Food Budget");
   assert.equal(normalizedActions[0].accountId, "w_cash");
   assert.equal(normalizedActions[0].amount, 150);
   console.log("✓ Test 9: Auto-language, prompt-injection firewall, and @@PROPOSE normalization passed");
