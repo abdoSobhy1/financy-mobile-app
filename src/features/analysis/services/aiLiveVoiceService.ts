@@ -884,9 +884,8 @@ export class AiLiveVoiceController {
                 realtimeInputConfig: {
                   automaticActivityDetection: {
                     disabled: false,
-                    endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
-                    prefixPaddingMs: 350,
-                    silenceDurationMs: 1500,
+                    prefixPaddingMs: 300,
+                    silenceDurationMs: 500,
                   },
                 },
                 systemInstruction: { parts: [{ text: systemInstruction }] },
