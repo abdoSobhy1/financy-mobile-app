@@ -24,7 +24,7 @@ export class TransactionRepository {
     validateTransactionData(transaction, true);
     const cleanedTransaction = cleanTransactionData(transaction);
 
-    const database = this.db.getDatabase();
+    const database = await this.db.getHealthyDatabase();
     const id = options?.useProvidedId || generateId();
     const createdAt = new Date().toISOString();
     const tableData = toTransactionTable(cleanedTransaction);
@@ -112,7 +112,7 @@ export class TransactionRepository {
   }
 
   async getTransactionById(id: string): Promise<Transaction | null> {
-    const database = this.db.getDatabase();
+    const database = await this.db.getHealthyDatabase();
     const result = (await database.getFirstAsync(
       "SELECT * FROM transactions WHERE id = ?",
       [id],
@@ -125,8 +125,7 @@ export class TransactionRepository {
     filters?: TransactionFilters,
   ): Promise<Transaction[]> {
     try {
-      await this.db.ensureInitialized();
-      const database = this.db.getDatabase();
+      const database = await this.db.getHealthyDatabase();
       let query = "SELECT * FROM transactions WHERE 1=1";
       const params: any[] = [];
 
@@ -175,8 +174,7 @@ export class TransactionRepository {
     validateTransactionData(updates, false);
     const cleanedUpdates = cleanTransactionData(updates);
 
-    await this.db.ensureInitialized();
-    const database = this.db.getDatabase();
+    const database = await this.db.getHealthyDatabase();
 
     const currentTransaction = await this.getTransactionById(id);
     if (!currentTransaction) {
@@ -186,52 +184,52 @@ export class TransactionRepository {
     const updateFields: string[] = [];
     const updateValues: any[] = [];
 
-    if (cleanedUpdates.amount !== undefined) {
+    if (updates.amount !== undefined && cleanedUpdates.amount !== undefined) {
       updateFields.push("amount = ?");
       updateValues.push(cleanedUpdates.amount);
     }
 
-    if (cleanedUpdates.type !== undefined) {
+    if (updates.type !== undefined && cleanedUpdates.type !== undefined) {
       updateFields.push("type = ?");
       updateValues.push(cleanedUpdates.type);
     }
 
-    if (cleanedUpdates.categoryId !== undefined) {
+    if (updates.categoryId !== undefined) {
       updateFields.push("category_id = ?");
-      updateValues.push(cleanedUpdates.categoryId);
+      updateValues.push(cleanedUpdates.categoryId || null);
     }
 
-    if (cleanedUpdates.budgetId !== undefined) {
+    if (updates.budgetId !== undefined) {
       updateFields.push("budget_id = ?");
       updateValues.push(cleanedUpdates.budgetId || null);
     }
 
-    if (cleanedUpdates.description !== undefined) {
+    if (updates.description !== undefined && cleanedUpdates.description !== undefined) {
       updateFields.push("description = ?");
       updateValues.push(cleanedUpdates.description);
     }
 
-    if (cleanedUpdates.date !== undefined) {
+    if (updates.date !== undefined && cleanedUpdates.date !== undefined) {
       updateFields.push("date = ?");
       updateValues.push(cleanedUpdates.date);
     }
 
-    if (cleanedUpdates.note !== undefined) {
+    if (updates.note !== undefined) {
       updateFields.push("note = ?");
       updateValues.push(cleanedUpdates.note || null);
     }
 
-    if (cleanedUpdates.accountId !== undefined) {
+    if (updates.accountId !== undefined) {
       updateFields.push("account_id = ?");
       updateValues.push(cleanedUpdates.accountId || "default_cash");
     }
 
-    if (cleanedUpdates.toAccountId !== undefined) {
+    if (updates.toAccountId !== undefined) {
       updateFields.push("to_account_id = ?");
       updateValues.push(cleanedUpdates.toAccountId || null);
     }
 
-    if (cleanedUpdates.receiptUri !== undefined) {
+    if (updates.receiptUri !== undefined) {
       updateFields.push("receipt_uri = ?");
       updateValues.push(cleanedUpdates.receiptUri || null);
     }
@@ -247,10 +245,22 @@ export class TransactionRepository {
     const query = `UPDATE transactions SET ${updateFields.join(", ")} WHERE id = ?`;
     await database.runAsync(query, updateValues);
 
+    const mergedUpdates: Partial<Transaction> = {};
+    if (updates.amount !== undefined) mergedUpdates.amount = cleanedUpdates.amount;
+    if (updates.type !== undefined) mergedUpdates.type = cleanedUpdates.type;
+    if (updates.categoryId !== undefined) mergedUpdates.categoryId = cleanedUpdates.categoryId || undefined;
+    if (updates.budgetId !== undefined) mergedUpdates.budgetId = cleanedUpdates.budgetId || undefined;
+    if (updates.description !== undefined) mergedUpdates.description = cleanedUpdates.description;
+    if (updates.date !== undefined) mergedUpdates.date = cleanedUpdates.date;
+    if (updates.note !== undefined) mergedUpdates.note = cleanedUpdates.note || undefined;
+    if (updates.accountId !== undefined) mergedUpdates.accountId = cleanedUpdates.accountId || "default_cash";
+    if (updates.toAccountId !== undefined) mergedUpdates.toAccountId = cleanedUpdates.toAccountId || undefined;
+    if (updates.receiptUri !== undefined) mergedUpdates.receiptUri = cleanedUpdates.receiptUri || undefined;
+
     const updatedTransaction = {
       ...currentTransaction,
-      ...cleanedUpdates,
-      updatedAt: Date.now(),
+      ...mergedUpdates,
+      updatedAt: nowMs,
     };
 
     if (!options?.skipSync) {
@@ -269,8 +279,7 @@ export class TransactionRepository {
     id: string,
     options?: { skipSync?: boolean },
   ): Promise<void> {
-    await this.db.ensureInitialized();
-    const database = this.db.getDatabase();
+    const database = await this.db.getHealthyDatabase();
 
     const transaction = await this.getTransactionById(id);
     if (!transaction) {

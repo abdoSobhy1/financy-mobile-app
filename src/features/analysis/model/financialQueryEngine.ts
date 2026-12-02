@@ -77,6 +77,11 @@ function formatLocalDateKey(value: string): string {
   return parsed ? format(parsed, "yyyy-MM-dd") : value.slice(0, 10);
 }
 
+function formatLocalTimeKey(value: string): string | undefined {
+  const parsed = safeParseDate(value);
+  return parsed ? format(parsed, "HH:mm") : undefined;
+}
+
 function normalizeSearchText(value: string): string {
   return value
     .toLowerCase()
@@ -210,24 +215,29 @@ export function executeFinancialQuery(
         tool: "searchTransactions",
         data: {
           currency: dataset.currency,
+          sortedOrder: sortBy === "amount" ? "largest_first" : "newest_first",
           matchCount: matches.length,
           totalAmount,
           averageAmount: avgAmount,
           maxAmount: amounts.length > 0 ? normalizeMoney(Math.max(...amounts)) : 0,
           minAmount: amounts.length > 0 ? normalizeMoney(Math.min(...amounts)) : 0,
-          transactions: sorted.slice(0, limit).map((tx) => ({
-            id: tx.id,
-            date: formatLocalDateKey(tx.date),
-            type: tx.type,
-            amount: normalizeMoney(tx.amount),
-            description: (tx.description || "").slice(0, 60),
-            category:
-              (tx.categoryId ? categoryMap.get(tx.categoryId)?.name : undefined) ??
-              "Uncategorized",
-            ...(tx.budgetId && budgetMap.get(tx.budgetId)?.name
-              ? { budget: budgetMap.get(tx.budgetId)!.name }
-              : {}),
-          })),
+          transactions: sorted.slice(0, limit).map((tx) => {
+            const localTime = formatLocalTimeKey(tx.date);
+            return {
+              id: tx.id,
+              date: formatLocalDateKey(tx.date),
+              ...(localTime ? { time: localTime } : {}),
+              type: tx.type,
+              amount: normalizeMoney(tx.amount),
+              description: (tx.description || "").slice(0, 60),
+              category:
+                (tx.categoryId ? categoryMap.get(tx.categoryId)?.name : undefined) ??
+                "Uncategorized",
+              ...(tx.budgetId && budgetMap.get(tx.budgetId)?.name
+                ? { budget: budgetMap.get(tx.budgetId)!.name }
+                : {}),
+            };
+          }),
         },
       };
     }

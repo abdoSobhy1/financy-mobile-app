@@ -424,9 +424,9 @@ async function run() {
   assert.equal((await getAiMemories()).length, 2);
 
   const parsedMemoryStream = parseStreamedChatOutput(
-    `تمام حفظت القاعدة دي عندى!\n@@MEMORY{"items":[{"content":"القهوة دايماً من فودافون كاش","category":"wallet_rule"}]}@@`,
+    `تمام حفظت القاعدة دي عندى (الرقم 07optpmxjxqhmx5y1078)!\n@@MEMORY{"items":[{"content":"القهوة دايماً من فودافون كاش","category":"wallet_rule"}]}@@`,
   );
-  assert.equal(parsedMemoryStream.visibleText, "تمام حفظت القاعدة دي عندى!");
+  assert.equal(parsedMemoryStream.visibleText.includes("07optpmxjxqhmx5y1078"), false);
   assert.equal(parsedMemoryStream.rawMemories?.length, 1);
   assert.equal(parsedMemoryStream.rawMemories?.[0].category, "wallet_rule");
 

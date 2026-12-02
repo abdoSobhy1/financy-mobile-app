@@ -1336,10 +1336,23 @@ export function useAiChatScreen() {
             action.kind === "update_transaction" &&
             action.transactionId
           ) {
-            const parsedDate = new Date(`${action.date}T12:00:00`);
-            const safeDate = Number.isNaN(parsedDate.getTime())
-              ? undefined
-              : parsedDate;
+            const existingTx = transactions.find(
+              (t) => t.id === action.transactionId,
+            );
+            const existingDateObj = existingTx ? new Date(existingTx.date) : null;
+            const existingDateKey =
+              existingDateObj && !Number.isNaN(existingDateObj.getTime())
+                ? `${existingDateObj.getFullYear()}-${String(existingDateObj.getMonth() + 1).padStart(2, "0")}-${String(existingDateObj.getDate()).padStart(2, "0")}`
+                : null;
+            const dateChanged = !existingDateKey || action.date !== existingDateKey;
+            const parsedDate = dateChanged
+              ? new Date(`${action.date}T12:00:00`)
+              : undefined;
+            const safeDate =
+              parsedDate && !Number.isNaN(parsedDate.getTime())
+                ? parsedDate
+                : undefined;
+
             await dispatch(
               updateTransaction({
                 id: action.transactionId,
@@ -1351,7 +1364,7 @@ export function useAiChatScreen() {
                   accountId: action.accountId,
                   description: action.description,
                   ...(safeDate ? { date: safeDate } : {}),
-                  note: action.note,
+                  ...(action.note !== undefined ? { note: action.note } : {}),
                 },
               }),
             ).unwrap();
@@ -1409,15 +1422,20 @@ export function useAiChatScreen() {
             : `Saved ${savedCount} transactions to Financy.`,
         );
       } catch (err: any) {
-        showError(
-          err?.message || "Could not save transaction. Please try again.",
-        );
+        console.error("[AiChat] Proposal save failed:", err);
+        const rawErr = String(err?.message || "");
+        const causedByMatch = rawErr.match(/Caused by:\s*(.+)/i);
+        const cleanErr = causedByMatch
+          ? causedByMatch[1].trim()
+          : rawErr || "Could not save transaction. Please try again.";
+        showError(cleanErr);
       } finally {
         setConfirmingProposalMessageId(null);
       }
     },
     [
       confirmingProposalMessageId,
+      transactions,
       dispatch,
       updateSessionMessage,
       showSuccess,

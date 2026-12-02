@@ -713,6 +713,8 @@ LONG-TERM MEMORY (@@MEMORY):
 
 GENERAL RULES:
 - NEVER invent numbers or guess transaction totals.
+- NEVER display, quote, or mention internal database IDs (like "07optpmxjxqhmx5y1078", transactionId, categoryId, budgetId, or accountId) in your visible message to the user! Use IDs ONLY silently inside @@PROPOSE markers. Always refer to transactions naturally by description, amount, and date/time.
+- When "searchTransactions" returns results, they are sorted NEWEST FIRST (index 0 is the latest). Check both date and time before picking which transaction to update!
 - CURRENCY FORMAT: ALWAYS write "جنيه" in Arabic (e.g. 450 جنيه) or "${displayCurrency}" in English. NEVER write "GBP" or "£"!
 - ${langRule}${voiceRule}
 
@@ -778,6 +780,19 @@ function extractBalancedJsonAfterMarker(
   }
 
   return { startIdx, incomplete: true };
+}
+
+function stripLeakedInternalIds(text: string): string {
+  if (!text) return text;
+  // Remove accidental parenthetical DB IDs like "(الرقم 07optpmxjxqhmx5y1078)" or "(ID: `j33zs01zu6emx5aqgnx`)"
+  return text
+    .replace(
+      /\s*\(\s*(?:الرقم|رقم|المعرف|id|tx\s*id|transaction\s*id)\s*[:#-]?\s*`?[a-z0-9_-]{14,28}`?\s*\)/gi,
+      "",
+    )
+    .replace(/\s*`[a-z0-9]{15,26}`/g, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
 }
 
 export interface ParsedStreamChunkState {
@@ -954,7 +969,7 @@ export function parseStreamedChatOutput(rawFullText: string): ParsedStreamChunkS
 
   return {
     userTranscript,
-    visibleText: working.trim(),
+    visibleText: stripLeakedInternalIds(working.trim()),
     highlights,
     followUps,
     rawProposedActions,

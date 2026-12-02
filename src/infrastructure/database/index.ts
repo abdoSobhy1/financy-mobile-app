@@ -58,6 +58,33 @@ export class DatabaseManager {
     return this.db;
   }
 
+  public async reopen(): Promise<SQLite.SQLiteDatabase> {
+    if (this.db) {
+      try {
+        await this.db.closeAsync();
+      } catch {
+        // Already closed
+      }
+      this.db = null;
+    }
+    this.isInitialized = false;
+    this.isInitializing = false;
+    this.initPromise = null;
+    await this.init();
+    return this.getDatabase();
+  }
+
+  public async getHealthyDatabase(): Promise<SQLite.SQLiteDatabase> {
+    await this.ensureInitialized();
+    const database = this.getDatabase();
+    try {
+      await database.getFirstAsync("SELECT 1");
+      return database;
+    } catch {
+      return await this.reopen();
+    }
+  }
+
   public async ensureInitialized(): Promise<void> {
     if (!this.isInitialized) {
       await this.init();
@@ -337,8 +364,14 @@ export class DatabaseManager {
 
   public async close(): Promise<void> {
     if (this.db) {
-      await this.db.closeAsync();
+      try {
+        await this.db.closeAsync();
+      } catch {
+      }
       this.db = null;
     }
+    this.isInitialized = false;
+    this.isInitializing = false;
+    this.initPromise = null;
   }
 }
