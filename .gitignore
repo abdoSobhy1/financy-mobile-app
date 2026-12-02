@@ -44,7 +44,9 @@ android/build/
 android/app/build/
 android/app/.cxx/
 android/local.properties
+android/keystore.properties
 android/app/debug.keystore
+*.keystore
 android/*.log
 
 # Firebase config files

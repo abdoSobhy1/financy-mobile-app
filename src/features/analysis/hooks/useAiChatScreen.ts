@@ -25,7 +25,9 @@ import { useIsOwner } from "../../auth/hooks/useIsOwner";
 import { addCategory } from "../../categories/store/categoriesSlice";
 import {
   addTransaction,
+  deleteTransaction,
   fetchTransactions,
+  updateTransaction,
 } from "../../transactions/store/transactionsSlice";
 import type { VoiceEntryEditData } from "../../voice/components/VoiceEntryEditorModal";
 import { walletService } from "../../wallets/services/walletService";
@@ -1276,7 +1278,34 @@ export function useAiChatScreen() {
 
       try {
         for (const action of actionsToRun) {
-          if (action.type === "transfer" && action.toAccountId) {
+          if (action.kind === "delete_transaction" && action.transactionId) {
+            await dispatch(deleteTransaction(action.transactionId)).unwrap();
+            savedCount += 1;
+          } else if (
+            action.kind === "update_transaction" &&
+            action.transactionId
+          ) {
+            const parsedDate = new Date(`${action.date}T12:00:00`);
+            const safeDate = Number.isNaN(parsedDate.getTime())
+              ? undefined
+              : parsedDate;
+            await dispatch(
+              updateTransaction({
+                id: action.transactionId,
+                updates: {
+                  amount: String(action.amount),
+                  type: action.type,
+                  categoryId: action.categoryId || "",
+                  budgetId: action.budgetId,
+                  accountId: action.accountId,
+                  description: action.description,
+                  ...(safeDate ? { date: safeDate } : {}),
+                  note: action.note,
+                },
+              }),
+            ).unwrap();
+            savedCount += 1;
+          } else if (action.type === "transfer" && action.toAccountId) {
             await walletService.transferBetweenWallets(
               action.accountId,
               action.toAccountId,
@@ -1381,7 +1410,7 @@ export function useAiChatScreen() {
       const idx = msg.proposedActions.findIndex((a) => a.id === actionId);
       if (idx < 0) return;
       const act = msg.proposedActions[idx];
-      if (act.type === "transfer") return;
+      if (act.type === "transfer" || act.kind === "delete_transaction") return;
 
       setProposalEditData({
         description: act.description || "",

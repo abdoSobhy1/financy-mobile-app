@@ -25,7 +25,10 @@ export interface AiChatHighlight {
 
 export interface AiProposedTransactionAction {
   id: string;
-  kind: "add_transaction";
+  kind: "add_transaction" | "update_transaction" | "delete_transaction";
+  transactionId?: string;
+  previousAmount?: number;
+  previousDescription?: string;
   type: TransactionType;
   amount: number;
   description: string;
@@ -354,10 +357,143 @@ export function normalizeProposedActions(
 ): AiProposedTransactionAction[] {
   if (!Array.isArray(rawActions)) return [];
   const normalized: AiProposedTransactionAction[] = [];
+  const secretWalletIds = new Set(
+    dataset.wallets
+      .filter((w) => !w.deleted && !w.archived && w.isSecret)
+      .map((w) => w.id),
+  );
+  const findExistingTx = (txId: unknown) => {
+    if (typeof txId !== "string" || !txId.trim()) return undefined;
+    const found = dataset.transactions.find(
+      (t) => !t.deleted && t.id === txId.trim(),
+    );
+    if (!found) return undefined;
+    if (
+      !dataset.includeSecretVaults &&
+      !found.budgetId &&
+      found.accountId &&
+      secretWalletIds.has(found.accountId)
+    ) {
+      return undefined;
+    }
+    return found;
+  };
 
   for (let i = 0; i < rawActions.length && normalized.length < 10; i += 1) {
     const item = rawActions[i] as any;
     if (!item || typeof item !== "object") continue;
+
+    const rawKind = String(item.kind || "add_transaction").toLowerCase().trim();
+
+    if (rawKind === "delete_transaction") {
+      const existing = findExistingTx(item.transactionId || item.id);
+      if (!existing) continue;
+      const sourceWallet = resolveWallet(dataset, existing.accountId);
+      const existingCat = dataset.categories.find(
+        (c) => !c.deleted && c.id === existing.categoryId,
+      );
+      const existingBudget = dataset.budgets.find(
+        (b) => !b.deleted && b.id === existing.budgetId,
+      );
+      const existingDateObj = new Date(existing.date);
+      const existingDateStr = Number.isNaN(existingDateObj.getTime())
+        ? defaultDate
+        : `${existingDateObj.getFullYear()}-${String(existingDateObj.getMonth() + 1).padStart(2, "0")}-${String(existingDateObj.getDate()).padStart(2, "0")}`;
+
+      normalized.push({
+        id: `prop_${Date.now()}_${i}`,
+        kind: "delete_transaction",
+        transactionId: existing.id,
+        type: existing.type,
+        amount: Math.round(existing.amount * 100) / 100,
+        description: existing.description || existingCat?.name || "Transaction",
+        categoryId: existingCat?.id,
+        categoryName: existingCat?.name,
+        budgetId: existingBudget?.id,
+        budgetName: existingBudget?.name,
+        accountId: sourceWallet?.id || existing.accountId || "default_cash",
+        accountName: sourceWallet?.name || "Cash",
+        date: existingDateStr,
+        note: existing.note,
+      });
+      continue;
+    }
+
+    if (rawKind === "update_transaction") {
+      const existing = findExistingTx(item.transactionId || item.id);
+      if (!existing || existing.type === "transfer") continue;
+
+      const rawAmount =
+        item.amount !== undefined && item.amount !== null
+          ? Number(item.amount)
+          : existing.amount;
+      if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 100_000_000) {
+        continue;
+      }
+      const amount = Math.round(rawAmount * 100) / 100;
+
+      const rawType = item.type
+        ? String(item.type).toLowerCase().trim()
+        : existing.type;
+      const type: "expense" | "income" =
+        rawType === "income" ? "income" : "expense";
+
+      const sourceWallet = resolveWallet(
+        dataset,
+        item.accountId || existing.accountId,
+        item.accountName,
+      );
+      if (!sourceWallet) continue;
+
+      const existingDateObj = new Date(existing.date);
+      const existingDateStr = Number.isNaN(existingDateObj.getTime())
+        ? defaultDate
+        : `${existingDateObj.getFullYear()}-${String(existingDateObj.getMonth() + 1).padStart(2, "0")}-${String(existingDateObj.getDate()).padStart(2, "0")}`;
+      const date = isValidIsoDate(item.date) ? item.date.trim() : existingDateStr;
+
+      const cat = resolveCategory(
+        dataset,
+        type,
+        item.categoryId || existing.categoryId,
+        item.categoryName,
+      );
+      const budget =
+        type === "expense"
+          ? resolveBudget(
+              dataset,
+              item.budgetId !== undefined ? item.budgetId : existing.budgetId,
+              item.budgetName,
+            )
+          : undefined;
+      const desc =
+        typeof item.description === "string" && item.description.trim()
+          ? item.description.trim().slice(0, 100)
+          : existing.description || cat?.name || "Transaction";
+      const note =
+        typeof item.note === "string" && item.note.trim()
+          ? item.note.trim().slice(0, 160)
+          : existing.note;
+
+      normalized.push({
+        id: `prop_${Date.now()}_${i}`,
+        kind: "update_transaction",
+        transactionId: existing.id,
+        previousAmount: Math.round(existing.amount * 100) / 100,
+        previousDescription: existing.description,
+        type,
+        amount,
+        description: desc,
+        categoryId: cat?.id,
+        categoryName: cat?.name,
+        budgetId: budget?.id,
+        budgetName: budget?.name,
+        accountId: sourceWallet.id,
+        accountName: sourceWallet.name,
+        date,
+        note,
+      });
+      continue;
+    }
 
     const rawAmount = Number(item.amount);
     if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 100_000_000) {
@@ -531,14 +667,23 @@ LOCAL READ QUERY TOOLS:
 4. "getMonthlyTrend": { months?: number (1-12), categoryName?: string }
 5. "getBudgetAndDebtDetails": {}
 
-PROPOSING DATABASE WRITES (HUMAN-IN-THE-LOOP APPROVAL):
-- When the user asks to log, add, record, save, or register one or more expenses, incomes, or transfers (e.g., "صرفت 150 أكل من الكاش و 60 أوبر", "add 200 coffee from bank", "حولت 1000 من البنك للكاش"):
-  1. Match the best categoryId/categoryName from Expense/Income categories, the best budgetId/budgetName from Active Budgets (whenever a budget applies or the user names a budget like "مصاريف البيت"), and the best accountId/accountName from Wallets (default to Cash if unspecified; default date to ${snapshot.generatedForDate}).
-  2. NEVER claim the transaction is already saved! Tell the user briefly that you prepared the entry/entries below (and they can tap any item to edit it before confirming).
-  3. Append ONE single marker at the end of your reply:
+PROPOSING DATABASE WRITES (HUMAN-IN-THE-LOOP APPROVAL — ADD, UPDATE, OR DELETE):
+You CAN propose adding, updating, AND deleting transactions (all require user approval before executing!):
+- **Add new entry ("add_transaction")**: When the user asks to log/add/record expenses, incomes, or transfers:
+  1. Match the best categoryId/categoryName, budgetId/budgetName (whenever a budget applies or is mentioned), and accountId/accountName (default Cash; default date ${snapshot.generatedForDate}).
+  2. Emit:
 @@PROPOSE{"actions":[{"kind":"add_transaction","type":"expense","amount":150,"description":"أكل","categoryId":"...","categoryName":"أكل","budgetId":"...","budgetName":"مصاريف البيت","accountId":"default_cash","accountName":"Cash","date":"${snapshot.generatedForDate}"}]}@@
-  - Omit budgetId/budgetName only if no budget applies or for income/transfer.
-  - For transfers, set "type":"transfer" and include both "accountId"/"accountName" (source) and "toAccountId"/"toAccountName" (destination).
+  - For transfers, set "type":"transfer" with "accountId"/"accountName" and "toAccountId"/"toAccountName".
+- **Update existing entry ("update_transaction")**: When the user asks to edit, update, modify, or add to an existing transaction (e.g. "زود عليها 16 جنيه", "اعمل أبديت للموجودة", "عدّل المبلغ لـ 25", "غير البادجيت"):
+  1. ALWAYS call "searchTransactions" first so you have the exact "id" and current "amount" of that transaction!
+  2. Calculate the exact new amount (e.g., if existing was 5 and user said "زود عليهم 16", new amount is 21) and emit:
+@@PROPOSE{"actions":[{"kind":"update_transaction","transactionId":"<exact id from searchTransactions>","amount":21}]}@@
+  (Include any other fields being changed, e.g., description, categoryId/categoryName, budgetId/budgetName, accountId/accountName, date; unchanged fields are preserved automatically!)
+- **Delete existing entry ("delete_transaction")**: When the user asks to delete/remove an existing transaction:
+  1. ALWAYS call "searchTransactions" first to get the exact "id".
+  2. Emit:
+@@PROPOSE{"actions":[{"kind":"delete_transaction","transactionId":"<exact id from searchTransactions>"}]}@@
+- NEVER claim the change is already saved! Briefly explain what you prepared and remind the user they can tap any item to edit it and press Confirm.
 
 GENERAL RULES:
 - NEVER invent numbers or guess transaction totals.

@@ -575,7 +575,43 @@ export function AiChatBubble({
                   const canEditRow =
                     isPending &&
                     act.type !== "transfer" &&
+                    act.kind !== "delete_transaction" &&
                     Boolean(onEditProposalAction);
+                  const isUpdate = act.kind === "update_transaction";
+                  const isDelete = act.kind === "delete_transaction";
+                  const badgeBg = isDelete
+                    ? isDark
+                      ? categoryPalette.red.dark
+                      : categoryPalette.red.light
+                    : isUpdate
+                      ? isDark
+                        ? categoryPalette.blue.dark
+                        : categoryPalette.blue.light
+                      : typeBg;
+                  const badgeFg = isDelete
+                    ? isDark
+                      ? categoryPalette.red.iconDark
+                      : categoryPalette.red.iconLight
+                    : isUpdate
+                      ? isDark
+                        ? categoryPalette.blue.iconDark
+                        : categoryPalette.blue.iconLight
+                      : typeColor;
+                  const badgeText = isDelete
+                    ? "Delete"
+                    : isUpdate
+                      ? "Update"
+                      : act.type === "income"
+                        ? "Income"
+                        : act.type === "transfer"
+                          ? "Transfer"
+                          : "Expense";
+                  const amountDisplay =
+                    isUpdate &&
+                    typeof act.previousAmount === "number" &&
+                    act.previousAmount !== act.amount
+                      ? `${formatCurrency(act.previousAmount)} → ${formatCurrency(act.amount)}`
+                      : `${act.type === "income" ? "+" : act.type === "expense" ? "-" : ""}${formatCurrency(act.amount)}`;
 
                   return (
                     <View
@@ -584,7 +620,9 @@ export function AiChatBubble({
                         styles.proposalItemRow,
                         {
                           backgroundColor: colors.surface,
-                          borderColor: colors.outlineVariant,
+                          borderColor: isDelete
+                            ? colors.error
+                            : colors.outlineVariant,
                           opacity: isPending && !isIncluded ? 0.45 : 1,
                         },
                       ]}
@@ -618,7 +656,12 @@ export function AiChatBubble({
                           <Text
                             style={[
                               styles.proposalItemDesc,
-                              { color: colors.onBackground },
+                              {
+                                color: colors.onBackground,
+                                textDecorationLine: isDelete
+                                  ? "line-through"
+                                  : "none",
+                              },
                             ]}
                             numberOfLines={1}
                           >
@@ -628,15 +671,10 @@ export function AiChatBubble({
                             <Text
                               style={[
                                 styles.proposalItemAmount,
-                                { color: typeColor },
+                                { color: isDelete ? colors.error : typeColor },
                               ]}
                             >
-                              {act.type === "income"
-                                ? "+"
-                                : act.type === "expense"
-                                  ? "-"
-                                  : ""}
-                              {formatCurrency(act.amount)}
+                              {amountDisplay}
                             </Text>
                             {canEditRow ? (
                               <Ionicons
@@ -652,20 +690,16 @@ export function AiChatBubble({
                           <View
                             style={[
                               styles.proposalTypePill,
-                              { backgroundColor: typeBg },
+                              { backgroundColor: badgeBg },
                             ]}
                           >
                             <Text
                               style={[
                                 styles.proposalTypePillText,
-                                { color: typeColor },
+                                { color: badgeFg },
                               ]}
                             >
-                              {act.type === "income"
-                                ? "Income"
-                                : act.type === "transfer"
-                                  ? "Transfer"
-                                  : "Expense"}
+                              {badgeText}
                             </Text>
                           </View>
                           <Text

@@ -216,6 +216,7 @@ export function executeFinancialQuery(
           maxAmount: amounts.length > 0 ? normalizeMoney(Math.max(...amounts)) : 0,
           minAmount: amounts.length > 0 ? normalizeMoney(Math.min(...amounts)) : 0,
           transactions: sorted.slice(0, limit).map((tx) => ({
+            id: tx.id,
             date: formatLocalDateKey(tx.date),
             type: tx.type,
             amount: normalizeMoney(tx.amount),

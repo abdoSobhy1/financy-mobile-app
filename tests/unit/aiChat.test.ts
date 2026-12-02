@@ -369,6 +369,29 @@ async function run() {
   assert.equal(normalizedActions[0].budgetName, "Food Budget");
   assert.equal(normalizedActions[0].accountId, "w_cash");
   assert.equal(normalizedActions[0].amount, 150);
+
+  // Update existing transaction (preserves category & wallet, tracks previousAmount)
+  const updateNormalized = normalizeProposedActions(
+    [{ kind: "update_transaction", transactionId: "t1", amount: 110 }],
+    baseDataset,
+    "2026-12-10",
+  );
+  assert.equal(updateNormalized.length, 1);
+  assert.equal(updateNormalized[0].kind, "update_transaction");
+  assert.equal(updateNormalized[0].transactionId, "t1");
+  assert.equal(updateNormalized[0].previousAmount, 85);
+  assert.equal(updateNormalized[0].amount, 110);
+  assert.equal(updateNormalized[0].categoryId, "c_coffee");
+
+  // Delete existing transaction
+  const deleteNormalized = normalizeProposedActions(
+    [{ kind: "delete_transaction", transactionId: "t1" }],
+    baseDataset,
+    "2026-12-10",
+  );
+  assert.equal(deleteNormalized.length, 1);
+  assert.equal(deleteNormalized[0].kind, "delete_transaction");
+  assert.equal(deleteNormalized[0].amount, 85);
   console.log("✓ Test 9: Auto-language, prompt-injection firewall, and @@PROPOSE normalization passed");
 
   console.log("All aiChat unit tests passed successfully! 💬✨");
