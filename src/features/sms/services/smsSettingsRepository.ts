@@ -46,6 +46,10 @@ export function validateSmsPreferences(value: any): { config: SmsDetectorConfig;
       typeof rawConfig.proposeAtmTransfers === "boolean"
         ? rawConfig.proposeAtmTransfers
         : DEFAULT_SMS_CONFIG.proposeAtmTransfers,
+    appNotificationDetectionEnabled:
+      typeof rawConfig.appNotificationDetectionEnabled === "boolean"
+        ? rawConfig.appNotificationDetectionEnabled
+        : DEFAULT_SMS_CONFIG.appNotificationDetectionEnabled,
   };
 
   const enabled =

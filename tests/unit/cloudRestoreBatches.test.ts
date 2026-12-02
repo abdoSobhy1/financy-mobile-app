@@ -148,7 +148,7 @@ async function run() {
   collections.wallets = [{ id: "wallet", name: "Cash", type: "cash", updatedAt: 1000 }];
   const smsConfig = { bankSenders: ["CUSTOM-BANK"], incomeKeywords: [], expenseKeywords: ["paid"],
     atmKeywords: [], currencyKeywords: ["EGP"], ignoreAtmWithdrawals: false,
-    aiAnalysisEnabled: true, proposeAtmTransfers: true };
+    aiAnalysisEnabled: true, proposeAtmTransfers: true, appNotificationDetectionEnabled: true };
   collections.sms_settings = [{ id: "default", config: smsConfig, enabled: false, updatedAt: 1000 }];
   collections.budgets = [{ id: "budget", name: "Food", amount: 100, categoryId: "c0", updatedAt: 1000 }];
   collections.transactions = [0, 1].map((index) => ({

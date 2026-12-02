@@ -17,6 +17,7 @@ import {
   PermissionsAndroid,
   DeviceEventEmitter,
   EmitterSubscription,
+  NativeModules,
 } from "react-native";
 import * as Notifications from "expo-notifications";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -36,6 +37,16 @@ export interface SmsMessage {
   body: string;
   timestamp?: number;
 }
+
+export interface AppNotificationMessage {
+  packageName: string;
+  appLabel: string;
+  title?: string;
+  body: string;
+  timestamp?: number;
+}
+
+const { NotificationAccessModule } = NativeModules;
 
 // ── Enabled toggle ────────────────────────────────────────────────────
 const SMS_ENABLED_KEY = "sms_detection_enabled";
@@ -92,9 +103,14 @@ export async function clearSmsTransaction(notifId: string): Promise<void> {
   } catch {}
 }
 
-// ── Deduplication guard (prevents double-notify if foreground + headless both fire) ──
+// ── Deduplication guards ──────────────────────────────────────────────
+// 1. Raw event dedupe (foreground + headless firing for same SMS / notification)
 const recentSmsFingerprints = new Map<string, number>();
 const DEDUP_WINDOW_MS = 8000;
+
+// 2. Cross-channel dedupe (e.g., InstaPay push notification + NBE bank SMS for same transfer within 45s)
+const recentParsedTransactions = new Map<string, number>();
+const CROSS_CHANNEL_DEDUP_MS = 45000;
 
 function isDuplicateSms(sender: string, body: string): boolean {
   const now = Date.now();
@@ -110,6 +126,23 @@ function isDuplicateSms(sender: string, body: string): boolean {
   }
   recentSmsFingerprints.set(fingerprint, now);
   return false;
+}
+
+function isCrossChannelDuplicate(tx: ParsedTransaction, sourceChannel: "sms" | "app"): boolean {
+  if (!tx.amount || !tx.type) return false;
+  const now = Date.now();
+  for (const [key, ts] of recentParsedTransactions.entries()) {
+    if (now - ts > CROSS_CHANNEL_DEDUP_MS) {
+      recentParsedTransactions.delete(key);
+    }
+  }
+  const otherChannel = sourceChannel === "sms" ? "app" : "sms";
+  const otherKey = `${otherChannel}::${tx.type}::${Number(tx.amount).toFixed(2)}`;
+  const selfKey = `${sourceChannel}::${tx.type}::${Number(tx.amount).toFixed(2)}`;
+
+  const otherSeen = recentParsedTransactions.get(otherKey);
+  recentParsedTransactions.set(selfKey, now);
+  return Boolean(otherSeen && now - otherSeen <= CROSS_CHANNEL_DEDUP_MS);
 }
 
 function buildSmsNotificationContent(
@@ -224,6 +257,11 @@ export async function processIncomingSms(
   const parsed = analysis.transaction;
   if (!parsed) return null;
 
+  // Prevent double-notifying if an InstaPay push notification already handled this exact transaction
+  if (isCrossChannelDuplicate(parsed, "sms")) {
+    return null;
+  }
+
   // Pre-generate notification ID and store transaction BEFORE scheduling
   // to avoid any race condition if the user taps the notification immediately
   const customNotifId = `sms_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -251,13 +289,131 @@ export async function processIncomingSms(
   return parsed;
 }
 
+/**
+ * Shared handler for Android push notifications from financial apps (e.g., InstaPay, Telda, Fawry, Banks).
+ * Called by both foreground listener ("onAppNotificationReceived") and AppNotificationHeadlessTask.
+ */
+export async function processIncomingAppNotification(
+  notif: AppNotificationMessage,
+  options?: {
+    categories?: { id: string; name: string; type?: string }[];
+    budgets?: Record<string, Budget> | Budget[] | null;
+    wallets?: WalletAccount[];
+  }
+): Promise<ParsedTransaction | null> {
+  if (!notif?.body || (!notif?.appLabel && !notif?.packageName)) return null;
+
+  const senderLabel = (notif.appLabel || notif.packageName).trim().toUpperCase();
+
+  // Deduplicate rapid updates for the exact same app notification
+  if (isDuplicateSms(`APP:${senderLabel}`, notif.body)) {
+    return null;
+  }
+
+  // Respect both master SMS/Notification detection toggle and App Notification sub-toggle
+  const enabled = await getSmsDetectionEnabled();
+  if (!enabled) return null;
+
+  const config = await getSmsConfig();
+  if (config.appNotificationDetectionEnabled === false) {
+    return null;
+  }
+
+  let categories = options?.categories;
+  let budgets = options?.budgets;
+  let wallets = options?.wallets;
+
+  if (!categories || categories.length === 0 || !budgets || !wallets || wallets.length === 0) {
+    try {
+      await DatabaseManager.getInstance().init();
+      const [dbCats, dbBudgets, dbWallets] = await Promise.all([
+        db.categories.getAllCategories(),
+        db.budgets.getAllBudgets(),
+        db.wallets.getAllWallets(),
+      ]);
+      if (!categories || categories.length === 0) categories = dbCats;
+      if (!budgets) budgets = dbBudgets;
+      if (!wallets || wallets.length === 0) wallets = dbWallets;
+    } catch (dbErr) {
+      console.warn("[SmsService] Could not query DB for app notification analysis:", dbErr);
+    }
+  }
+
+  const analysis = await analyzeSmsMessage({
+    sender: senderLabel,
+    body: notif.body,
+    timestamp: notif.timestamp,
+    categories: categories || [],
+    budgets,
+    wallets: wallets || [],
+    config,
+  });
+
+  const parsed = analysis.transaction;
+  if (!parsed) return null;
+
+  // Prevent double-notifying if the bank SMS already fired for this exact transaction
+  if (isCrossChannelDuplicate(parsed, "app")) {
+    return null;
+  }
+
+  const customNotifId = `appnotif_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  await storeSmsTransaction(customNotifId, parsed);
+
+  const notifContent = buildSmsNotificationContent(parsed, wallets || []);
+  const appPrefix = senderLabel === "INSTAPAY" ? "⚡ InstaPay • " : "";
+
+  const scheduledId = await Notifications.scheduleNotificationAsync({
+    identifier: customNotifId,
+    content: {
+      title: `${appPrefix}${notifContent.title}`,
+      body: notifContent.body,
+      data: {
+        type: "sms-transaction",
+        smsNotifId: customNotifId,
+      },
+      sound: true,
+    },
+    trigger: null,
+  });
+
+  if (scheduledId && scheduledId !== customNotifId) {
+    await storeSmsTransaction(scheduledId, parsed);
+  }
+  return parsed;
+}
+
 // ── Main service class ────────────────────────────────────────────────
 class SmsService {
   private subscription: EmitterSubscription | null = null;
+  private appNotifSubscription: EmitterSubscription | null = null;
   private isListening: boolean = false;
 
   public isSupported(): boolean {
     return Platform.OS === "android";
+  }
+
+  public async isNotificationAccessEnabled(): Promise<boolean> {
+    if (Platform.OS !== "android" || !NotificationAccessModule?.isNotificationAccessEnabled) {
+      return false;
+    }
+    try {
+      return Boolean(await NotificationAccessModule.isNotificationAccessEnabled());
+    } catch {
+      return false;
+    }
+  }
+
+  public async openNotificationAccessSettings(): Promise<boolean> {
+    if (Platform.OS !== "android" || !NotificationAccessModule?.openNotificationAccessSettings) {
+      return false;
+    }
+    try {
+      await NotificationAccessModule.openNotificationAccessSettings();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   public async requestPermissions(): Promise<boolean> {
@@ -312,12 +468,27 @@ class SmsService {
         }
       }
     );
+
+    this.appNotifSubscription = DeviceEventEmitter.addListener(
+      "onAppNotificationReceived",
+      async (notif: AppNotificationMessage) => {
+        try {
+          await processIncomingAppNotification(notif, { categories, budgets });
+        } catch (error) {
+          console.error("[SmsService] Error processing foreground app notification:", error);
+        }
+      }
+    );
   }
 
   public stopListening(): void {
     if (this.subscription) {
       this.subscription.remove();
       this.subscription = null;
+    }
+    if (this.appNotifSubscription) {
+      this.appNotifSubscription.remove();
+      this.appNotifSubscription = null;
     }
     this.isListening = false;
   }

@@ -16,6 +16,7 @@ import { Card, Switch } from "../../../shared/ui";
 export const SmsDetectorSettingsScreen: React.FC = () => {
   const {
     config,
+    notificationAccessGranted,
     activeGroup,
     setActiveGroup,
     newKeywordInput,
@@ -27,6 +28,8 @@ export const SmsDetectorSettingsScreen: React.FC = () => {
     isTesting,
     testResult,
     setTestResult,
+    handleToggleAppNotifications,
+    handleOpenNotificationAccess,
     handleToggleAiAnalysis,
     handleToggleProposeAtmTransfers,
     handleToggleAtm,
@@ -108,6 +111,88 @@ export const SmsDetectorSettingsScreen: React.FC = () => {
               </Text>
             </View>
           </View>
+        </Card>
+
+        {/* App Notification Detection (InstaPay & Banking Apps) */}
+        <Card variant="outlined" style={styles.sectionCard}>
+          <View style={styles.toggleRow}>
+            <View
+              style={[
+                styles.iconBadge,
+                {
+                  backgroundColor: notificationAccessGranted
+                    ? "#DCFCE7"
+                    : colors.primaryContainer,
+                  marginRight: spacing.md,
+                },
+              ]}
+            >
+              <Ionicons
+                name="notifications-outline"
+                size={20}
+                color={notificationAccessGranted ? "#16A34A" : colors.primary}
+              />
+            </View>
+            <View style={styles.toggleTextContainer}>
+              <Text style={[styles.toggleTitle, { color: colors.onSurface }]}>
+                InstaPay & Bank App Notifications
+              </Text>
+              <Text
+                style={[
+                  styles.toggleSubtitle,
+                  { color: colors.onSurfaceVariant },
+                ]}
+              >
+                Reads push notifications from InstaPay, Telda, Fawry, and Egyptian banking apps automatically (never reads chats/social apps).
+              </Text>
+            </View>
+            <Switch
+              value={config.appNotificationDetectionEnabled ?? true}
+              onValueChange={handleToggleAppNotifications}
+            />
+          </View>
+
+          <TouchableOpacity
+            onPress={handleOpenNotificationAccess}
+            activeOpacity={0.8}
+            style={{
+              marginTop: 12,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              borderRadius: 12,
+              backgroundColor: notificationAccessGranted
+                ? "rgba(34, 197, 94, 0.12)"
+                : colors.primaryContainer,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
+              <Ionicons
+                name={notificationAccessGranted ? "checkmark-circle" : "shield-outline"}
+                size={18}
+                color={notificationAccessGranted ? "#16A34A" : colors.primary}
+              />
+              <Text
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: "700",
+                  color: notificationAccessGranted ? "#15803D" : colors.onPrimaryContainer,
+                  flex: 1,
+                }}
+              >
+                {notificationAccessGranted
+                  ? "Notification Access Granted — Listening to InstaPay & Banks"
+                  : "Tap to Enable Android Notification Access for Financy"}
+              </Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={16}
+              color={notificationAccessGranted ? "#16A34A" : colors.primary}
+            />
+          </TouchableOpacity>
         </Card>
 
         {/* Global Parsing Toggle: AI-Powered SMS Analysis */}

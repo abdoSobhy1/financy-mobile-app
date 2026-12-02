@@ -23,6 +23,7 @@ export interface SmsDetectorConfig {
   ignoreAtmWithdrawals: boolean;
   aiAnalysisEnabled?: boolean;
   proposeAtmTransfers?: boolean;
+  appNotificationDetectionEnabled?: boolean;
 }
 
 export const DEFAULT_SMS_CONFIG: Readonly<SmsDetectorConfig> = Object.freeze({
@@ -54,6 +55,8 @@ export const DEFAULT_SMS_CONFIG: Readonly<SmsDetectorConfig> = Object.freeze({
   ],
   incomeKeywords: [
     "تم إضافة تحويل",
+    "تم استلام",
+    "استلام مبلغ",
     "تحويل وارد",
     "credited",
     "deposit",
@@ -65,12 +68,15 @@ export const DEFAULT_SMS_CONFIG: Readonly<SmsDetectorConfig> = Object.freeze({
   ],
   expenseKeywords: [
     "تم تنفيذ تحويل",
+    "تم تحويل",
     "تم خصم",
+    "تم دفع",
     "خصم",
     "purchase",
     "شراء",
     "دفع",
     "paid",
+    "sent",
     "debit",
     "withdrawal",
   ],
@@ -100,6 +106,7 @@ export const DEFAULT_SMS_CONFIG: Readonly<SmsDetectorConfig> = Object.freeze({
   ignoreAtmWithdrawals: true,
   aiAnalysisEnabled: true,
   proposeAtmTransfers: true,
+  appNotificationDetectionEnabled: true,
 });
 
 const SMS_CONFIG_STORAGE_KEY = "@financy_sms_detector_config_v1";
@@ -114,6 +121,7 @@ let cachedConfig: SmsDetectorConfig = {
   ignoreAtmWithdrawals: DEFAULT_SMS_CONFIG.ignoreAtmWithdrawals,
   aiAnalysisEnabled: DEFAULT_SMS_CONFIG.aiAnalysisEnabled,
   proposeAtmTransfers: DEFAULT_SMS_CONFIG.proposeAtmTransfers,
+  appNotificationDetectionEnabled: DEFAULT_SMS_CONFIG.appNotificationDetectionEnabled,
 };
 
 let isInitialized = false;
@@ -164,6 +172,10 @@ export async function getSmsConfig(): Promise<SmsDetectorConfig> {
         proposeAtmTransfers: typeof parsed.proposeAtmTransfers === "boolean"
           ? parsed.proposeAtmTransfers
           : DEFAULT_SMS_CONFIG.proposeAtmTransfers,
+        appNotificationDetectionEnabled:
+          typeof parsed.appNotificationDetectionEnabled === "boolean"
+            ? parsed.appNotificationDetectionEnabled
+            : DEFAULT_SMS_CONFIG.appNotificationDetectionEnabled,
       };
     } else {
       cachedConfig = {
@@ -175,6 +187,7 @@ export async function getSmsConfig(): Promise<SmsDetectorConfig> {
         ignoreAtmWithdrawals: DEFAULT_SMS_CONFIG.ignoreAtmWithdrawals,
         aiAnalysisEnabled: DEFAULT_SMS_CONFIG.aiAnalysisEnabled,
         proposeAtmTransfers: DEFAULT_SMS_CONFIG.proposeAtmTransfers,
+        appNotificationDetectionEnabled: DEFAULT_SMS_CONFIG.appNotificationDetectionEnabled,
       };
     }
   } catch (error) {
@@ -198,6 +211,8 @@ export async function saveSmsConfig(config: SmsDetectorConfig, options?: { skipS
       ignoreAtmWithdrawals: config.ignoreAtmWithdrawals,
       aiAnalysisEnabled: config.aiAnalysisEnabled ?? DEFAULT_SMS_CONFIG.aiAnalysisEnabled,
       proposeAtmTransfers: config.proposeAtmTransfers ?? DEFAULT_SMS_CONFIG.proposeAtmTransfers,
+      appNotificationDetectionEnabled:
+        config.appNotificationDetectionEnabled ?? DEFAULT_SMS_CONFIG.appNotificationDetectionEnabled,
     };
     await AsyncStorage.setItem(SMS_CONFIG_STORAGE_KEY, JSON.stringify(cachedConfig));
     configListeners.forEach((listener) => listener(cachedConfig));
@@ -225,6 +240,7 @@ export async function resetSmsConfigToDefaults(): Promise<SmsDetectorConfig> {
     ignoreAtmWithdrawals: DEFAULT_SMS_CONFIG.ignoreAtmWithdrawals,
     aiAnalysisEnabled: DEFAULT_SMS_CONFIG.aiAnalysisEnabled,
     proposeAtmTransfers: DEFAULT_SMS_CONFIG.proposeAtmTransfers,
+    appNotificationDetectionEnabled: DEFAULT_SMS_CONFIG.appNotificationDetectionEnabled,
   };
   await saveSmsConfig(freshDefaults);
   return freshDefaults;

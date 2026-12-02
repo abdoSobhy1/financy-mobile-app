@@ -111,9 +111,21 @@ export function detectNonTransactionReason(text: string): string | null {
     return "Declined or failed transaction";
   }
 
-  // 3. Promotional / marketing offers (no actual debit/credit occurred)
+  // 3. Pending payment / collect requests (e.g. InstaPay Request-to-Pay before user pays!)
+  if (
+    /\b(?:payment\s*request|collect\s*request|requested\s+(?:egp|\d)|request\s*to\s*pay|pending\s*approval)\b/i.test(
+      normalized,
+    ) ||
+    /(?:طلب\s*(?:دفع|تحويل|سداد)|بانتظار\s*الموافقة|في\s*انتظار\s*الموافقة|يرجى\s*الموافقة)/i.test(
+      text,
+    )
+  ) {
+    return "Pending payment request (not yet paid)";
+  }
+
+  // 4. Promotional / marketing offers (no actual debit/credit occurred)
   const hasCompletedAction =
-    /(?:تم\s*(?:خصم|إضافة|اضافة|تنفيذ|سحب|إيداع|ايداع|دفع|شراء|تحويل)|debited|credited|withdrawn|purchased|paid\s+\d)/i.test(
+    /(?:تم\s*(?:خصم|إضافة|اضافة|تنفيذ|سحب|إيداع|ايداع|دفع|شراء|تحويل|استلام)|debited|credited|withdrawn|purchased|received|sent\s+\d|paid\s+\d)/i.test(
       text,
     );
   if (
@@ -289,10 +301,10 @@ function extractSmsDate(text: string, referenceDate: Date = new Date()): Date {
 // ── Merchant / Description extraction ───────────────────────────────────
 function extractSmsMerchant(text: string, type: TransactionType): string {
   // For INCOME — extract sender name after "من"
-  // Pattern: "بمبلغ X جم من NAME رقم مرجعي"
+  // Pattern: "بمبلغ X جم من NAME رقم مرجعي" OR InstaPay "تم استلام X جم من NAME"
   if (type === "income") {
     const incomeMatch = text.match(
-      /(?:بمبلغ\s*[\d.,]+\s*(?:جم|جنيه|EGP|LE)?\s+)من\s+([^\d]+?)(?:\s+رقم\s+مرجعي|\s+يوم|$)/i
+      /(?:(?:بمبلغ|مبلغ)?\s*[\d.,]+\s*(?:جم|جنيه|EGP|LE)?\s+(?:عبر\s+إنستاباي\s+|عبر\s+انستاباي\s+)?)من\s+([^\d\n]+?)(?:\s+رقم\s+مرجعي|\s+يوم|\s+عبر|$)/i
     );
     if (incomeMatch && incomeMatch[1]) {
       const name = cleanWhitespace(incomeMatch[1]);
@@ -300,16 +312,36 @@ function extractSmsMerchant(text: string, type: TransactionType): string {
         return `من: ${name}`;
       }
     }
+    const enIncomeMatch = text.match(
+      /\bfrom\s+([A-Za-z0-9@._\-\s]+?)(?:\s+(?:via|on|in|date|ref|avail|\d{2}[/-])|\.|$)/i
+    );
+    if (enIncomeMatch && enIncomeMatch[1]) {
+      const name = cleanWhitespace(enIncomeMatch[1]);
+      if (name.length > 1 && !name.toLowerCase().includes("account")) {
+        return `من: ${name}`;
+      }
+    }
   }
 
-  // For EXPENSE outgoing transfer — extract recipient after "إلى"
+  // For EXPENSE outgoing transfer — extract recipient after "إلى" or "الى"
   // Pattern: "بمبلغ X جم إلى NAME رقم مرجعي"
   const toMatch = text.match(
-    /إلى\s+([^\d]+?)(?:\s+رقم\s+مرجعي|\s+يوم|$)/i
+    /(?:إلى|الى)\s+([^\d\n]+?)(?:\s+رقم\s+مرجعي|\s+يوم|\s+عبر|$)/i
   );
   if (toMatch && toMatch[1]) {
     const name = cleanWhitespace(toMatch[1].replace(/\*+/g, ""));
     if (name && name.length > 1) return `تحويل إلى: ${name}`;
+  }
+
+  // English outgoing InstaPay transfer ("You sent 850 EGP to AHMED ALI via InstaPay")
+  const enToMatch = text.match(
+    /\b(?:sent|transferred|transfer\s+of)\s+[\d.,]+\s*(?:EGP|LE|USD)?\s+to\s+([A-Za-z0-9@._\-\s]+?)(?:\s+(?:via|on|in|was|ref|date|\d{2}[/-])|\.|$)/i
+  );
+  if (enToMatch && enToMatch[1]) {
+    const name = cleanWhitespace(enToMatch[1]);
+    if (name.length > 1 && !name.toLowerCase().includes("account")) {
+      return `تحويل إلى: ${name}`;
+    }
   }
 
   // For card purchases / instant pay — extract merchant after "عند"

@@ -60,15 +60,20 @@ interface RawAiSmsJson {
   confidence?: number;
 }
 
-const AI_SMS_SYSTEM_PROMPT = `You are an expert Egyptian banking & e-wallet SMS analyzer for a personal finance app (Financy).
-Your job is to accurately classify incoming bank/wallet SMS messages in Arabic or English and return STRICT JSON ONLY (no markdown fences, no commentary).
+const AI_SMS_SYSTEM_PROMPT = `You are an expert Egyptian banking, InstaPay, & e-wallet SMS and App Notification analyzer for a personal finance app (Financy).
+Your job is to accurately classify incoming bank/InstaPay/wallet SMS & push notifications in Arabic or English and return STRICT JSON ONLY (no markdown fences, no commentary).
 
 CRITICAL RULES:
 1. REJECT NON-TRANSACTIONS ("isFinancialTransaction": false):
    - OTP / verification / 3DS / activation codes (even if they mention an amount!).
    - Declined, failed, reversed, or insufficient-balance attempts.
+   - InstaPay payment requests / collect requests ("طلب دفع", "طلب تحويل", "Payment request", "requested ... from you") that have NOT been paid yet!
    - Promotional offers, cashback ads, installment offers, loyalty points, password/login alerts, or balance-only inquiries.
-2. ATM CASH WITHDRAWALS ("kind": "atm_withdrawal"):
+2. INSTAPAY NOTIFICATIONS:
+   - Outgoing transfer ("تم تحويل ...", "You sent ...", "Transfer to ... successful") -> kind: "expense", entityName: recipient name or IPA handle (e.g. "أحمد علي"), serviceType: "تحويل إنستاباي".
+   - Incoming transfer ("تم استلام ...", "You received ...", "Money received from ...") -> kind: "income", entityName: sender name or IPA handle, serviceType: "تحويل وارد إنستاباي".
+   - InstaPay bill payment ("تم دفع فاتورة ...", "Bill payment ...") -> kind: "expense", entityName: exact biller/utility name (e.g. "أورنج", "كهرباء جنوب القاهرة", "WE إنترنت"), serviceType: "دفع فواتير إنستاباي".
+3. ATM CASH WITHDRAWALS ("kind": "atm_withdrawal"):
    - Any cash withdrawal from an ATM / ماكينة الصراف الآلي / سحب نقدي / سحب كاش.
    - This is moving money from the user's Bank/Card wallet into their Cash wallet (NOT an expense!).
    - Set "sourceWalletId" to the best matching Bank/Card wallet from the provided Wallets list, and "destinationWalletId" to the user's Cash wallet.

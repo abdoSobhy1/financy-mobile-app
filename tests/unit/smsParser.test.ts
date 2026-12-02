@@ -217,4 +217,25 @@ console.log("\nRunning smsParser unit tests...\n");
   console.log("✓ Test 8: AI SMS output normalizer passed");
 }
 
+// Test 9: InstaPay push notifications (sent, received, payment request rejection)
+{
+  const sentNotif = "InstaPay — You have sent 850.00 EGP to AHMED ALI via InstaPay";
+  const parsedSent = parseSmsTransaction(sentNotif);
+  assertStrictEqual(parsedSent?.type, "expense", "InstaPay sent must be expense");
+  assertStrictEqual(parsedSent?.amount, 850, "InstaPay sent amount mismatch");
+  assertStrictEqual(parsedSent?.description, "تحويل إلى: AHMED ALI", "InstaPay recipient mismatch");
+
+  const receivedNotif = "إنستاباي — تم استلام مبلغ 1500.00 جم من محمد حسن عبر إنستاباي";
+  const parsedReceived = parseSmsTransaction(receivedNotif);
+  assertStrictEqual(parsedReceived?.type, "income", "InstaPay received must be income");
+  assertStrictEqual(parsedReceived?.amount, 1500, "InstaPay received amount mismatch");
+  assertStrictEqual(parsedReceived?.description, "من: محمد حسن", "InstaPay sender mismatch");
+
+  const requestNotif = "InstaPay — Payment request of 500 EGP from OMAR KHALED";
+  assertStrictEqual(parseSmsTransaction(requestNotif), null, "InstaPay payment request must be ignored");
+  const arRequestNotif = "إنستاباي — لديك طلب دفع بمبلغ 400 جم من سارة";
+  assertStrictEqual(parseSmsTransaction(arRequestNotif), null, "Arabic payment request must be ignored");
+  console.log("✓ Test 9: InstaPay push notification parsing & request filtering passed");
+}
+
 console.log("\nAll smsParser unit tests passed successfully! 🎉");

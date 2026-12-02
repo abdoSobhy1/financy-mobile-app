@@ -1,5 +1,6 @@
 import { SAMPLE_MESSAGES, type KeywordGroupKey, type GroupConfig } from "../model/settingsOptions";
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
+import { AppState } from "react-native";
 import { AlertService } from "../../../shared/services/AlertService";
 
 import { useNavigation } from "@react-navigation/native";
@@ -36,7 +37,10 @@ export function useSmsDetectorSettingsScreen() {
     ignoreAtmWithdrawals: DEFAULT_SMS_CONFIG.ignoreAtmWithdrawals,
     aiAnalysisEnabled: DEFAULT_SMS_CONFIG.aiAnalysisEnabled,
     proposeAtmTransfers: DEFAULT_SMS_CONFIG.proposeAtmTransfers,
+    appNotificationDetectionEnabled: DEFAULT_SMS_CONFIG.appNotificationDetectionEnabled,
   });
+
+  const [notificationAccessGranted, setNotificationAccessGranted] = useState(false);
 
   const [wallets, setWallets] = useState<WalletAccount[]>(() =>
     walletService.getCachedWallets()
@@ -61,11 +65,30 @@ export function useSmsDetectorSettingsScreen() {
     parsed: ParsedTransaction | null;
   } | null>(null);
 
+  const refreshNotificationAccess = useCallback(async () => {
+    try {
+      const granted = await smsService.isNotificationAccessEnabled();
+      setNotificationAccessGranted(granted);
+    } catch {
+      setNotificationAccessGranted(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadConfig();
+    refreshNotificationAccess();
     walletService.getWallets().then(setWallets).catch(() => {});
-    return subscribeSmsConfig(setConfig);
-  }, []);
+    const appStateSub = AppState.addEventListener("change", (state) => {
+      if (state === "active") {
+        refreshNotificationAccess();
+      }
+    });
+    const unsubConfig = subscribeSmsConfig(setConfig);
+    return () => {
+      appStateSub.remove();
+      unsubConfig();
+    };
+  }, [refreshNotificationAccess]);
 
   const loadConfig = async () => {
     try {
@@ -73,6 +96,35 @@ export function useSmsDetectorSettingsScreen() {
       setConfig(loaded);
     } catch (err) {
       console.warn("Failed to load SMS config:", err);
+    }
+  };
+
+  const handleToggleAppNotifications = async (value: boolean) => {
+    try {
+      const updated: SmsDetectorConfig = {
+        ...config,
+        appNotificationDetectionEnabled: value,
+      };
+      setConfig(updated);
+      await saveSmsConfig(updated);
+      if (value && !notificationAccessGranted) {
+        showSuccess("Enabled — grant Notification Access below to read InstaPay alerts");
+      } else {
+        showSuccess(
+          value
+            ? "InstaPay & bank app notification detection enabled"
+            : "App notification detection disabled"
+        );
+      }
+    } catch {
+      showError("Failed to update app notification setting");
+    }
+  };
+
+  const handleOpenNotificationAccess = async () => {
+    const opened = await smsService.openNotificationAccessSettings();
+    if (!opened) {
+      showError("Notification Access is only available on Android devices");
     }
   };
 
@@ -274,6 +326,7 @@ export function useSmsDetectorSettingsScreen() {
   };
   return {
     config,
+    notificationAccessGranted,
     activeGroup,
     setActiveGroup,
     newKeywordInput,
@@ -285,6 +338,8 @@ export function useSmsDetectorSettingsScreen() {
     isTesting,
     testResult,
     setTestResult,
+    handleToggleAppNotifications,
+    handleOpenNotificationAccess,
     handleToggleAiAnalysis,
     handleToggleProposeAtmTransfers,
     handleToggleAtm,

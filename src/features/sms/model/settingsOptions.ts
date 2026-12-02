@@ -60,6 +60,16 @@ export const GROUPS: GroupConfig[] = [
 ];
 export const SAMPLE_MESSAGES = [
   {
+    label: "InstaPay Sent (Push)",
+    sender: "INSTAPAY",
+    body: "InstaPay — You have sent 850.00 EGP to AHMED ALI via InstaPay",
+  },
+  {
+    label: "InstaPay Received (Push)",
+    sender: "INSTAPAY",
+    body: "إنستاباي — تم استلام مبلغ 1500.00 جم من محمد حسن عبر إنستاباي",
+  },
+  {
     label: "POS Merchant (NBE)",
     sender: "BANK-ALAHLY",
     body: "تم خصم 450.50 EGP من بطاقة ميزة الخصم المباشر عند FAWRY*ORANGE EGYPT يوم 22/10/26 المتاح 12500.00 EGP",
@@ -68,16 +78,6 @@ export const SAMPLE_MESSAGES = [
     label: "ATM Withdrawal → Transfer",
     sender: "NBE",
     body: "عملية سحب نقدي بمبلغ 2000.00 EGP من بطاقة ميزة ماكينة الصراف الآلي ATM186 يوم 22/10/26 المتاح 8200.00 EGP",
-  },
-  {
-    label: "InstaPay Outgoing (CIB)",
-    sender: "CIB",
-    body: "تم تنفيذ تحويل لحظي من حسابكم بمبلغ 1200.00 جم إلى AHMED MOHAMED رقم مرجعي 987654",
-  },
-  {
-    label: "Salary / Income (BM)",
-    sender: "BANQUEMISR",
-    body: "تم إضافة تحويل لحظي لحسابكم بمبلغ 8500.00 جم من SALARY رقم مرجعي 112233",
   },
   {
     label: "OTP / Non-Tx (Should Ignore)",

@@ -6,6 +6,7 @@ import {
   getSmsDetectionEnabled,
   setSmsDetectionEnabled,
   processIncomingSms,
+  processIncomingAppNotification,
 } from "../../src/features/sms/services/smsService";
 import { getPersistentDeviceKeys } from "../../src/infrastructure/device/deviceId";
 
@@ -98,6 +99,31 @@ async function runSmsServiceTests() {
     const duplicateCall = await processIncomingSms(msg);
     assertStrictEqual(duplicateCall, null, "Duplicate SMS event within 8s window should be blocked");
     console.log("✓ Test 6: Foreground/Background deduplication guard passed");
+  }
+
+  // Test 7: InstaPay app notification + cross-channel deduplication against bank SMS
+  {
+    const instaNotif = await processIncomingAppNotification({
+      packageName: "com.egyptianbanks.instapay",
+      appLabel: "INSTAPAY",
+      title: "InstaPay",
+      body: "InstaPay — You have sent 999.00 EGP to KARIM ADEL via InstaPay",
+    });
+    assertStrictEqual(instaNotif !== null, true, "InstaPay app notification should be processed");
+    assertStrictEqual(instaNotif?.amount, 999);
+    assertStrictEqual(instaNotif?.type, "expense");
+
+    // If bank SMS arrives seconds later for the exact same 999 EGP outgoing transfer, dedupe it!
+    const bankSmsDuplicate = await processIncomingSms({
+      originatingAddress: "NBE",
+      body: "تم تنفيذ تحويل لحظي بمبلغ 999.00 جم إلى KARIM ADEL",
+    });
+    assertStrictEqual(
+      bankSmsDuplicate,
+      null,
+      "Cross-channel duplicate bank SMS for same InstaPay transfer must be suppressed",
+    );
+    console.log("✓ Test 7: InstaPay app notification & cross-channel dedupe passed");
   }
 
   console.log("\nAll smsService & native module unit tests passed successfully! 🎉\n");
