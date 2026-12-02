@@ -2,6 +2,7 @@ package com.sobhy.financy
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -69,6 +70,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
   private val livePlaybackGeneration = AtomicLong(0L)
   private var previousAudioMode: Int = AudioManager.MODE_NORMAL
   private var audioModeOverridden = false
+  private var usedCommunicationDeviceApi = false
 
   override fun getName(): String = "VoicePlayerModule"
 
@@ -744,6 +746,24 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     liveAudioRecord = null
   }
 
+  private fun isExternalHeadsetDeviceType(type: Int): Boolean {
+    if (
+      type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+      type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+      type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+      type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+      type == AudioDeviceInfo.TYPE_USB_HEADSET
+    ) {
+      return true
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      if (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER) {
+        return true
+      }
+    }
+    return false
+  }
+
   private fun stopLiveAudioPlaybackInternal() {
     livePlaybackGeneration.incrementAndGet()
     val track = liveAudioTrack
@@ -761,14 +781,22 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     } catch (_: Exception) {
     }
 
-    if (audioModeOverridden) {
+    if (audioModeOverridden || usedCommunicationDeviceApi) {
+      val hadCommApi = usedCommunicationDeviceApi
+      val hadModeOverride = audioModeOverridden
       audioModeOverridden = false
+      usedCommunicationDeviceApi = false
       try {
         val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         am?.let {
-          @Suppress("DEPRECATION")
-          it.isSpeakerphoneOn = false
-          it.mode = previousAudioMode
+          if (hadCommApi && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            it.clearCommunicationDevice()
+          }
+          if (hadModeOverride) {
+            @Suppress("DEPRECATION")
+            it.isSpeakerphoneOn = false
+            it.mode = previousAudioMode
+          }
         }
       } catch (_: Exception) {
       }
@@ -873,14 +901,61 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     stopLiveAudioPlaybackInternal()
     val safeRate = if (sampleRate in 8000..48000) sampleRate else 24000
     try {
+      var useVoiceCommAttributes = true
       try {
         val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         am?.let {
-          previousAudioMode = it.mode
-          it.mode = AudioManager.MODE_IN_COMMUNICATION
-          @Suppress("DEPRECATION")
-          it.isSpeakerphoneOn = true
-          audioModeOverridden = true
+          val outputDevices = it.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+          val hasExternalHeadset = outputDevices.any { dev -> isExternalHeadsetDeviceType(dev.type) }
+
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val commDevices = it.availableCommunicationDevices
+            val preferredExternalComm =
+              commDevices.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+                ?: commDevices.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                ?: commDevices.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+                ?: commDevices.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET }
+                ?: commDevices.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES }
+
+            if (preferredExternalComm != null) {
+              // Route live voice cleanly to connected AirPods / Bluetooth / wired headset
+              previousAudioMode = it.mode
+              it.mode = AudioManager.MODE_IN_COMMUNICATION
+              audioModeOverridden = true
+              it.setCommunicationDevice(preferredExternalComm)
+              usedCommunicationDeviceApi = true
+              useVoiceCommAttributes = true
+            } else if (hasExternalHeadset) {
+              // A2DP-only Bluetooth earbuds/headphones: keep MODE_NORMAL + USAGE_MEDIA so audio goes to AirPods!
+              useVoiceCommAttributes = false
+            } else {
+              // No headset connected -> route to built-in loudspeaker with hardware AEC
+              previousAudioMode = it.mode
+              it.mode = AudioManager.MODE_IN_COMMUNICATION
+              audioModeOverridden = true
+              val speaker = commDevices.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+              if (speaker != null) {
+                it.setCommunicationDevice(speaker)
+                usedCommunicationDeviceApi = true
+              } else {
+                @Suppress("DEPRECATION")
+                it.isSpeakerphoneOn = true
+              }
+              useVoiceCommAttributes = true
+            }
+          } else {
+            if (hasExternalHeadset) {
+              // Keep MODE_NORMAL + USAGE_MEDIA so Android routes playback cleanly to Bluetooth / wired headset
+              useVoiceCommAttributes = false
+            } else {
+              previousAudioMode = it.mode
+              it.mode = AudioManager.MODE_IN_COMMUNICATION
+              @Suppress("DEPRECATION")
+              it.isSpeakerphoneOn = true
+              audioModeOverridden = true
+              useVoiceCommAttributes = true
+            }
+          }
         }
       } catch (_: Exception) {
       }
@@ -893,7 +968,10 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
       val bufferSize = maxOf(minBuf * 3, safeRate * 2 / 4) // >= 250ms smooth ring buffer
 
       val attrs = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+        .setUsage(
+          if (useVoiceCommAttributes) AudioAttributes.USAGE_VOICE_COMMUNICATION
+          else AudioAttributes.USAGE_MEDIA
+        )
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
