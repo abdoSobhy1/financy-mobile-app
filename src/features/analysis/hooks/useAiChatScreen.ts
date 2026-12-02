@@ -59,6 +59,14 @@ import {
   type AiChatSession,
 } from "../services/aiChatService";
 import {
+  addAiMemoriesBatch,
+  addAiMemory,
+  clearAllAiMemories,
+  deleteAiMemory,
+  getAiMemories,
+  type AiMemoryItem,
+} from "../services/aiMemoryService";
+import {
   AI_VOICE_OPTIONS,
   DEFAULT_AI_VOICE_NAME,
   cancelVoiceRecording,
@@ -242,6 +250,8 @@ export function useAiChatScreen() {
   const [showDrawer, setShowDrawer] = useState(false);
   const [showVoicePicker, setShowVoicePicker] = useState(false);
   const [showModelPicker, setShowModelPicker] = useState(false);
+  const [showMemoryModal, setShowMemoryModal] = useState(false);
+  const [memories, setMemories] = useState<AiMemoryItem[]>([]);
   const [selectedModelId, setSelectedModelIdState] = useState<string>("auto");
   const [dailyUsageSnapshot, setDailyUsageSnapshot] =
     useState<GeminiDailyUsage | null>(null);
@@ -310,6 +320,8 @@ export function useAiChatScreen() {
   selectedVoiceNameRef.current = selectedVoiceName;
   const selectedModelIdRef = useRef<string>(selectedModelId);
   selectedModelIdRef.current = selectedModelId;
+  const memoriesRef = useRef<AiMemoryItem[]>(memories);
+  memoriesRef.current = memories;
 
   const initialPromptHandledRef = useRef(false);
   const speechTokenRef = useRef(0);
@@ -376,6 +388,7 @@ export function useAiChatScreen() {
       getSelectedChatModel(),
       getCachedVoiceOptions(),
       getCachedVoiceSampleKeys(),
+      getAiMemories(),
     ])
       .then(
         ([
@@ -386,6 +399,7 @@ export function useAiChatScreen() {
           savedModel,
           cachedVoices,
           sampleKeys,
+          savedMemories,
         ]) => {
           if (!active) return;
           setLanguageState(prefs.language);
@@ -395,6 +409,7 @@ export function useAiChatScreen() {
           setSelectedModelIdState(savedModel);
           setVoiceOptions(cachedVoices);
           setCachedSampleKeys(sampleKeys);
+          setMemories(savedMemories);
           setSessions(savedSessions);
 
           if (savedSessions.length > 0 && !params.initialPrompt) {
@@ -957,6 +972,7 @@ export function useAiChatScreen() {
           userAudioUri: options?.userAudioUri,
           snapshot,
           dataset,
+          memories: memoriesRef.current,
           language: "auto",
           preferredModel: selectedModelIdRef.current,
           onStatusChange: setStatusText,
@@ -1024,10 +1040,21 @@ export function useAiChatScreen() {
         if (result.assistantMessage.language) {
           setLanguageState(result.assistantMessage.language);
         }
+
+        let newlySavedMemoryTexts: string[] | undefined;
+        if (result.newMemories && result.newMemories.length > 0) {
+          const batchRes = await addAiMemoriesBatch(result.newMemories, "ai");
+          setMemories(batchRes.memories);
+          if (batchRes.addedItems.length > 0) {
+            newlySavedMemoryTexts = batchRes.addedItems.map((m) => m.content);
+          }
+        }
+
         const finalAssistant: AiChatMessage = {
           ...result.assistantMessage,
           id: draftAssistantId,
           isVoiceMessage: wantVoiceReply || result.assistantMessage.isVoiceMessage,
+          ...(newlySavedMemoryTexts ? { memoriesSaved: newlySavedMemoryTexts } : {}),
         };
 
         const currentMsgs = activeSessionRef.current.messages.map((m) =>
@@ -1252,6 +1279,30 @@ export function useAiChatScreen() {
     await refreshQuotaSummary();
     showSuccess("Daily Gemini counters reset.");
   }, [refreshQuotaSummary, showSuccess]);
+
+  const handleAddManualMemory = useCallback(
+    async (content: string) => {
+      const res = await addAiMemory(content, "preference", "user");
+      setMemories(res.memories);
+      if (res.added) {
+        showSuccess("Saved to AI Memory.");
+      } else {
+        showError("Could not save that memory (duplicate or not allowed).");
+      }
+    },
+    [showSuccess, showError],
+  );
+
+  const handleDeleteMemory = useCallback(async (id: string) => {
+    const remaining = await deleteAiMemory(id);
+    setMemories(remaining);
+  }, []);
+
+  const handleClearAllMemories = useCallback(async () => {
+    await clearAllAiMemories();
+    setMemories([]);
+    showSuccess("AI Memory cleared.");
+  }, [showSuccess]);
 
   const handleConfirmProposedActions = useCallback(
     async (messageId: string, selectedActionIds: string[]) => {
@@ -1562,6 +1613,12 @@ export function useAiChatScreen() {
     handleCloseVoicePicker,
     showModelPicker,
     setShowModelPicker,
+    showMemoryModal,
+    setShowMemoryModal,
+    memories,
+    handleAddManualMemory,
+    handleDeleteMemory,
+    handleClearAllMemories,
     selectedModelId,
     selectedModelLabel,
     modelChoices,

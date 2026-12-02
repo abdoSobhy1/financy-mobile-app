@@ -41,11 +41,13 @@ interface AiChatDrawerProps {
   quota: DrawerQuotaSummary | null;
   selectedVoiceName: string;
   selectedModelLabel: string;
+  memoryCount: number;
   onClose: () => void;
   onSelectSession: (sessionId: string) => void;
   onSelectPeriod: (period: AnalysisPeriodFilter) => void;
   onOpenVoicePicker: () => void;
   onOpenModelPicker: () => void;
+  onOpenMemory: () => void;
   onNewChat: () => void;
   onDeleteSession: (sessionId: string) => void;
   onClearAll: () => void;
@@ -70,11 +72,13 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
   quota,
   selectedVoiceName,
   selectedModelLabel,
+  memoryCount,
   onClose,
   onSelectSession,
   onSelectPeriod,
   onOpenVoicePicker,
   onOpenModelPicker,
+  onOpenMemory,
   onNewChat,
   onDeleteSession,
   onClearAll,
@@ -290,6 +294,26 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
           />
           <Text style={[styles.navRowText, { color: colors.onBackground }]}>
             Model: {selectedModelLabel}
+          </Text>
+          <Ionicons
+            name="chevron-forward"
+            size={16}
+            color={colors.onSurfaceVariant}
+          />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          onPress={onOpenMemory}
+          activeOpacity={0.7}
+          style={styles.navRow}
+        >
+          <Ionicons
+            name="bookmark-outline"
+            size={20}
+            color={colors.onSurface}
+          />
+          <Text style={[styles.navRowText, { color: colors.onBackground }]}>
+            Memory{memoryCount > 0 ? ` (${memoryCount})` : ""}
           </Text>
           <Ionicons
             name="chevron-forward"

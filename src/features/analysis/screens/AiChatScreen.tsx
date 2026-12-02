@@ -29,6 +29,7 @@ import { CategoryCreationModal } from "../../categories/components/CategoryCreat
 import { VoiceEntryEditorModal } from "../../voice/components/VoiceEntryEditorModal";
 import { AiChatBubble } from "../components/AiChatBubble";
 import { AiChatDrawer } from "../components/AiChatDrawer";
+import { AiMemoryModal } from "../components/AiMemoryModal";
 import { AiModelPickerModal } from "../components/AiModelPickerModal";
 import { AiVoicePickerModal } from "../components/AiVoicePickerModal";
 import { useAiChatScreen } from "../hooks/useAiChatScreen";
@@ -57,6 +58,12 @@ export const AiChatScreen: React.FC = () => {
     handleCloseVoicePicker,
     showModelPicker,
     setShowModelPicker,
+    showMemoryModal,
+    setShowMemoryModal,
+    memories,
+    handleAddManualMemory,
+    handleDeleteMemory,
+    handleClearAllMemories,
     selectedModelId,
     selectedModelLabel,
     modelChoices,
@@ -261,11 +268,13 @@ export const AiChatScreen: React.FC = () => {
             quota={quotaSummary}
             selectedVoiceName={selectedVoiceName}
             selectedModelLabel={selectedModelLabel}
+            memoryCount={memories.length}
             onClose={() => animateDrawer(false)}
             onSelectSession={handleSelectSession}
             onSelectPeriod={setPeriodFilter}
             onOpenVoicePicker={() => setShowVoicePicker(true)}
             onOpenModelPicker={() => setShowModelPicker(true)}
+            onOpenMemory={() => setShowMemoryModal(true)}
             onNewChat={handleNewChat}
             onDeleteSession={handleDeleteSession}
             onClearAll={handleClearAllSessions}
@@ -849,6 +858,15 @@ export const AiChatScreen: React.FC = () => {
           selectedModelId={selectedModelId}
           onSelectModel={handleSelectModel}
           onClose={() => setShowModelPicker(false)}
+        />
+
+        <AiMemoryModal
+          visible={showMemoryModal}
+          memories={memories}
+          onAddMemory={handleAddManualMemory}
+          onDeleteMemory={handleDeleteMemory}
+          onClearAll={handleClearAllMemories}
+          onClose={() => setShowMemoryModal(false)}
         />
 
         <VoiceEntryEditorModal

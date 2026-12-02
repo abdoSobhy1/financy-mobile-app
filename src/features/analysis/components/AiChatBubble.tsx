@@ -790,6 +790,34 @@ export function AiChatBubble({
               ) : null}
             </View>
           ) : null}
+
+          {/* Learned Long-Term Memory Pill */}
+          {message.memoriesSaved && message.memoriesSaved.length > 0 ? (
+            <View
+              style={[
+                styles.memorySavedPill,
+                {
+                  backgroundColor: colors.surfaceVariant,
+                  borderColor: colors.outlineVariant,
+                },
+              ]}
+            >
+              <Ionicons
+                name="bookmark-outline"
+                size={13}
+                color={colors.primary}
+              />
+              <Text
+                style={[
+                  styles.memorySavedText,
+                  { color: colors.onSurfaceVariant },
+                ]}
+                numberOfLines={2}
+              >
+                Memory saved: {message.memoriesSaved.join(" · ")}
+              </Text>
+            </View>
+          ) : null}
         </View>
 
         {showFollowUps && message.followUps && message.followUps.length > 0 ? (
@@ -1114,6 +1142,22 @@ const styles = StyleSheet.create({
   proposalConfirmText: {
     fontSize: 12.5,
     fontWeight: "700",
+  },
+  memorySavedPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  memorySavedText: {
+    flex: 1,
+    fontSize: 11.5,
+    lineHeight: 16,
+    fontWeight: "600",
   },
   followUpsWrap: {
     gap: 8,
