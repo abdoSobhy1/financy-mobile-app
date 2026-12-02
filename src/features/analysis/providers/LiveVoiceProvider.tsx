@@ -7,7 +7,13 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { PermissionsAndroid, Platform } from "react-native";
+import {
+  AppState,
+  DeviceEventEmitter,
+  NativeModules,
+  PermissionsAndroid,
+  Platform,
+} from "react-native";
 import { useDispatch, useSelector } from "react-redux";
 import { createSelector } from "@reduxjs/toolkit";
 import type { AppDispatch, RootState } from "../../../app/store";
@@ -52,6 +58,12 @@ import {
 import { getAiMemories, type AiMemoryItem } from "../services/aiMemoryService";
 import { cancelVoiceRecording, stopAiSpeech } from "../services/aiVoiceService";
 
+const { LiveOverlayModule } = NativeModules;
+
+const IDLE_PAUSE_MS = 30_000;
+const VOICE_ACTIVITY_LEVEL_THRESHOLD = 0.085;
+const OVERLAY_UPDATE_THROTTLE_MS = 90;
+
 const EMPTY_RECORD: Record<string, never> = {};
 
 const selectTransactions = createSelector(
@@ -92,6 +104,8 @@ interface LiveVoiceContextValue {
   startLiveSession: (params: StartLiveSessionParams) => Promise<void>;
   minimizeLiveSession: () => void;
   expandLiveSession: () => void;
+  pauseLiveSession: () => Promise<void>;
+  resumeLiveSession: () => Promise<void>;
   endLiveSession: () => Promise<void>;
 }
 
@@ -159,16 +173,58 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [transcriptTurns, setTranscriptTurns] = useState<LiveTranscriptTurn[]>([]);
   const [pendingProposals, setPendingProposals] = useState<AiProposedTransactionAction[]>([]);
   const [confirmingProposalId, setConfirmingProposalId] = useState<string | null>(null);
+  const [canDrawOutsideOverlay, setCanDrawOutsideOverlay] = useState(true);
 
   const controllerRef = useRef<AiLiveVoiceController | null>(null);
   const lastParamsRef = useRef<StartLiveSessionParams | null>(null);
   const modelNameRef = useRef("");
+  const isActiveRef = useRef(false);
+  isActiveRef.current = isActive;
   const isMinimizedRef = useRef(false);
   isMinimizedRef.current = isMinimized;
+  const statusRef = useRef<LiveVoiceStatus>("idle");
+  statusRef.current = status;
+  const isMutedRef = useRef(false);
+  isMutedRef.current = isMuted;
+  const micLevelRef = useRef(0);
+  micLevelRef.current = micLevel;
+  const pendingCountRef = useRef(0);
+  pendingCountRef.current = pendingProposals.length;
+  const transcriptTurnsRef = useRef<LiveTranscriptTurn[]>([]);
+  transcriptTurnsRef.current = transcriptTurns;
+  const appStateRef = useRef<string>(AppState.currentState || "active");
+  const lastActivityAtRef = useRef<number>(Date.now());
+  const lastOverlaySyncMsRef = useRef<number>(0);
 
   const currency = settingsData?.currency || getActiveCurrency();
   const billingPeriodStartDay = settingsData?.billingPeriodStartDay || 1;
   const includeSecretVaults = lastParamsRef.current?.includeSecretVaults ?? false;
+
+  const touchActivity = useCallback(() => {
+    lastActivityAtRef.current = Date.now();
+  }, []);
+
+  const refreshOverlayPermission = useCallback(async () => {
+    if (Platform.OS !== "android" || !LiveOverlayModule?.canDrawOverlays) {
+      setCanDrawOutsideOverlay(true);
+      return;
+    }
+    try {
+      const allowed = Boolean(await LiveOverlayModule.canDrawOverlays());
+      setCanDrawOutsideOverlay(allowed);
+    } catch {
+      setCanDrawOutsideOverlay(false);
+    }
+  }, []);
+
+  const handleRequestOverlayPermission = useCallback(async () => {
+    if (Platform.OS !== "android" || !LiveOverlayModule?.requestOverlayPermission) return;
+    try {
+      await LiveOverlayModule.requestOverlayPermission();
+    } catch {
+      showError("Could not open overlay permission settings.");
+    }
+  }, [showError]);
 
   const liveDataset = useMemo(
     () => ({
@@ -195,6 +251,10 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ],
   );
 
+  useEffect(() => {
+    refreshOverlayPermission();
+  }, [refreshOverlayPermission]);
+
   // Keep the active Live Voice controller synced with the freshest local data
   useEffect(() => {
     if (isActive && controllerRef.current) {
@@ -202,14 +262,8 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, [isActive, liveDataset]);
 
-  useEffect(() => {
-    return () => {
-      controllerRef.current?.stop(false).catch(() => {});
-    };
-  }, []);
-
-  const startLiveSession = useCallback(
-    async (params: StartLiveSessionParams) => {
+  const connectSession = useCallback(
+    async (params: StartLiveSessionParams, previousTurns: LiveTranscriptTurn[] = []) => {
       const granted = await requestMicPermission();
       if (!granted) {
         showError("Microphone permission is needed for Gemini Live voice.");
@@ -220,16 +274,27 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       await cancelVoiceRecording().catch(() => {});
 
       lastParamsRef.current = params;
+      touchActivity();
       setVoiceName(params.voiceName || "Kore");
       setIsActive(true);
-      setIsMinimized(false);
       setErrorMessage(null);
       setIsMuted(false);
       setMicLevel(0);
-      setTranscriptTurns([]);
-      setPendingProposals([]);
-      setConfirmingProposalId(null);
+      if (previousTurns.length === 0) {
+        setIsMinimized(false);
+        setTranscriptTurns([]);
+        setPendingProposals([]);
+        setConfirmingProposalId(null);
+      }
       setStatus("connecting");
+
+      if (Platform.OS === "android") {
+        LiveOverlayModule?.startForegroundSession?.(
+          "connecting",
+          false,
+          pendingCountRef.current,
+        );
+      }
 
       const [freshWallets, memories] = await Promise.all([
         walletService.getWallets().catch(() => wallets),
@@ -279,21 +344,73 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           context: snapshot,
           dataset: sessionDataset,
           memories,
+          previousTurns,
           callbacks: {
-            onStatusChange: (nextStatus) => setStatus(nextStatus),
+            onStatusChange: (nextStatus) => {
+              setStatus(nextStatus);
+              if (
+                nextStatus === "speaking" ||
+                nextStatus === "thinking" ||
+                nextStatus === "listening"
+              ) {
+                touchActivity();
+              }
+              if (Platform.OS === "android" && isActiveRef.current) {
+                LiveOverlayModule?.updateFloatingOverlay?.(
+                  nextStatus,
+                  isMutedRef.current,
+                  micLevelRef.current,
+                  pendingCountRef.current,
+                );
+              }
+            },
             onModelReady: (resolved) => {
               modelNameRef.current = resolved;
               setModelName(resolved);
+              touchActivity();
             },
-            onMicLevel: (lvl) => setMicLevel(lvl),
-            onTranscriptUpdate: (turns) => setTranscriptTurns(turns),
+            onMicLevel: (lvl) => {
+              setMicLevel(lvl);
+              if (lvl >= VOICE_ACTIVITY_LEVEL_THRESHOLD && !isMutedRef.current) {
+                touchActivity();
+              }
+              if (Platform.OS === "android" && appStateRef.current !== "active" && isActiveRef.current) {
+                const now = Date.now();
+                if (now - lastOverlaySyncMsRef.current >= OVERLAY_UPDATE_THROTTLE_MS) {
+                  lastOverlaySyncMsRef.current = now;
+                  LiveOverlayModule?.updateFloatingOverlay?.(
+                    statusRef.current,
+                    isMutedRef.current,
+                    lvl,
+                    pendingCountRef.current,
+                  );
+                }
+              }
+            },
+            onTranscriptUpdate: (turns) => {
+              touchActivity();
+              setTranscriptTurns(turns);
+            },
             onProposalCreated: (proposal) => {
-              setPendingProposals((prev) => [...prev, proposal]);
+              touchActivity();
+              setPendingProposals((prev) => {
+                const next = [...prev, proposal];
+                if (Platform.OS === "android" && isActiveRef.current) {
+                  LiveOverlayModule?.updateFloatingOverlay?.(
+                    statusRef.current,
+                    isMutedRef.current,
+                    micLevelRef.current,
+                    next.length,
+                  );
+                }
+                return next;
+              });
               if (isMinimizedRef.current) {
                 showSuccess("Action card ready — tap AI Live bubble to confirm");
               }
             },
             onMemorySaved: (savedMemory) => {
+              touchActivity();
               params.onMemorySaved?.(savedMemory);
               showSuccess("Saved to AI Memory");
             },
@@ -314,16 +431,42 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       debts,
       showError,
       showSuccess,
+      touchActivity,
       transactions,
       wallets,
     ],
   );
 
+  const startLiveSession = useCallback(
+    async (params: StartLiveSessionParams) => {
+      await refreshOverlayPermission();
+      await connectSession(params, []);
+    },
+    [connectSession, refreshOverlayPermission],
+  );
+
+  const pauseLiveSession = useCallback(async () => {
+    if (!isActiveRef.current || statusRef.current === "paused") return;
+    await controllerRef.current?.pause();
+    setStatus("paused");
+    setMicLevel(0);
+    setErrorMessage(null);
+    if (Platform.OS === "android") {
+      LiveOverlayModule?.updateFloatingOverlay?.("paused", false, 0, pendingCountRef.current);
+    }
+  }, []);
+
+  const resumeLiveSession = useCallback(async () => {
+    if (!lastParamsRef.current) return;
+    touchActivity();
+    await connectSession(lastParamsRef.current, transcriptTurnsRef.current);
+  }, [connectSession, touchActivity]);
+
   const handleRetry = useCallback(() => {
     if (lastParamsRef.current) {
-      void startLiveSession(lastParamsRef.current);
+      void connectSession(lastParamsRef.current, transcriptTurnsRef.current);
     }
-  }, [startLiveSession]);
+  }, [connectSession]);
 
   const minimizeLiveSession = useCallback(() => {
     setIsMinimized(true);
@@ -334,26 +477,49 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const toggleMute = useCallback(() => {
+    touchActivity();
     setIsMuted((prev) => {
       const next = !prev;
       controllerRef.current?.setMuted(next);
+      if (Platform.OS === "android" && isActiveRef.current) {
+        LiveOverlayModule?.updateFloatingOverlay?.(
+          statusRef.current,
+          next,
+          0,
+          pendingCountRef.current,
+        );
+      }
       return next;
     });
-  }, []);
+  }, [touchActivity]);
 
   const interruptAi = useCallback(() => {
+    touchActivity();
     controllerRef.current?.interruptAi();
-  }, []);
+  }, [touchActivity]);
 
   const handleDismissProposal = useCallback((proposalId: string) => {
-    setPendingProposals((prev) => prev.filter((p) => p.id !== proposalId));
-  }, []);
+    touchActivity();
+    setPendingProposals((prev) => {
+      const next = prev.filter((p) => p.id !== proposalId);
+      if (Platform.OS === "android" && isActiveRef.current) {
+        LiveOverlayModule?.updateFloatingOverlay?.(
+          statusRef.current,
+          isMutedRef.current,
+          micLevelRef.current,
+          next.length,
+        );
+      }
+      return next;
+    });
+  }, [touchActivity]);
 
   const handleConfirmProposal = useCallback(
     async (proposalId: string) => {
       const proposal = pendingProposals.find((p) => p.id === proposalId);
       if (!proposal || confirmingProposalId) return;
 
+      touchActivity();
       setConfirmingProposalId(proposalId);
       try {
         if (proposal.kind === "delete_transaction") {
@@ -425,14 +591,27 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setConfirmingProposalId(null);
       }
     },
-    [categories, confirmingProposalId, dispatch, pendingProposals, showError, showSuccess],
+    [
+      categories,
+      confirmingProposalId,
+      dispatch,
+      pendingProposals,
+      showError,
+      showSuccess,
+      touchActivity,
+    ],
   );
 
   const endLiveSession = useCallback(async () => {
     const controller = controllerRef.current;
-    const turns = controller ? await controller.stop(false) : [];
+    const controllerTurns = controller ? await controller.stop(false) : [];
+    const turns = controllerTurns.length > 0 ? controllerTurns : transcriptTurnsRef.current;
     const resolvedModel = modelNameRef.current || "gemini-live";
     const activeParams = lastParamsRef.current;
+
+    if (Platform.OS === "android") {
+      LiveOverlayModule?.stopForegroundSession?.();
+    }
 
     setIsActive(false);
     setIsMinimized(false);
@@ -447,7 +626,6 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (activeParams?.onSessionEnded) {
         activeParams.onSessionEnded(turns, resolvedModel);
       } else {
-        // Fallback: persist turns to the most recent chat session if user closed from outside Chat
         try {
           const existing = await getAiChatSessions();
           const target =
@@ -480,6 +658,73 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, []);
 
+  // 30-second Idle Auto-Pause watchdog
+  useEffect(() => {
+    if (!isActive || status !== "listening") return;
+    const timer = setInterval(() => {
+      if (!isActiveRef.current || statusRef.current !== "listening") return;
+      if (Date.now() - lastActivityAtRef.current >= IDLE_PAUSE_MS) {
+        void pauseLiveSession();
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isActive, status, pauseLiveSession]);
+
+  // Background / Foreground handoff for outside-app native Gemini floating bubble
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (nextState) => {
+      appStateRef.current = nextState;
+      if (nextState === "active") {
+        refreshOverlayPermission();
+        if (Platform.OS === "android") {
+          LiveOverlayModule?.hideFloatingOverlay?.();
+        }
+      } else if (isActiveRef.current && Platform.OS === "android") {
+        LiveOverlayModule?.showFloatingOverlay?.(
+          statusRef.current,
+          isMutedRef.current,
+          micLevelRef.current,
+          pendingCountRef.current,
+        );
+      }
+    });
+    return () => sub.remove();
+  }, [refreshOverlayPermission]);
+
+  // Native outside-app overlay button actions
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const sub = DeviceEventEmitter.addListener(
+      "onLiveOverlayAction",
+      (payload: { action?: string }) => {
+        switch (payload?.action) {
+          case "expand":
+            expandLiveSession();
+            break;
+          case "toggleMute":
+            toggleMute();
+            break;
+          case "resume":
+            void resumeLiveSession();
+            break;
+          case "end":
+            void endLiveSession();
+            break;
+        }
+      },
+    );
+    return () => sub.remove();
+  }, [endLiveSession, expandLiveSession, resumeLiveSession, toggleMute]);
+
+  useEffect(() => {
+    return () => {
+      controllerRef.current?.stop(false).catch(() => {});
+      if (Platform.OS === "android") {
+        LiveOverlayModule?.stopForegroundSession?.();
+      }
+    };
+  }, []);
+
   const contextValue = useMemo<LiveVoiceContextValue>(
     () => ({
       isSupported: isLiveVoiceSupported(),
@@ -489,6 +734,8 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       startLiveSession,
       minimizeLiveSession,
       expandLiveSession,
+      pauseLiveSession,
+      resumeLiveSession,
       endLiveSession,
     }),
     [
@@ -497,6 +744,8 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       isActive,
       isMinimized,
       minimizeLiveSession,
+      pauseLiveSession,
+      resumeLiveSession,
       startLiveSession,
       status,
     ],
@@ -518,10 +767,14 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           transcriptTurns={transcriptTurns}
           pendingProposals={pendingProposals}
           confirmingProposalId={confirmingProposalId}
+          canDrawOutsideOverlay={canDrawOutsideOverlay}
+          onRequestOverlayPermission={handleRequestOverlayPermission}
           onConfirmProposal={handleConfirmProposal}
           onDismissProposal={handleDismissProposal}
           onMinimize={minimizeLiveSession}
           onToggleMute={toggleMute}
+          onPause={pauseLiveSession}
+          onResume={resumeLiveSession}
           onInterrupt={interruptAi}
           onRetry={handleRetry}
           onEndCall={endLiveSession}
@@ -536,6 +789,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           pendingProposalCount={pendingProposals.length}
           onExpand={expandLiveSession}
           onToggleMute={toggleMute}
+          onResume={resumeLiveSession}
           onEndCall={endLiveSession}
         />
       ) : null}
@@ -554,6 +808,8 @@ export function useLiveVoice(): LiveVoiceContextValue {
       startLiveSession: async () => {},
       minimizeLiveSession: () => {},
       expandLiveSession: () => {},
+      pauseLiveSession: async () => {},
+      resumeLiveSession: async () => {},
       endLiveSession: async () => {},
     };
   }

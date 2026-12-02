@@ -26,6 +26,7 @@ class MainApplication : Application(), ReactApplication {
           add(DeviceIdPackage())
           add(VoicePlayerPackage())
           add(NotificationAccessPackage())
+          add(LiveOverlayPackage())
         }
     )
   }

@@ -32,6 +32,7 @@ export type LiveVoiceStatus =
   | "listening"
   | "speaking"
   | "thinking"
+  | "paused"
   | "error";
 
 export interface LiveTranscriptTurn {
@@ -58,6 +59,7 @@ export interface StartLiveVoiceOptions {
   context: FinancialContextSnapshot;
   dataset: FinancialQueryDataset;
   memories?: AiMemoryItem[];
+  previousTurns?: LiveTranscriptTurn[];
   callbacks: LiveVoiceCallbacks;
 }
 
@@ -180,6 +182,7 @@ function buildLiveSystemInstruction(
   context: FinancialContextSnapshot,
   dataset: FinancialQueryDataset,
   memories: AiMemoryItem[] = [],
+  previousTurns: LiveTranscriptTurn[] = [],
 ): string {
   const isArabicCurrency =
     context.currency === "EGP" || context.currency === "GBP" || context.currency === "LE";
@@ -212,6 +215,12 @@ function buildLiveSystemInstruction(
     .map((m) => `- [${m.category}] ${m.content}`)
     .join("\n");
 
+  const priorBlock = previousTurns
+    .filter((t) => t.text && t.text.trim())
+    .slice(-10)
+    .map((t) => `${t.role === "user" ? "User" : "Assistant"}: ${t.text.trim()}`)
+    .join("\n");
+
   return [
     "You are Financy AI in Live Voice Mode — a warm, ultra-responsive personal finance coach speaking directly with the user.",
     "LANGUAGE: Automatically match the user's spoken language. When speaking Arabic, use natural, warm Egyptian Arabic (العامية المصرية) with short, clear spoken sentences.",
@@ -228,6 +237,9 @@ function buildLiveSystemInstruction(
     topCategories ? `TOP CATEGORIES: ${topCategories}` : "",
     budgets ? `BUDGETS: ${budgets}` : "",
     memoryBlock ? `USER MEMORIES:\n${memoryBlock}` : "",
+    priorBlock
+      ? `RESUMED CALL CONTEXT (continue naturally from here without repeating everything):\n${priorBlock}`
+      : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -656,7 +668,7 @@ export class AiLiveVoiceController {
     await this.stop(false);
     this.isClosed = false;
     this.isMuted = false;
-    this.turns = [];
+    this.turns = Array.isArray(options.previousTurns) ? [...options.previousTurns] : [];
     this.activeUserTurnId = null;
     this.activeAssistantTurnId = null;
     this.callbacks = options.callbacks;
@@ -669,6 +681,7 @@ export class AiLiveVoiceController {
       options.context,
       options.dataset,
       options.memories,
+      options.previousTurns,
     );
 
     let wsUrl = "";
@@ -941,6 +954,50 @@ export class AiLiveVoiceController {
     if (!this.isClosed) {
       this.setStatus("listening");
     }
+  }
+
+  public getTurns(): LiveTranscriptTurn[] {
+    return this.turns
+      .map((t) => ({ ...t, text: t.text.trim() }))
+      .filter((t) => t.text.length > 0);
+  }
+
+  /**
+   * Pauses the live session cleanly (stops mic, releases Audio Focus, closes WebSocket)
+   * while preserving all transcript turns so the user can resume seamlessly.
+   */
+  public async pause(): Promise<void> {
+    this.isClosed = true;
+    if (this.speakingTimeout) {
+      clearTimeout(this.speakingTimeout);
+      this.speakingTimeout = null;
+    }
+
+    this.micSub?.remove();
+    this.micSub = null;
+
+    const socket = this.ws;
+    this.ws = null;
+    if (socket) {
+      try {
+        if (!this.usingDirectApi && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: "close" }));
+        }
+        socket.close(1000, "paused");
+      } catch {}
+    }
+
+    try {
+      await VoicePlayerModule?.stopLiveMicStream?.();
+    } catch {}
+    try {
+      await VoicePlayerModule?.stopLiveAudioPlayback?.();
+    } catch {}
+
+    this.activeUserTurnId = null;
+    this.activeAssistantTurnId = null;
+    this.callbacks?.onMicLevel?.(0);
+    this.setStatus("paused");
   }
 
   public async stop(notifyEnded = true): Promise<LiveTranscriptTurn[]> {
