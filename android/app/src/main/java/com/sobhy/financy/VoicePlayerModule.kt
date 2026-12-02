@@ -985,15 +985,47 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
         return
       }
 
+      val hasExternalHeadset = try {
+        val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.any { dev ->
+          isExternalHeadsetDeviceType(dev.type)
+        } == true
+      } catch (_: Exception) {
+        false
+      }
+
+      // Use VOICE_RECOGNITION when wearing earbuds/headphones (no speaker echo -> crisp wideband 16kHz
+      // without aggressive telecom bandpass/SCO narrowband compression that hurts Egyptian Arabic ASR!).
+      // Use VOICE_COMMUNICATION when on phone loudspeaker so hardware AEC cancels speaker echo.
+      val preferredSource = if (hasExternalHeadset) {
+        MediaRecorder.AudioSource.VOICE_RECOGNITION
+      } else {
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION
+      }
+
       val chunkBytes = (safeRate / 10) * 2 // ~100ms mono 16-bit PCM (3200 bytes at 16kHz)
       val bufferSize = maxOf(minBuf * 2, chunkBytes * 2)
-      val recorder = AudioRecord(
-        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+      var recorder = AudioRecord(
+        preferredSource,
         safeRate,
         AudioFormat.CHANNEL_IN_MONO,
         AudioFormat.ENCODING_PCM_16BIT,
         bufferSize
       )
+
+      if (recorder.state != AudioRecord.STATE_INITIALIZED && preferredSource != MediaRecorder.AudioSource.MIC) {
+        try {
+          recorder.release()
+        } catch (_: Exception) {
+        }
+        recorder = AudioRecord(
+          MediaRecorder.AudioSource.MIC,
+          safeRate,
+          AudioFormat.CHANNEL_IN_MONO,
+          AudioFormat.ENCODING_PCM_16BIT,
+          bufferSize
+        )
+      }
 
       if (recorder.state != AudioRecord.STATE_INITIALIZED) {
         recorder.release()
@@ -1001,12 +1033,15 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
         return
       }
 
-      // Enable hardware acoustic echo cancellation & noise suppression when supported
-      try {
-        if (AcousticEchoCanceler.isAvailable()) {
-          liveAec = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+      // Enable hardware acoustic echo cancellation & noise suppression when supported.
+      // Only attach AEC on built-in loudspeaker; on earbuds/headphones skip AEC to preserve natural vocal clarity.
+      if (!hasExternalHeadset) {
+        try {
+          if (AcousticEchoCanceler.isAvailable()) {
+            liveAec = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+          }
+        } catch (_: Exception) {
         }
-      } catch (_: Exception) {
       }
       try {
         if (NoiseSuppressor.isAvailable()) {
@@ -1018,7 +1053,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
       liveAudioRecord = recorder
       liveMicActive.set(true)
       liveMicMuted.set(false)
-      acquireAudioFocus("live_mic", exclusive = true, forCommunication = true)
+      acquireAudioFocus("live_mic", exclusive = true, forCommunication = false)
       recorder.startRecording()
 
       val thread = Thread({
@@ -1066,65 +1101,13 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     stopLiveAudioPlaybackInternal()
     val safeRate = if (sampleRate in 8000..48000) sampleRate else 24000
     try {
-      var useVoiceCommAttributes = true
-      try {
-        val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        am?.let {
-          val outputDevices = it.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-          val hasExternalHeadset = outputDevices.any { dev -> isExternalHeadsetDeviceType(dev.type) }
-
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val commDevices = it.availableCommunicationDevices
-            val preferredExternalComm =
-              commDevices.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
-                ?: commDevices.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
-                ?: commDevices.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_USB_HEADSET }
-                ?: commDevices.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET }
-                ?: commDevices.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES }
-
-            if (preferredExternalComm != null) {
-              // Route live voice cleanly to connected AirPods / Bluetooth / wired headset
-              previousAudioMode = it.mode
-              it.mode = AudioManager.MODE_IN_COMMUNICATION
-              audioModeOverridden = true
-              it.setCommunicationDevice(preferredExternalComm)
-              usedCommunicationDeviceApi = true
-              useVoiceCommAttributes = true
-            } else if (hasExternalHeadset) {
-              // A2DP-only Bluetooth earbuds/headphones: keep MODE_NORMAL + USAGE_MEDIA so audio goes to AirPods!
-              useVoiceCommAttributes = false
-            } else {
-              // No headset connected -> route to built-in loudspeaker with hardware AEC
-              previousAudioMode = it.mode
-              it.mode = AudioManager.MODE_IN_COMMUNICATION
-              audioModeOverridden = true
-              val speaker = commDevices.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-              if (speaker != null) {
-                it.setCommunicationDevice(speaker)
-                usedCommunicationDeviceApi = true
-              } else {
-                @Suppress("DEPRECATION")
-                it.isSpeakerphoneOn = true
-              }
-              useVoiceCommAttributes = true
-            }
-          } else {
-            if (hasExternalHeadset) {
-              // Keep MODE_NORMAL + USAGE_MEDIA so Android routes playback cleanly to Bluetooth / wired headset
-              useVoiceCommAttributes = false
-            } else {
-              previousAudioMode = it.mode
-              it.mode = AudioManager.MODE_IN_COMMUNICATION
-              @Suppress("DEPRECATION")
-              it.isSpeakerphoneOn = true
-              audioModeOverridden = true
-              useVoiceCommAttributes = true
-            }
-          }
-        }
-      } catch (_: Exception) {
-      }
-
+      // Keep MODE_NORMAL + USAGE_MEDIA (STREAM_MUSIC) so:
+      // 1) Hardware Volume Down/Up smoothly adjusts AI volume all the way from 0% to 100%
+      //    (never stuck on Samsung's high STREAM_VOICE_CALL minimum floor!).
+      // 2) Bluetooth earbuds (AirPods / Soundcore) stay in full-bandwidth A2DP stereo instead
+      //    of dropping into crushed 8kHz SCO hands-free call codec, keeping both playback and
+      //    16kHz Egyptian Arabic mic capture crystal clear!
+      // 3) Audio automatically routes cleanly to earbuds, wired headphones, or phone speaker.
       val minBuf = AudioTrack.getMinBufferSize(
         safeRate,
         AudioFormat.CHANNEL_OUT_MONO,
@@ -1133,10 +1116,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
       val bufferSize = maxOf(minBuf * 3, safeRate * 2 / 4) // >= 250ms smooth ring buffer
 
       val attrs = AudioAttributes.Builder()
-        .setUsage(
-          if (useVoiceCommAttributes) AudioAttributes.USAGE_VOICE_COMMUNICATION
-          else AudioAttributes.USAGE_MEDIA
-        )
+        .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
@@ -1153,7 +1133,7 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
         .setBufferSizeInBytes(bufferSize)
         .build()
 
-      acquireAudioFocus("live_play", exclusive = true, forCommunication = useVoiceCommAttributes)
+      acquireAudioFocus("live_play", exclusive = true, forCommunication = false)
       track.play()
       liveAudioTrack = track
       promise.resolve(true)
