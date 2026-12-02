@@ -11,6 +11,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 import {
+  DEFAULT_GEMINI_MODEL,
   getActiveGeminiModelInfo,
   getAvailableGeminiModels,
   markModelRateLimited,
@@ -76,12 +77,12 @@ export async function getAIConfigStatus(): Promise<{
     const savedConfig = await readSavedAIConfig();
     let provider: AIProvider = "gemini";
     let isCustom = false;
-    let preferredModel = "gemini-3.6-flash";
+    let preferredModel = DEFAULT_GEMINI_MODEL;
 
     if (savedConfig) {
       isCustom = savedConfig.apiKey.length > 0;
       provider = savedConfig.provider;
-      preferredModel = savedConfig.model || (savedConfig.provider === "groq" ? "llama-3.3-70b-versatile" : "gemini-3.6-flash");
+      preferredModel = savedConfig.model || (savedConfig.provider === "groq" ? "llama-3.3-70b-versatile" : DEFAULT_GEMINI_MODEL);
     }
 
     if (provider === "gemini") {
@@ -107,7 +108,7 @@ export async function getAIConfigStatus(): Promise<{
   } catch (e) {
     console.warn("[AIConfigService] Failed to read stored config status:", e);
   }
-  const defaultInfo = await getActiveGeminiModelInfo("gemini-3.6-flash");
+  const defaultInfo = await getActiveGeminiModelInfo(DEFAULT_GEMINI_MODEL);
   return {
     provider: "gemini",
     hasCustomKey: false,
@@ -145,7 +146,7 @@ export async function getAIConfig(): Promise<AIConfig> {
     console.warn("[AIConfigService] Failed to read stored config:", e);
   }
 
-  return { provider: "gemini", apiKey: "", model: "gemini-3.6-flash" };
+  return { provider: "gemini", apiKey: "", model: DEFAULT_GEMINI_MODEL };
 }
 
 export async function saveAIConfig(config: AIConfig): Promise<void> {

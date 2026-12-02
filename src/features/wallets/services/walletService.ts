@@ -289,6 +289,11 @@ export const walletService = {
     fromWalletId: string,
     toWalletId: string,
     amount: number,
+    options?: {
+      description?: string;
+      note?: string;
+      date?: Date | string;
+    },
   ): Promise<WalletAccount[]> {
     const cleanAmount = normalizeMoney(amount);
     if (!fromWalletId || !toWalletId || fromWalletId === toWalletId || cleanAmount <= 0) {
@@ -300,13 +305,22 @@ export const walletService = {
     const toWallet = await db.wallets.getWalletById(toWalletId);
 
     if (fromWallet && toWallet) {
+      const txDate =
+        options?.date instanceof Date
+          ? options.date.toISOString()
+          : typeof options?.date === "string" && options.date.trim()
+            ? options.date
+            : new Date().toISOString();
       await db.transactions.createTransaction({
         amount: cleanAmount,
         type: "transfer",
         accountId: fromWalletId,
         toAccountId: toWalletId,
-        description: `Transfer: ${fromWallet.name} -> ${toWallet.name}`,
-        date: new Date().toISOString(),
+        description:
+          options?.description?.trim() ||
+          `Transfer: ${fromWallet.name} -> ${toWallet.name}`,
+        note: options?.note?.trim() || undefined,
+        date: txDate,
         updatedAt: Date.now(),
       });
     }

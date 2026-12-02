@@ -67,6 +67,12 @@ import {
   type AiMemoryItem,
 } from "../services/aiMemoryService";
 import {
+  AiLiveVoiceController,
+  isLiveVoiceSupported,
+  type LiveTranscriptTurn,
+  type LiveVoiceStatus,
+} from "../services/aiLiveVoiceService";
+import {
   AI_VOICE_OPTIONS,
   DEFAULT_AI_VOICE_NAME,
   cancelVoiceRecording,
@@ -124,11 +130,11 @@ export interface AiChatRouteParams {
 }
 
 const KEY_DRAWER_MODELS = [
-  { name: "gemini-2.5-pro", shortLabel: "2.5 Pro" },
-  { name: "gemini-3.6-flash", shortLabel: "3.6 Flash" },
+  { name: "gemini-4-hydrogen", shortLabel: "4 Hydrogen" },
   { name: "gemini-3.8-flash", shortLabel: "3.8 Flash" },
   { name: "gemini-3.5-flash-lite", shortLabel: "3.5 Lite" },
-  { name: "gemini-2.5-flash", shortLabel: "2.5 Flash" },
+  { name: "gemini-3.1-flash-lite", shortLabel: "3.1 Lite" },
+  { name: "gemma-4-31b", shortLabel: "Gemma 4" },
 ];
 
 const CHAT_MODEL_CATALOG: Omit<AiChatModelChoice, "used" | "rpd" | "isRateLimited">[] = [
@@ -136,15 +142,15 @@ const CHAT_MODEL_CATALOG: Omit<AiChatModelChoice, "used" | "rpd" | "isRateLimite
     id: "auto",
     label: "Auto",
     shortLabel: "Auto",
-    tagline: "Balanced speed & intelligence with automatic fallback",
+    tagline: "Smart high-quota routing (500/day → 14.4K fallback)",
     badge: "Recommended",
     icon: "sparkles-outline",
   },
   {
-    id: "gemini-2.5-pro",
-    label: "Gemini 2.5 Pro",
-    shortLabel: "2.5 Pro",
-    tagline: "Deepest reasoning for complex plans & tough analysis",
+    id: "gemini-4-hydrogen",
+    label: "Gemini 4 Hydrogen",
+    shortLabel: "4 Hydrogen",
+    tagline: "Flagship next-gen intelligence for tough analysis & plans",
     badge: "Smartest",
     icon: "bulb-outline",
   },
@@ -165,20 +171,28 @@ const CHAT_MODEL_CATALOG: Omit<AiChatModelChoice, "used" | "rpd" | "isRateLimite
     icon: "speedometer-outline",
   },
   {
+    id: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Flash Lite",
+    shortLabel: "3.5 Lite",
+    tagline: "Ultra-fast replies with generous 500/day quota",
+    badge: "500/day",
+    icon: "rocket-outline",
+  },
+  {
+    id: "gemma-4-31b",
+    label: "Gemma 4 31B",
+    shortLabel: "Gemma 4",
+    tagline: "Massive 14,400/day quota — practically unlimited chat",
+    badge: "14.4K/day",
+    icon: "infinite-outline",
+  },
+  {
     id: "gemini-2.5-flash",
     label: "Gemini 2.5 Flash",
     shortLabel: "2.5 Flash",
     tagline: "Reliable reasoning & natural Arabic fluency",
     badge: "Reliable",
     icon: "shield-checkmark-outline",
-  },
-  {
-    id: "gemini-3.5-flash-lite",
-    label: "Gemini 3.5 Flash Lite",
-    shortLabel: "3.5 Lite",
-    tagline: "Ultra-fast replies with generous 500/day quota",
-    badge: "High Quota",
-    icon: "rocket-outline",
   },
 ];
 
@@ -406,7 +420,9 @@ export function useAiChatScreen() {
           setIncludeSecretVaultsState(prefs.includeSecretVaults);
           setVoiceRepliesEnabledState(voicePref);
           setSelectedVoiceNameState(savedVoice);
-          setSelectedModelIdState(savedModel);
+          setSelectedModelIdState(
+            savedModel === "gemini-2.5-pro" ? "auto" : savedModel,
+          );
           setVoiceOptions(cachedVoices);
           setCachedSampleKeys(sampleKeys);
           setMemories(savedMemories);
@@ -1605,7 +1621,122 @@ export function useAiChatScreen() {
     }
   }, [historyLoaded, params.initialPrompt, sendMessage]);
 
+  const [showLiveVoiceModal, setShowLiveVoiceModal] = useState(false);
+  const [liveVoiceStatus, setLiveVoiceStatus] = useState<LiveVoiceStatus>("idle");
+  const [liveVoiceModel, setLiveVoiceModel] = useState("");
+  const [liveVoiceMuted, setLiveVoiceMuted] = useState(false);
+  const [liveMicLevel, setLiveMicLevel] = useState(0);
+  const [liveVoiceError, setLiveVoiceError] = useState<string | null>(null);
+  const [liveTranscriptTurns, setLiveTranscriptTurns] = useState<LiveTranscriptTurn[]>([]);
+  const liveVoiceControllerRef = useRef<AiLiveVoiceController | null>(null);
+
+  const liveVoiceSupported = isLiveVoiceSupported();
+
+  const startLiveVoiceSession = useCallback(async () => {
+    const granted = await requestMicPermission();
+    if (!granted) {
+      showError("Microphone permission is needed for Gemini Live voice.");
+      return;
+    }
+
+    await handleStopSpeaking().catch(() => {});
+    await cancelVoiceRecording().catch(() => {});
+
+    setShowLiveVoiceModal(true);
+    setLiveVoiceError(null);
+    setLiveVoiceMuted(false);
+    setLiveMicLevel(0);
+    setLiveTranscriptTurns([]);
+    setLiveVoiceStatus("connecting");
+
+    if (!liveVoiceControllerRef.current) {
+      liveVoiceControllerRef.current = new AiLiveVoiceController();
+    }
+
+    try {
+      await liveVoiceControllerRef.current.start({
+        voiceName: selectedVoiceName,
+        language,
+        context: snapshot,
+        dataset,
+        memories,
+        callbacks: {
+          onStatusChange: (nextStatus) => setLiveVoiceStatus(nextStatus),
+          onModelReady: (model) => setLiveVoiceModel(model),
+          onMicLevel: (level) => setLiveMicLevel(level),
+          onTranscriptUpdate: (turns) => setLiveTranscriptTurns(turns),
+          onError: (errMsg) => setLiveVoiceError(errMsg),
+        },
+      });
+    } catch (err: any) {
+      setLiveVoiceStatus("error");
+      setLiveVoiceError(err?.message || "Could not start Gemini Live voice.");
+    }
+  }, [
+    dataset,
+    handleStopSpeaking,
+    language,
+    memories,
+    selectedVoiceName,
+    showError,
+    snapshot,
+  ]);
+
+  const handleToggleLiveMute = useCallback(() => {
+    setLiveVoiceMuted((prev) => {
+      const next = !prev;
+      liveVoiceControllerRef.current?.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  const handleInterruptLiveAi = useCallback(() => {
+    liveVoiceControllerRef.current?.interruptAi();
+  }, []);
+
+  const handleEndLiveVoice = useCallback(async () => {
+    const controller = liveVoiceControllerRef.current;
+    const turns = controller ? await controller.stop(false) : [];
+    setShowLiveVoiceModal(false);
+    setLiveVoiceStatus("idle");
+    setLiveMicLevel(0);
+    setLiveVoiceMuted(false);
+    setLiveVoiceError(null);
+
+    if (turns.length > 0) {
+      const converted: AiChatMessage[] = turns.map((t) => ({
+        id: t.id,
+        role: t.role,
+        text: t.text,
+        createdAt: new Date(t.createdAt).toISOString(),
+        modelUsed: t.role === "assistant" ? liveVoiceModel || "gemini-live" : undefined,
+      }));
+      const current = activeSessionRef.current;
+      const firstUserText = turns.find((t) => t.role === "user")?.text;
+      const updatedSession: AiChatSession = {
+        ...current,
+        title:
+          current.messages.length === 0 && firstUserText
+            ? firstUserText.slice(0, 42)
+            : current.title,
+        updatedAt: new Date().toISOString(),
+        messages: [...current.messages, ...converted],
+      };
+      setActiveSession(updatedSession);
+      saveAiChatSession(updatedSession)
+        .then((list) => setSessions(list))
+        .catch(() => {});
+    }
+  }, [liveVoiceModel]);
+
+  useEffect(() => {
+    return () => {
+      liveVoiceControllerRef.current?.stop(false).catch(() => {});
+    };
+  }, []);
+
   const handleGoBack = useCallback(() => {
+    liveVoiceControllerRef.current?.stop(false).catch(() => {});
     handleStopSpeaking().catch(() => {});
     cancelVoiceRecording().catch(() => {});
     if (navigation.canGoBack()) {
@@ -1633,6 +1764,18 @@ export function useAiChatScreen() {
     setShowModelPicker,
     showMemoryModal,
     setShowMemoryModal,
+    showLiveVoiceModal,
+    liveVoiceSupported,
+    liveVoiceStatus,
+    liveVoiceModel,
+    liveVoiceMuted,
+    liveMicLevel,
+    liveVoiceError,
+    liveTranscriptTurns,
+    startLiveVoiceSession,
+    handleToggleLiveMute,
+    handleInterruptLiveAi,
+    handleEndLiveVoice,
     memories,
     handleAddManualMemory,
     handleDeleteMemory,

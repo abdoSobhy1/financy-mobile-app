@@ -16,9 +16,16 @@ interface TransactionWalletPickerProps {
   displayWallets: WalletAccount[];
   accountId: AddTransactionScreenController["accountId"];
   setAccountId: AddTransactionScreenController["setAccountId"];
-
+  label?: string;
 }
-export function TransactionWalletPicker({ showKeypad, setShowKeypad, displayWallets, accountId, setAccountId }: TransactionWalletPickerProps) {
+export function TransactionWalletPicker({
+  showKeypad,
+  setShowKeypad,
+  displayWallets,
+  accountId,
+  setAccountId,
+  label = "Account / Wallet",
+}: TransactionWalletPickerProps) {
   const { typography, colors, spacing } = useAppTheme();
 
   return (<>
@@ -32,7 +39,7 @@ export function TransactionWalletPicker({ showKeypad, setShowKeypad, displayWall
           letterSpacing: 0.8,
         },
       ]}>
-      Account / Wallet
+      {label}
     </Text>
     <ScrollView
       horizontal

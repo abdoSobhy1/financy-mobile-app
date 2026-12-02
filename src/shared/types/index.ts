@@ -188,9 +188,15 @@ export interface ParsedTransaction {
   note?: string;
   categoryHint?: string; // fuzzy match to existing categories
   confidence: number; // 0–1
-  rawText: string; // original voice/OCR text
+  rawText: string; // original voice/OCR/SMS text
   categoryId?: string;
   budgetId?: string;
+  accountId?: string;
+  toAccountId?: string; // destination wallet for proposed transfers (e.g. ATM -> Cash)
+  entityName?: string; // AI-recognized merchant / service / institution / recipient
+  serviceType?: string; // AI-recognized service category (e.g. Supermarket, Telecom, ATM)
+  parsedByAI?: boolean;
+  isAtmWithdrawal?: boolean;
   quantity?: number;
   unitPrice?: number;
 }

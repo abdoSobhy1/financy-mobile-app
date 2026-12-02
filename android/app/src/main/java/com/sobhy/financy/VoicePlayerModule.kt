@@ -1,9 +1,16 @@
 package com.sobhy.financy
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +25,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableArray
+import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.uimanager.ViewManager
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -26,6 +34,11 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.min
+import kotlin.math.sqrt
 
 class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
@@ -42,6 +55,20 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
   private var tts: TextToSpeech? = null
   private var ttsReady = false
   private var activeBlockingPromise: Promise? = null
+
+  // Gemini Live API full-duplex PCM streaming state
+  private var liveAudioRecord: AudioRecord? = null
+  private var liveAec: AcousticEchoCanceler? = null
+  private var liveNs: NoiseSuppressor? = null
+  private var liveMicThread: Thread? = null
+  private val liveMicActive = AtomicBoolean(false)
+  private val liveMicMuted = AtomicBoolean(false)
+
+  private var liveAudioTrack: AudioTrack? = null
+  private val livePlaybackExecutor = Executors.newSingleThreadExecutor()
+  private val livePlaybackGeneration = AtomicLong(0L)
+  private var previousAudioMode: Int = AudioManager.MODE_NORMAL
+  private var audioModeOverridden = false
 
   override fun getName(): String = "VoicePlayerModule"
 
@@ -653,15 +680,295 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
+  // ── Gemini Live API Full-Duplex PCM Streaming ──────────────────────────
+
+  private fun emitLiveMicChunk(base64Pcm: String, level: Double) {
+    try {
+      if (!reactContext.hasActiveReactInstance()) return
+      val map = Arguments.createMap()
+      map.putString("data", base64Pcm)
+      map.putDouble("level", level)
+      reactContext
+        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+        .emit("onLiveMicChunk", map)
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun computePcm16Level(buffer: ByteArray, bytesRead: Int): Double {
+    if (bytesRead < 2) return 0.0
+    var sumSquares = 0.0
+    val sampleCount = bytesRead / 2
+    var i = 0
+    while (i + 1 < bytesRead) {
+      val low = buffer[i].toInt() and 0xFF
+      val high = buffer[i + 1].toInt()
+      val sample = ((high shl 8) or low).toShort().toDouble() / 32768.0
+      sumSquares += sample * sample
+      i += 2
+    }
+    val rms = sqrt(sumSquares / sampleCount.coerceAtLeast(1))
+    return min(1.0, rms * 3.8)
+  }
+
+  private fun stopLiveMicInternal() {
+    liveMicActive.set(false)
+    liveMicMuted.set(false)
+    try {
+      liveMicThread?.interrupt()
+    } catch (_: Exception) {
+    }
+    liveMicThread = null
+    try {
+      liveAec?.release()
+    } catch (_: Exception) {
+    }
+    liveAec = null
+    try {
+      liveNs?.release()
+    } catch (_: Exception) {
+    }
+    liveNs = null
+    try {
+      liveAudioRecord?.let { rec ->
+        try {
+          if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+            rec.stop()
+          }
+        } catch (_: Exception) {
+        }
+        rec.release()
+      }
+    } catch (_: Exception) {
+    }
+    liveAudioRecord = null
+  }
+
+  private fun stopLiveAudioPlaybackInternal() {
+    livePlaybackGeneration.incrementAndGet()
+    val track = liveAudioTrack
+    liveAudioTrack = null
+    try {
+      track?.let { t ->
+        try {
+          t.pause()
+          t.flush()
+          t.stop()
+        } catch (_: Exception) {
+        }
+        t.release()
+      }
+    } catch (_: Exception) {
+    }
+
+    if (audioModeOverridden) {
+      audioModeOverridden = false
+      try {
+        val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        am?.let {
+          @Suppress("DEPRECATION")
+          it.isSpeakerphoneOn = false
+          it.mode = previousAudioMode
+        }
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  @ReactMethod
+  fun startLiveMicStream(sampleRate: Int, promise: Promise) {
+    stopPlaybackInternal()
+    cancelRecordingInternal()
+    stopLiveMicInternal()
+
+    val safeRate = if (sampleRate in 8000..48000) sampleRate else 16000
+    try {
+      val minBuf = AudioRecord.getMinBufferSize(
+        safeRate,
+        AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT
+      )
+      if (minBuf == AudioRecord.ERROR || minBuf == AudioRecord.ERROR_BAD_VALUE) {
+        promise.reject("ERR_LIVE_MIC_BUF", "Unsupported audio buffer size.")
+        return
+      }
+
+      val chunkBytes = (safeRate / 10) * 2 // ~100ms mono 16-bit PCM (3200 bytes at 16kHz)
+      val bufferSize = maxOf(minBuf * 2, chunkBytes * 2)
+      val recorder = AudioRecord(
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+        safeRate,
+        AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT,
+        bufferSize
+      )
+
+      if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+        recorder.release()
+        promise.reject("ERR_LIVE_MIC_INIT", "AudioRecord failed to initialize.")
+        return
+      }
+
+      // Enable hardware acoustic echo cancellation & noise suppression when supported
+      try {
+        if (AcousticEchoCanceler.isAvailable()) {
+          liveAec = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+        }
+      } catch (_: Exception) {
+      }
+      try {
+        if (NoiseSuppressor.isAvailable()) {
+          liveNs = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+        }
+      } catch (_: Exception) {
+      }
+
+      liveAudioRecord = recorder
+      liveMicActive.set(true)
+      liveMicMuted.set(false)
+      recorder.startRecording()
+
+      val thread = Thread({
+        val buf = ByteArray(chunkBytes)
+        while (liveMicActive.get() && !Thread.currentThread().isInterrupted) {
+          val read = try {
+            recorder.read(buf, 0, buf.size)
+          } catch (_: Exception) {
+            break
+          }
+          if (read <= 0) continue
+          if (liveMicMuted.get()) {
+            emitLiveMicChunk("", 0.0)
+            continue
+          }
+          val level = computePcm16Level(buf, read)
+          val base64 = Base64.encodeToString(buf, 0, read, Base64.NO_WRAP)
+          emitLiveMicChunk(base64, level)
+        }
+      }, "FinancyLiveMicThread")
+      thread.priority = Thread.NORM_PRIORITY + 1
+      liveMicThread = thread
+      thread.start()
+
+      promise.resolve(true)
+    } catch (e: Exception) {
+      stopLiveMicInternal()
+      promise.reject("ERR_LIVE_MIC_START", e)
+    }
+  }
+
+  @ReactMethod
+  fun setLiveMicMuted(muted: Boolean) {
+    liveMicMuted.set(muted)
+  }
+
+  @ReactMethod
+  fun stopLiveMicStream(promise: Promise) {
+    stopLiveMicInternal()
+    promise.resolve(true)
+  }
+
+  @ReactMethod
+  fun startLiveAudioPlayback(sampleRate: Int, promise: Promise) {
+    stopLiveAudioPlaybackInternal()
+    val safeRate = if (sampleRate in 8000..48000) sampleRate else 24000
+    try {
+      try {
+        val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        am?.let {
+          previousAudioMode = it.mode
+          it.mode = AudioManager.MODE_IN_COMMUNICATION
+          @Suppress("DEPRECATION")
+          it.isSpeakerphoneOn = true
+          audioModeOverridden = true
+        }
+      } catch (_: Exception) {
+      }
+
+      val minBuf = AudioTrack.getMinBufferSize(
+        safeRate,
+        AudioFormat.CHANNEL_OUT_MONO,
+        AudioFormat.ENCODING_PCM_16BIT
+      )
+      val bufferSize = maxOf(minBuf * 3, safeRate * 2 / 4) // >= 250ms smooth ring buffer
+
+      val attrs = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+
+      val format = AudioFormat.Builder()
+        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+        .setSampleRate(safeRate)
+        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+        .build()
+
+      val track = AudioTrack.Builder()
+        .setAudioAttributes(attrs)
+        .setAudioFormat(format)
+        .setTransferMode(AudioTrack.MODE_STREAM)
+        .setBufferSizeInBytes(bufferSize)
+        .build()
+
+      track.play()
+      liveAudioTrack = track
+      promise.resolve(true)
+    } catch (e: Exception) {
+      stopLiveAudioPlaybackInternal()
+      promise.reject("ERR_LIVE_PLAY_START", e)
+    }
+  }
+
+  @ReactMethod
+  fun feedLiveAudioChunk(base64Pcm: String) {
+    val generation = livePlaybackGeneration.get()
+    if (base64Pcm.isBlank()) return
+    livePlaybackExecutor.execute {
+      if (livePlaybackGeneration.get() != generation) return@execute
+      val track = liveAudioTrack ?: return@execute
+      try {
+        val pcmBytes = Base64.decode(base64Pcm, Base64.DEFAULT)
+        if (pcmBytes.isEmpty()) return@execute
+        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+          track.play()
+        }
+        track.write(pcmBytes, 0, pcmBytes.size)
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  @ReactMethod
+  fun clearLiveAudioPlayback() {
+    livePlaybackGeneration.incrementAndGet()
+    val track = liveAudioTrack ?: return
+    try {
+      track.pause()
+      track.flush()
+      track.play()
+    } catch (_: Exception) {
+    }
+  }
+
+  @ReactMethod
+  fun stopLiveAudioPlayback(promise: Promise) {
+    stopLiveAudioPlaybackInternal()
+    promise.resolve(true)
+  }
+
   @ReactMethod
   fun stop(promise: Promise) {
     stopPlaybackInternal()
+    stopLiveMicInternal()
+    stopLiveAudioPlaybackInternal()
     promise.resolve(true)
   }
 
   override fun invalidate() {
     stopPlaybackInternal()
     cancelRecordingInternal()
+    stopLiveMicInternal()
+    stopLiveAudioPlaybackInternal()
     try {
       tts?.shutdown()
     } catch (_: Exception) {

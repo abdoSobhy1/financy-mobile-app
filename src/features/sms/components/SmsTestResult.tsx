@@ -7,7 +7,16 @@ import type { ParsedTransaction } from "../../../shared/types";
 
 interface SmsTestResultProps {
   colors: AppTheme["colors"];
-  testResult: { checked: boolean; isBank: boolean; isAtm: boolean; parsed: ParsedTransaction | null; } | null;
+  testResult: {
+    checked: boolean;
+    isBank: boolean;
+    isAtm: boolean;
+    analyzedByAI: boolean;
+    rejectedReason?: string;
+    fromWalletName?: string;
+    toWalletName?: string;
+    parsed: ParsedTransaction | null;
+  } | null;
 }
 export function SmsTestResult({ colors, testResult }: SmsTestResultProps) {
   if (!testResult) return null;
@@ -23,7 +32,7 @@ export function SmsTestResult({ colors, testResult }: SmsTestResultProps) {
     <Text
       style={[styles.resultTitle, { color: colors.onSurfaceVariant }]}
     >
-      Parse Diagnostics:
+      Parse Diagnostics ({testResult.analyzedByAI ? "✨ AI Analyzed" : "Offline Parser"}):
     </Text>
 
     {/* Bank Sender check */}
@@ -51,16 +60,23 @@ export function SmsTestResult({ colors, testResult }: SmsTestResultProps) {
     {testResult.isAtm && (
       <View style={styles.resultRow}>
         <Ionicons
-          name="alert-circle"
+          name={testResult.parsed?.type === "transfer" ? "swap-horizontal" : "alert-circle"}
           size={18}
-          color="#F59E0B"
+          color={testResult.parsed?.type === "transfer" ? "#2563EB" : "#F59E0B"}
         />
         <Text
           style={[styles.resultRowText, { color: colors.onSurface }]}
         >
           ATM Cash Withdrawal:{" "}
-          <Text style={{ fontWeight: "700", color: "#F59E0B" }}>
-            Detected (Ignored by policy)
+          <Text
+            style={{
+              fontWeight: "700",
+              color: testResult.parsed?.type === "transfer" ? "#2563EB" : "#F59E0B",
+            }}
+          >
+            {testResult.parsed?.type === "transfer"
+              ? "Proposed as Bank → Cash Transfer"
+              : "Detected (Ignored by policy)"}
           </Text>
         </Text>
       </View>
@@ -71,13 +87,19 @@ export function SmsTestResult({ colors, testResult }: SmsTestResultProps) {
       (() => {
         const parsedType = testResult.parsed.type || "expense";
         const isIncome = parsedType === "income";
+        const isTransfer = parsedType === "transfer";
+        const bgColor = isTransfer ? "#DBEAFE" : isIncome ? "#DCFCE7" : "#FEE2E2";
+        const borderColor = isTransfer ? "#2563EB" : isIncome ? "#22C55E" : "#EF4444";
+        const badgeColor = isTransfer ? "#1D4ED8" : isIncome ? "#16A34A" : "#DC2626";
+        const amountColor = isTransfer ? "#1E40AF" : isIncome ? "#15803D" : "#B91C1C";
+        const sign = isTransfer ? "⇄ " : isIncome ? "+" : "-";
         return (
           <View
             style={[
               styles.parsedBox,
               {
-                backgroundColor: isIncome ? "#DCFCE7" : "#FEE2E2",
-                borderColor: isIncome ? "#22C55E" : "#EF4444",
+                backgroundColor: bgColor,
+                borderColor,
               },
             ]}
           >
@@ -86,7 +108,7 @@ export function SmsTestResult({ colors, testResult }: SmsTestResultProps) {
                 style={[
                   styles.parsedTypeBadge,
                   {
-                    backgroundColor: isIncome ? "#16A34A" : "#DC2626",
+                    backgroundColor: badgeColor,
                   },
                 ]}
               >
@@ -98,20 +120,40 @@ export function SmsTestResult({ colors, testResult }: SmsTestResultProps) {
                 style={[
                   styles.parsedAmount,
                   {
-                    color: isIncome ? "#15803D" : "#B91C1C",
+                    color: amountColor,
                   },
                 ]}
               >
-                {isIncome ? "+" : "-"}
+                {sign}
                 {testResult.parsed.amount} EGP
               </Text>
             </View>
 
             <Text style={styles.parsedDetailText}>
-              <Text style={{ fontWeight: "700" }}>Merchant / Note: </Text>
+              <Text style={{ fontWeight: "700" }}>Description: </Text>
               {testResult.parsed.description}
             </Text>
-            {testResult.parsed.categoryHint && (
+            {testResult.parsed.entityName && (
+              <Text style={styles.parsedDetailText}>
+                <Text style={{ fontWeight: "700" }}>Entity / Authority: </Text>
+                {testResult.parsed.entityName}
+              </Text>
+            )}
+            {testResult.parsed.serviceType && (
+              <Text style={styles.parsedDetailText}>
+                <Text style={{ fontWeight: "700" }}>Service Type: </Text>
+                {testResult.parsed.serviceType}
+              </Text>
+            )}
+            {(testResult.fromWalletName || testResult.toWalletName) && (
+              <Text style={styles.parsedDetailText}>
+                <Text style={{ fontWeight: "700" }}>Wallet: </Text>
+                {isTransfer
+                  ? `${testResult.fromWalletName || "Bank/Card"} → ${testResult.toWalletName || "Cash"}`
+                  : testResult.fromWalletName}
+              </Text>
+            )}
+            {testResult.parsed.categoryHint && !isTransfer && (
               <Text style={styles.parsedDetailText}>
                 <Text style={{ fontWeight: "700" }}>Category Hint: </Text>
                 {testResult.parsed.categoryHint}
@@ -125,28 +167,27 @@ export function SmsTestResult({ colors, testResult }: SmsTestResultProps) {
         );
       })()
     ) : (
-      !testResult.isAtm && (
-        <View
+      <View
+        style={[
+          styles.unparsedBox,
+          { backgroundColor: colors.errorContainer },
+        ]}
+      >
+        <Ionicons
+          name="information-circle"
+          size={18}
+          color={colors.onErrorContainer}
+        />
+        <Text
           style={[
-            styles.unparsedBox,
-            { backgroundColor: colors.errorContainer },
+            styles.unparsedText,
+            { color: colors.onErrorContainer },
           ]}
         >
-          <Ionicons
-            name="information-circle"
-            size={18}
-            color={colors.onErrorContainer}
-          />
-          <Text
-            style={[
-              styles.unparsedText,
-              { color: colors.onErrorContainer },
-            ]}
-          >
-            Could not extract transaction amount or structure from this message.
-          </Text>
-        </View>
-      )
+          {testResult.rejectedReason ||
+            "Could not extract transaction amount or structure from this message."}
+        </Text>
+      </View>
     )}
   </View>);
 }

@@ -26,6 +26,8 @@ import {
   type HostedGeminiVoicesResponse,
 } from "./geminiGateway";
 import {
+  DEFAULT_GEMINI_MODEL,
+  GEMINI_TTS_FALLBACK_MODELS,
   getAvailableGeminiModels,
   markModelRateLimited,
   recordModelSuccess,
@@ -189,12 +191,17 @@ export async function prepareVoiceAudio(audioUri: string): Promise<PreparedAudio
   };
 }
 
-function buildGeminiGenerationConfig(model: string, includeThinking = true): Record<string, unknown> {
-  const generationConfig: Record<string, unknown> = {
-    responseMimeType: "application/json",
-    temperature: 0.1,
-  };
-  if (includeThinking) {
+function buildGeminiGenerationConfig(
+  model: string,
+  includeThinking = true,
+  includeJsonMime = true,
+): Record<string, unknown> {
+  const isGemma = model.startsWith("gemma-");
+  const generationConfig: Record<string, unknown> =
+    includeJsonMime && !isGemma
+      ? { responseMimeType: "application/json", temperature: 0.1 }
+      : { temperature: 0.1 };
+  if (includeThinking && !isGemma) {
     if (model.startsWith("gemini-3")) {
       generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
     } else if (model.startsWith("gemini-2.5-flash")) {
@@ -330,15 +337,27 @@ async function callDirectGeminiModel(
 async function callChatModel(
   systemPrompt: string,
   userPrompt: string,
-  mediaInput?: PreparedMedia
+  mediaInput?: PreparedMedia,
+  preferredModelsOverride?: string[],
 ): Promise<string> {
   const config = await getAIConfig();
   const apiKey = config.apiKey ? config.apiKey.trim() : "";
 
   // 1. Google Gemini (Multi-model auto-fallback & daily quota management)
   if (config.provider === "gemini") {
-    const preferredModel = config.model ? config.model.toLowerCase().trim() : "gemini-3.6-flash";
-    const candidateModels = await getAvailableGeminiModels(preferredModel);
+    const preferredModel = config.model ? config.model.toLowerCase().trim() : DEFAULT_GEMINI_MODEL;
+    let candidateModels = await getAvailableGeminiModels(preferredModel);
+    if (Array.isArray(preferredModelsOverride) && preferredModelsOverride.length > 0) {
+      const merged: string[] = [];
+      for (const m of preferredModelsOverride) {
+        const clean = m.toLowerCase().trim();
+        if (clean && !merged.includes(clean)) merged.push(clean);
+      }
+      for (const m of candidateModels) {
+        if (!merged.includes(m)) merged.push(m);
+      }
+      candidateModels = merged;
+    }
 
     if (candidateModels.length === 0) {
       throw new Error(
@@ -1104,14 +1123,20 @@ export interface AIChatTurn {
 
 export async function generateStructuredAIResponse(
   systemPrompt: string,
-  userPrompt: string
+  userPrompt: string,
+  options?: { preferredModels?: string[] },
 ): Promise<string> {
   const online = await isOnline();
   if (!online) {
     throw new Error("No internet connection for AI analysis.");
   }
 
-  const content = await callChatModel(systemPrompt, userPrompt);
+  const content = await callChatModel(
+    systemPrompt,
+    userPrompt,
+    undefined,
+    options?.preferredModels,
+  );
   return cleanJsonContent(content);
 }
 
@@ -1186,7 +1211,7 @@ export async function generateConversationAIResponse(
   const apiKey = config.apiKey ? config.apiKey.trim() : "";
 
   if (config.provider === "gemini") {
-    const preferredModel = config.model ? config.model.toLowerCase().trim() : "gemini-3.6-flash";
+    const preferredModel = config.model ? config.model.toLowerCase().trim() : DEFAULT_GEMINI_MODEL;
     const candidateModels = await getAvailableGeminiModels(preferredModel);
     if (candidateModels.length === 0) {
       throw new Error(
@@ -1493,7 +1518,7 @@ export async function streamConversationAIResponse(
         : "";
     const preferredModel =
       requestedOverride ||
-      (config.model ? config.model.toLowerCase().trim() : "gemini-3.6-flash");
+      (config.model ? config.model.toLowerCase().trim() : DEFAULT_GEMINI_MODEL);
     const candidateModels = await getAvailableGeminiModels(preferredModel);
     if (candidateModels.length === 0) {
       throw new Error(
@@ -1635,49 +1660,54 @@ export async function synthesizeSpeechWithGemini(
       : `Read the following financial message aloud in a warm, clear, natural conversational tone. Do NOT add any extra words:\n\n${cleanText}`;
 
   if (config.provider === "gemini" && apiKey) {
-    const model = "gemini-2.5-flash-preview-tts";
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 25000);
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: ttsPrompt }] }],
-          generationConfig: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName },
+    let lastDirectErr: Error | null = null;
+    for (const model of GEMINI_TTS_FALLBACK_MODELS) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 22000);
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: ttsPrompt }] }],
+            generationConfig: {
+              responseModalities: ["AUDIO"],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
               },
             },
-          },
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error?.message || `Gemini TTS error ${res.status}`);
+          }),
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          lastDirectErr = new Error(errJson.error?.message || `Gemini TTS (${model}) error ${res.status}`);
+          continue;
+        }
+        const data = await res.json();
+        const parts = data?.candidates?.[0]?.content?.parts;
+        const audioPart = Array.isArray(parts)
+          ? parts.find((p: any) => typeof p?.inlineData?.data === "string" && p.inlineData.data.length > 0)
+          : null;
+        if (!audioPart) {
+          lastDirectErr = new Error(`Gemini TTS (${model}) returned no audio data.`);
+          continue;
+        }
+        return {
+          audioBase64: audioPart.inlineData.data,
+          mimeType: audioPart.inlineData.mimeType || "audio/L16;codec=pcm;rate=24000",
+          model,
+        };
+      } catch (err: any) {
+        clearTimeout(timeoutId);
+        lastDirectErr = err instanceof Error ? err : new Error(String(err || "Gemini TTS failed"));
       }
-      const data = await res.json();
-      const parts = data?.candidates?.[0]?.content?.parts;
-      const audioPart = Array.isArray(parts)
-        ? parts.find((p: any) => typeof p?.inlineData?.data === "string" && p.inlineData.data.length > 0)
-        : null;
-      if (!audioPart) {
-        throw new Error("Gemini TTS returned no audio data.");
-      }
-      return {
-        audioBase64: audioPart.inlineData.data,
-        mimeType: audioPart.inlineData.mimeType || "audio/L16;codec=pcm;rate=24000",
-        model,
-      };
-    } catch (err) {
-      clearTimeout(timeoutId);
-      throw err;
     }
+    throw lastDirectErr || new Error("All Gemini TTS models failed.");
   }
 
   // Hosted Gemini Gateway TTS

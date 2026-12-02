@@ -3,7 +3,7 @@ import { styles } from "./SmsDetectorSections.styles";
 import type { SmsDetectorSettingsScreenController } from "../hooks/useSmsDetectorSettingsScreen";
 import { SAMPLE_MESSAGES } from "../model/settingsOptions";
 
-import { View, Text, ScrollView, TouchableOpacity, TextInput } from "react-native";
+import { ActivityIndicator, View, Text, ScrollView, TouchableOpacity, TextInput } from "react-native";
 
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
@@ -16,12 +16,13 @@ interface SmsTestSandboxProps {
   setTestBody: SmsDetectorSettingsScreenController["setTestBody"];
   setTestResult: SmsDetectorSettingsScreenController["setTestResult"];
   testSender: SmsDetectorSettingsScreenController["testSender"];
+  isTesting: SmsDetectorSettingsScreenController["isTesting"];
   handleRunTest: SmsDetectorSettingsScreenController["handleRunTest"];
   handleSimulateNotification: SmsDetectorSettingsScreenController["handleSimulateNotification"];
   testResult: SmsDetectorSettingsScreenController["testResult"];
 
 }
-export function SmsTestSandbox({ testBody, setTestSender, setTestBody, setTestResult, testSender, handleRunTest, handleSimulateNotification, testResult }: SmsTestSandboxProps) {
+export function SmsTestSandbox({ testBody, setTestSender, setTestBody, setTestResult, testSender, isTesting, handleRunTest, handleSimulateNotification, testResult }: SmsTestSandboxProps) {
   const { colors, spacing } = useAppTheme();
 
   return (<Card variant="outlined" style={styles.sectionCard}>
@@ -165,21 +166,27 @@ export function SmsTestSandbox({ testBody, setTestSender, setTestBody, setTestRe
       <TouchableOpacity
         style={[
           styles.testBtn,
-          { backgroundColor: colors.primary, flex: 1 },
+          { backgroundColor: colors.primary, flex: 1, opacity: isTesting ? 0.7 : 1 },
         ]}
+        disabled={isTesting}
         onPress={handleRunTest}
       >
-        <Ionicons name="play" size={16} color={colors.onPrimary} />
+        {isTesting ? (
+          <ActivityIndicator size="small" color={colors.onPrimary} />
+        ) : (
+          <Ionicons name="sparkles" size={16} color={colors.onPrimary} />
+        )}
         <Text style={[styles.testBtnText, { color: colors.onPrimary }]}>
-          Test Parsing
+          {isTesting ? "Analyzing..." : "Analyze SMS"}
         </Text>
       </TouchableOpacity>
 
       <TouchableOpacity
         style={[
           styles.testBtn,
-          { backgroundColor: colors.secondaryContainer, flex: 1 },
+          { backgroundColor: colors.secondaryContainer, flex: 1, opacity: isTesting ? 0.7 : 1 },
         ]}
+        disabled={isTesting}
         onPress={handleSimulateNotification}
       >
         <Ionicons

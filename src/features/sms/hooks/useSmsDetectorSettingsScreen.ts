@@ -8,9 +8,11 @@ import { RootState } from "../../../app/store";
 
 import { useToast } from "../../../shared/ui";
 import { SmsDetectorConfig, getSmsConfig, saveSmsConfig, resetSmsConfigToDefaults, DEFAULT_SMS_CONFIG, subscribeSmsConfig } from "../services/smsConfigService";
-import { isBankSender, isAtmWithdrawal, parseSmsTransaction } from "../services/smsParser";
+import { isBankSender } from "../services/smsParser";
+import { analyzeSmsMessage } from "../services/aiSmsAnalyzer";
 import { smsService } from "../services/smsService";
-import { ParsedTransaction } from "../../../shared/types";
+import { walletService } from "../../wallets/services/walletService";
+import { ParsedTransaction, WalletAccount } from "../../../shared/types";
 
 export function useSmsDetectorSettingsScreen() {
 
@@ -32,24 +34,36 @@ export function useSmsDetectorSettingsScreen() {
     atmKeywords: [...DEFAULT_SMS_CONFIG.atmKeywords],
     currencyKeywords: [...DEFAULT_SMS_CONFIG.currencyKeywords],
     ignoreAtmWithdrawals: DEFAULT_SMS_CONFIG.ignoreAtmWithdrawals,
+    aiAnalysisEnabled: DEFAULT_SMS_CONFIG.aiAnalysisEnabled,
+    proposeAtmTransfers: DEFAULT_SMS_CONFIG.proposeAtmTransfers,
   });
+
+  const [wallets, setWallets] = useState<WalletAccount[]>(() =>
+    walletService.getCachedWallets()
+  );
 
   // Modal for adding a keyword
   const [activeGroup, setActiveGroup] = useState<GroupConfig | null>(null);
   const [newKeywordInput, setNewKeywordInput] = useState("");
 
   // Test sandbox state
-  const [testSender, setTestSender] = useState("BANK-ALAHLY");
+  const [testSender, setTestSender] = useState(SAMPLE_MESSAGES[0].sender);
   const [testBody, setTestBody] = useState(SAMPLE_MESSAGES[0].body);
+  const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<{
     checked: boolean;
     isBank: boolean;
     isAtm: boolean;
+    analyzedByAI: boolean;
+    rejectedReason?: string;
+    fromWalletName?: string;
+    toWalletName?: string;
     parsed: ParsedTransaction | null;
   } | null>(null);
 
   useEffect(() => {
     loadConfig();
+    walletService.getWallets().then(setWallets).catch(() => {});
     return subscribeSmsConfig(setConfig);
   }, []);
 
@@ -59,6 +73,42 @@ export function useSmsDetectorSettingsScreen() {
       setConfig(loaded);
     } catch (err) {
       console.warn("Failed to load SMS config:", err);
+    }
+  };
+
+  const handleToggleAiAnalysis = async (value: boolean) => {
+    try {
+      const updated: SmsDetectorConfig = {
+        ...config,
+        aiAnalysisEnabled: value,
+      };
+      setConfig(updated);
+      await saveSmsConfig(updated);
+      showSuccess(
+        value
+          ? "AI SMS analysis enabled (recognizes merchants, filters OTPs)"
+          : "AI SMS analysis disabled (using offline regex parser)"
+      );
+    } catch {
+      showError("Failed to update AI analysis setting");
+    }
+  };
+
+  const handleToggleProposeAtmTransfers = async (value: boolean) => {
+    try {
+      const updated: SmsDetectorConfig = {
+        ...config,
+        proposeAtmTransfers: value,
+      };
+      setConfig(updated);
+      await saveSmsConfig(updated);
+      showSuccess(
+        value
+          ? "ATM withdrawals will propose a Bank → Cash transfer"
+          : "ATM transfer proposals disabled"
+      );
+    } catch {
+      showError("Failed to update ATM transfer setting");
     }
   };
 
@@ -164,32 +214,54 @@ export function useSmsDetectorSettingsScreen() {
     );
   };
 
-  const handleRunTest = () => {
-    const isBank = isBankSender(testSender, config);
-    const isAtm = isAtmWithdrawal(testBody, config);
-    const parsed = parseSmsTransaction(
-      testBody,
-      categoryList,
-      budgets,
-      undefined,
-      config
-    );
+  const handleRunTest = async () => {
+    setIsTesting(true);
+    try {
+      const isBank = isBankSender(testSender, config);
+      const activeWallets =
+        wallets.length > 0 ? wallets : await walletService.getWallets().catch(() => []);
+      const analysis = await analyzeSmsMessage({
+        sender: testSender,
+        body: testBody,
+        timestamp: Date.now(),
+        categories: categoryList,
+        budgets,
+        wallets: activeWallets,
+        config,
+      });
 
-    setTestResult({
-      checked: true,
-      isBank,
-      isAtm,
-      parsed,
-    });
+      const fromWalletName = analysis.transaction?.accountId
+        ? activeWallets.find((w) => w.id === analysis.transaction?.accountId)?.name
+        : undefined;
+      const toWalletName = analysis.transaction?.toAccountId
+        ? activeWallets.find((w) => w.id === analysis.transaction?.toAccountId)?.name
+        : undefined;
+
+      setTestResult({
+        checked: true,
+        isBank,
+        isAtm: analysis.isAtm,
+        analyzedByAI: analysis.analyzedByAI,
+        rejectedReason: analysis.rejectedReason,
+        fromWalletName,
+        toWalletName,
+        parsed: analysis.transaction,
+      });
+    } finally {
+      setIsTesting(false);
+    }
   };
 
   const handleSimulateNotification = async () => {
-    handleRunTest();
+    await handleRunTest();
     try {
+      const activeWallets =
+        wallets.length > 0 ? wallets : await walletService.getWallets().catch(() => []);
       const res = await smsService.simulateSms(
         { originatingAddress: testSender, body: testBody, timestamp: Date.now() },
         categoryList,
-        budgets
+        budgets,
+        activeWallets,
       );
       if (res.success) {
         showSuccess("Notification sent! Tap it to test deep-linking.");
@@ -200,7 +272,29 @@ export function useSmsDetectorSettingsScreen() {
       showError("Failed to schedule test notification");
     }
   };
-  return { config, activeGroup, setActiveGroup, newKeywordInput, setNewKeywordInput, testSender, setTestSender, testBody, setTestBody, testResult, setTestResult, handleToggleAtm, openAddModal, handleAddKeyword, handleRemoveKeyword, handleResetToDefaults, handleRunTest, handleSimulateNotification };
+  return {
+    config,
+    activeGroup,
+    setActiveGroup,
+    newKeywordInput,
+    setNewKeywordInput,
+    testSender,
+    setTestSender,
+    testBody,
+    setTestBody,
+    isTesting,
+    testResult,
+    setTestResult,
+    handleToggleAiAnalysis,
+    handleToggleProposeAtmTransfers,
+    handleToggleAtm,
+    openAddModal,
+    handleAddKeyword,
+    handleRemoveKeyword,
+    handleResetToDefaults,
+    handleRunTest,
+    handleSimulateNotification,
+  };
 }
 
 export type SmsDetectorSettingsScreenController = ReturnType<typeof useSmsDetectorSettingsScreen>;

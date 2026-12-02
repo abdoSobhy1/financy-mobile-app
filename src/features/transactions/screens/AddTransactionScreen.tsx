@@ -134,7 +134,9 @@ export const AddTransactionScreen: React.FC = () => {
                 ? "Saving..."
                 : editTransaction
                   ? "Update Transaction"
-                  : "Create Transaction"}
+                  : type === "transfer"
+                    ? "Confirm Transfer"
+                    : "Create Transaction"}
             </Text>
           </TouchableOpacity>
         </ScrollView>

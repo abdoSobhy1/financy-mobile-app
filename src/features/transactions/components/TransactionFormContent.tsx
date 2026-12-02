@@ -43,6 +43,11 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
     displayWallets,
     accountId,
     setAccountId,
+    toAccountId,
+    setToAccountId,
+    handleSwapTransferWallets,
+    aiSmsMeta,
+    editTransaction,
     setOptionsCardY,
     descriptionInputRef,
     description,
@@ -59,7 +64,56 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
     scrollToNote,
     setNote,
   } = form;
+  const typeTabs: TransactionType[] = editTransaction
+    ? ["income", "expense"]
+    : ["income", "expense", "transfer"];
+
   return (<View>
+    {aiSmsMeta ? (
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 10,
+          backgroundColor: colors.primaryContainer,
+          borderRadius: 14,
+          paddingHorizontal: 12,
+          paddingVertical: 10,
+          marginBottom: spacing.md,
+        }}>
+        <Ionicons
+          name={aiSmsMeta.isAtmWithdrawal ? "swap-horizontal" : "sparkles"}
+          size={18}
+          color={colors.primary}
+        />
+        <View style={{ flex: 1 }}>
+          <Text
+            style={{
+              fontSize: 12.5,
+              fontWeight: "700",
+              color: colors.onPrimaryContainer,
+            }}>
+            {aiSmsMeta.isAtmWithdrawal
+              ? "ATM Withdrawal → Proposed Transfer"
+              : aiSmsMeta.parsedByAI
+                ? "Analyzed by AI from Bank SMS"
+                : "Detected from Bank SMS"}
+          </Text>
+          {(aiSmsMeta.entityName || aiSmsMeta.serviceType) ? (
+            <Text
+              style={{
+                fontSize: 12,
+                color: colors.onPrimaryContainer,
+                opacity: 0.85,
+                marginTop: 2,
+              }}>
+              {[aiSmsMeta.entityName, aiSmsMeta.serviceType].filter(Boolean).join(" • ")}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+    ) : null}
+
     <View
       style={[
         styles.segmentContainer,
@@ -69,7 +123,7 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
           marginBottom: spacing.xl,
         },
       ]}>
-      {["income", "expense"].map((t) => {
+      {typeTabs.map((t) => {
         const isActive = type === t;
         return (
           <TouchableOpacity
@@ -110,122 +164,165 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
 
     {/* Amount Section — Tactile Calculator Display */}
     <TransactionAmountField setShowKeypad={setShowKeypad} setAmountFocused={setAmountFocused} scrollViewRef={scrollViewRef} amountFocused={amountFocused} amountStr={amountStr} type={type} amountDisplay={amountDisplay} showKeypad={showKeypad} cursorOpacity={cursorOpacity} hasMathOperator={hasMathOperator} evaluatedAmount={evaluatedAmount} handleEvaluateExpression={handleEvaluateExpression} formErrors={formErrors} />
-    <Text
-      style={[
-        typography.label,
-        {
-          color: colors.onSurfaceVariant,
-          marginBottom: spacing.sm,
-          textTransform: "uppercase",
-          letterSpacing: 0.8,
-        },
-      ]}>
-      Category
-    </Text>
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      keyboardShouldPersistTaps="handled"
-      keyboardDismissMode="on-drag"
-      style={{ flexGrow: 0 }}
-      onScrollBeginDrag={() => {
-        if (showKeypad) setShowKeypad(false);
-      }}
-      contentContainerStyle={{
-        gap: spacing.sm,
-        marginBottom: spacing.lg,
-      }}>
-      {activeCategories.map((cat) => {
-        const isSelected = cat.id === categoryId;
-        const catTheme = resolveCategoryColor(cat.color);
-        return (
+
+    {type !== "transfer" ? (
+      <>
+        <Text
+          style={[
+            typography.label,
+            {
+              color: colors.onSurfaceVariant,
+              marginBottom: spacing.sm,
+              textTransform: "uppercase",
+              letterSpacing: 0.8,
+            },
+          ]}>
+          Category
+        </Text>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          style={{ flexGrow: 0 }}
+          onScrollBeginDrag={() => {
+            if (showKeypad) setShowKeypad(false);
+          }}
+          contentContainerStyle={{
+            gap: spacing.sm,
+            marginBottom: spacing.lg,
+          }}>
+          {activeCategories.map((cat) => {
+            const isSelected = cat.id === categoryId;
+            const catTheme = resolveCategoryColor(cat.color);
+            return (
+              <TouchableOpacity
+                key={cat.id}
+                onPress={() => handleCategorySelect(cat.id)}
+                activeOpacity={0.75}
+                style={[
+                  styles.categoryChip,
+                  {
+                    backgroundColor: isSelected
+                      ? catTheme.bgColor
+                      : colors.surfaceVariant,
+                    borderColor: isSelected
+                      ? catTheme.iconColor
+                      : colors.outlineVariant,
+                  },
+                ]}>
+                <Ionicons
+                  name={(cat.icon || "pricetag") as React.ComponentProps<typeof Ionicons>["name"]}
+                  size={18}
+                  color={catTheme.iconColor}
+                  style={{ marginRight: 6 }}
+                />
+                <Text
+                  style={[
+                    typography.bodyMedium,
+                    {
+                      color: isSelected
+                        ? catTheme.iconColor
+                        : colors.onBackground,
+                      fontWeight: isSelected ? "700" : "500",
+                    },
+                  ]}>
+                  {cat.name}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+
+          {/* Quick "+ New" Category Chip */}
           <TouchableOpacity
-            key={cat.id}
-            onPress={() => handleCategorySelect(cat.id)}
+            onPress={() => {
+              if (showKeypad) setShowKeypad(false);
+              setShowCreateCategoryModal(true);
+            }}
             activeOpacity={0.75}
             style={[
               styles.categoryChip,
               {
-                backgroundColor: isSelected
-                  ? catTheme.bgColor
-                  : colors.surfaceVariant,
-                borderColor: isSelected
-                  ? catTheme.iconColor
-                  : colors.outlineVariant,
+                backgroundColor: colors.surface,
+                borderColor: colors.primary,
+                borderStyle: "dashed",
               },
             ]}>
             <Ionicons
-              name={(cat.icon || "pricetag") as React.ComponentProps<typeof Ionicons>["name"]}
+              name="add-circle-outline"
               size={18}
-              color={catTheme.iconColor}
+              color={colors.primary}
               style={{ marginRight: 6 }}
             />
             <Text
               style={[
                 typography.bodyMedium,
-                {
-                  color: isSelected
-                    ? catTheme.iconColor
-                    : colors.onBackground,
-                  fontWeight: isSelected ? "700" : "500",
-                },
+                { color: colors.primary, fontWeight: "700" },
               ]}>
-              {cat.name}
+              New Category
             </Text>
           </TouchableOpacity>
-        );
-      })}
+        </ScrollView>
+        {formErrors.category ? (
+          <Text
+            style={{
+              color: colors.error,
+              fontSize: 13,
+              fontWeight: "600",
+              marginBottom: spacing.md,
+              marginLeft: 4,
+            }}>
+            {formErrors.category}
+          </Text>
+        ) : null}
 
-      {/* Quick "+ New" Category Chip */}
-      <TouchableOpacity
-        onPress={() => {
-          if (showKeypad) setShowKeypad(false);
-          setShowCreateCategoryModal(true);
-        }}
-        activeOpacity={0.75}
-        style={[
-          styles.categoryChip,
-          {
-            backgroundColor: colors.surface,
-            borderColor: colors.primary,
-            borderStyle: "dashed",
-          },
-        ]}>
-        <Ionicons
-          name="add-circle-outline"
-          size={18}
-          color={colors.primary}
-          style={{ marginRight: 6 }}
+        {/* Budgets (Visible by default for expenses) */}
+        {Object.values(budgets).length > 0 && type !== "income" && (
+          <TransactionBudgetPicker showKeypad={showKeypad} setShowKeypad={setShowKeypad} setBudgetId={setBudgetId} setManualBudgetSelected={setManualBudgetSelected} budgetId={budgetId} budgets={budgets} />
+        )}
+
+        {/* Account / Wallet Selector - always rendered to prevent layout jump */}
+        <TransactionWalletPicker showKeypad={showKeypad} setShowKeypad={setShowKeypad} displayWallets={displayWallets} accountId={accountId} setAccountId={setAccountId} />
+      </>
+    ) : (
+      <>
+        <TransactionWalletPicker
+          showKeypad={showKeypad}
+          setShowKeypad={setShowKeypad}
+          displayWallets={displayWallets}
+          accountId={accountId}
+          setAccountId={setAccountId}
+          label="From Wallet"
         />
-        <Text
-          style={[
-            typography.bodyMedium,
-            { color: colors.primary, fontWeight: "700" },
-          ]}>
-          New Category
-        </Text>
-      </TouchableOpacity>
-    </ScrollView>
-    {formErrors.category ? (
-      <Text
-        style={{
-          color: colors.error,
-          fontSize: 13,
-          fontWeight: "600",
-          marginBottom: spacing.md,
-          marginLeft: 4,
-        }}>
-        {formErrors.category}
-      </Text>
-    ) : null}
-
-    {/* Budgets (Visible by default for expenses) */}
-    {Object.values(budgets).length > 0 && type !== "income" && (
-      <TransactionBudgetPicker showKeypad={showKeypad} setShowKeypad={setShowKeypad} setBudgetId={setBudgetId} setManualBudgetSelected={setManualBudgetSelected} budgetId={budgetId} budgets={budgets} />
+        <TouchableOpacity
+          onPress={handleSwapTransferWallets}
+          activeOpacity={0.75}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            alignSelf: "center",
+            gap: 6,
+            paddingHorizontal: 14,
+            paddingVertical: 6,
+            borderRadius: 999,
+            backgroundColor: colors.surfaceVariant,
+            marginBottom: spacing.md,
+          }}>
+          <Ionicons name="swap-vertical" size={16} color={colors.primary} />
+          <Text style={{ fontSize: 12, fontWeight: "700", color: colors.primary }}>
+            Swap Wallets
+          </Text>
+        </TouchableOpacity>
+        <TransactionWalletPicker
+          showKeypad={showKeypad}
+          setShowKeypad={setShowKeypad}
+          displayWallets={displayWallets}
+          accountId={toAccountId}
+          setAccountId={setToAccountId}
+          label="To Wallet"
+        />
+      </>
     )}
-
-    {/* Account / Wallet Selector - always rendered to prevent layout jump */}
-    <TransactionWalletPicker showKeypad={showKeypad} setShowKeypad={setShowKeypad} displayWallets={displayWallets} accountId={accountId} setAccountId={setAccountId} />
 
     {/* Options Grouped Card */}
     <TransactionNotesSection setOptionsCardY={setOptionsCardY} descriptionInputRef={descriptionInputRef} description={description} setShowKeypad={setShowKeypad} setIsKeypadMounted={setIsKeypadMounted} setAmountFocused={setAmountFocused} scrollToDescription={scrollToDescription} setDescription={setDescription} showMore={showMore} noteInputRef={noteInputRef} showKeypad={showKeypad} setShowDatePicker={setShowDatePicker} date={date} />

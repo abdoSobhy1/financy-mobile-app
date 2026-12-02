@@ -5,25 +5,46 @@
  * Uses the exact models and rate limits from Google AI Studio (aistudio.google.com/rate-limit).
  *
  * Models with active free-tier quota:
- * - gemini-3.6-flash: 20 RPD, 5 RPM
- * - gemini-3.5-flash-lite: 500 RPD, 15 RPM (High quota)
+ * - gemini-3.5-flash-lite: 500 RPD, 15 RPM (High quota — default Auto workhorse)
  * - gemini-3.1-flash-lite: 500 RPD, 15 RPM (High quota)
+ * - gemini-3.6-flash: 20 RPD, 5 RPM
  * - gemini-3.8-flash: 20 RPD, 5 RPM
  * - gemini-3-flash: 20 RPD, 5 RPM
- * - gemini-2.5-flash-lite: 20 RPD, 10 RPM
  * - gemini-2.5-flash: 20 RPD, 5 RPM
+ * - gemini-2.5-flash-lite: 20 RPD, 10 RPM
+ * - gemini-4-hydrogen: 20 RPD, 5 RPM (Flagship smart model, selectable in picker)
+ * - gemma-4-31b: 14,400 RPD, 30 RPM (Ultra-high-quota workhorse & final fallback)
+ * - gemma-4-26b: 14,400 RPD, 30 RPM (Ultra-high-quota background workhorse)
  */
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+
 export const GEMINI_FALLBACK_MODELS = [
-  "gemini-3.6-flash",
   "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
+  "gemini-3.6-flash",
   "gemini-3.8-flash",
   "gemini-3-flash",
-  "gemini-2.5-flash-lite",
   "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemma-4-31b",
+] as const;
+
+export const HIGH_QUOTA_BACKGROUND_MODELS = [
+  "gemma-4-31b",
+  "gemma-4-26b",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+] as const;
+
+export const GEMINI_TTS_FALLBACK_MODELS = [
+  "gemini-3.8-flash-tts",
+  "gemini-3.8-flash-lite-tts",
+  "gemini-3.1-flash-tts",
+  "gemini-2.5-flash-preview-tts",
+  "gemini-2.5-flash-tts",
 ] as const;
 
 export type GeminiModelName = (typeof GEMINI_FALLBACK_MODELS)[number] | string;
@@ -38,11 +59,19 @@ export interface ModelQuotaMeta {
 }
 
 export const GEMINI_MODEL_METADATA: Record<string, ModelQuotaMeta> = {
-  "gemini-2.5-pro": {
-    name: "gemini-2.5-pro",
-    label: "Gemini 2.5 Pro",
+  "gemini-4-hydrogen": {
+    name: "gemini-4-hydrogen",
+    label: "Gemini 4 Hydrogen",
     rpm: 5,
-    rpd: 25,
+    rpd: 20,
+    tpm: "250K",
+    isGenerous: false,
+  },
+  "gemini-3.8-flash": {
+    name: "gemini-3.8-flash",
+    label: "Gemini 3.8 Flash",
+    rpm: 5,
+    rpd: 20,
     tpm: "250K",
     isGenerous: false,
   },
@@ -70,14 +99,6 @@ export const GEMINI_MODEL_METADATA: Record<string, ModelQuotaMeta> = {
     tpm: "250K",
     isGenerous: true,
   },
-  "gemini-3.8-flash": {
-    name: "gemini-3.8-flash",
-    label: "Gemini 3.8 Flash",
-    rpm: 5,
-    rpd: 20,
-    tpm: "250K",
-    isGenerous: false,
-  },
   "gemini-3-flash": {
     name: "gemini-3-flash",
     label: "Gemini 3 Flash",
@@ -101,6 +122,22 @@ export const GEMINI_MODEL_METADATA: Record<string, ModelQuotaMeta> = {
     rpd: 20,
     tpm: "250K",
     isGenerous: false,
+  },
+  "gemma-4-31b": {
+    name: "gemma-4-31b",
+    label: "Gemma 4 31B",
+    rpm: 30,
+    rpd: 14400,
+    tpm: "16K",
+    isGenerous: true,
+  },
+  "gemma-4-26b": {
+    name: "gemma-4-26b",
+    label: "Gemma 4 26B",
+    rpm: 30,
+    rpd: 14400,
+    tpm: "16K",
+    isGenerous: true,
   },
 };
 
@@ -269,7 +306,9 @@ export async function getAvailableGeminiModels(
   referenceDate?: Date
 ): Promise<string[]> {
   const usage = await getDailyGeminiUsage(referenceDate);
-  const preferred = preferredModel ? preferredModel.toLowerCase().trim() : "gemini-3.6-flash";
+  const rawPreferred = preferredModel ? preferredModel.toLowerCase().trim() : DEFAULT_GEMINI_MODEL;
+  // Migrate deprecated 0-quota model selection seamlessly
+  const preferred = rawPreferred === "gemini-2.5-pro" ? "gemini-4-hydrogen" : rawPreferred;
 
   // Build candidate chain without duplicates
   const candidateChain: string[] = [];
@@ -310,7 +349,8 @@ export async function getActiveGeminiModelInfo(
   rateLimitedModels: string[];
 }> {
   const usage = await getDailyGeminiUsage(referenceDate);
-  const preferred = preferredModel ? preferredModel.toLowerCase().trim() : "gemini-3.6-flash";
+  const rawPreferred = preferredModel ? preferredModel.toLowerCase().trim() : DEFAULT_GEMINI_MODEL;
+  const preferred = rawPreferred === "gemini-2.5-pro" ? "gemini-4-hydrogen" : rawPreferred;
   const available = await getAvailableGeminiModels(preferred, referenceDate);
   const rateLimited = Object.entries(usage.models)
     .filter(([_, rec]) => rec.isRateLimited)

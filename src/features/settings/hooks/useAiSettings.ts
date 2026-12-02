@@ -7,6 +7,7 @@ import {
   testAIConnection,
 } from "../../../infrastructure/ai/aiConfigService";
 import {
+  DEFAULT_GEMINI_MODEL,
   GEMINI_FALLBACK_MODELS,
   GEMINI_MODEL_METADATA,
   GeminiDailyUsage,
@@ -37,7 +38,7 @@ export function useAiSettings() {
     provider: "gemini",
     hasCustomKey: false,
     hasHostedKey: Boolean(process.env.EXPO_PUBLIC_GEMINI_WORKER_URL?.trim()),
-    activeModel: "gemini-3.6-flash",
+    activeModel: DEFAULT_GEMINI_MODEL,
   });
   const [geminiUsage, setGeminiUsage] = useState<GeminiDailyUsage | null>(null);
   const [showModelChain, setShowModelChain] = useState(false);
@@ -72,7 +73,7 @@ export function useAiSettings() {
     const updated: AIConfig = {
       provider: selectedAiProvider,
       apiKey: trimmed,
-      model: selectedAiProvider === "gemini" ? "gemini-3.6-flash" : undefined,
+      model: selectedAiProvider === "gemini" ? DEFAULT_GEMINI_MODEL : undefined,
     };
     await saveAIConfig(updated);
     await refreshAiStatus();

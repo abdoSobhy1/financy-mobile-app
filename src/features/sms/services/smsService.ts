@@ -20,8 +20,9 @@ import {
 } from "react-native";
 import * as Notifications from "expo-notifications";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { ParsedTransaction, Budget } from "../../../shared/types";
-import { isBankSender, parseSmsTransaction } from "./smsParser";
+import { ParsedTransaction, Budget, WalletAccount } from "../../../shared/types";
+import { isBankSender } from "./smsParser";
+import { analyzeSmsMessage } from "./aiSmsAnalyzer";
 import { getSmsConfig } from "./smsConfigService";
 import { SmsSettingsRepository } from "./smsSettingsRepository";
 import { DatabaseManager } from "../../../infrastructure/database";
@@ -111,14 +112,58 @@ function isDuplicateSms(sender: string, body: string): boolean {
   return false;
 }
 
+function buildSmsNotificationContent(
+  parsed: ParsedTransaction,
+  wallets: WalletAccount[] = [],
+): { title: string; body: string } {
+  const fromWallet = parsed.accountId
+    ? wallets.find((w) => w.id === parsed.accountId)
+    : undefined;
+  const toWallet = parsed.toAccountId
+    ? wallets.find((w) => w.id === parsed.toAccountId)
+    : undefined;
+
+  if (parsed.type === "transfer") {
+    const title = parsed.isAtmWithdrawal
+      ? "🏧 ATM Withdrawal → Transfer"
+      : "🔄 Transfer Detected";
+    const route =
+      fromWallet && toWallet
+        ? `${fromWallet.name} → ${toWallet.name}`
+        : parsed.description || "Bank → Cash";
+    return {
+      title,
+      body: `${parsed.amount} EGP (${route}). Tap to confirm transfer.`,
+    };
+  }
+
+  if (parsed.type === "income") {
+    const label = parsed.entityName || parsed.description || "Bank Transfer";
+    const detail = parsed.serviceType ? ` (${parsed.serviceType})` : "";
+    return {
+      title: parsed.parsedByAI ? "✨ Income Detected" : "💰 Income Detected",
+      body: `+${parsed.amount} EGP — ${label}${detail}. Tap to log it.`,
+    };
+  }
+
+  const label = parsed.entityName || parsed.description || "Bank Purchase";
+  const detail = parsed.serviceType ? ` (${parsed.serviceType})` : "";
+  const walletTag = fromWallet ? ` • ${fromWallet.name}` : "";
+  return {
+    title: parsed.parsedByAI ? "✨ Expense Detected" : "💳 Expense Detected",
+    body: `-${parsed.amount} EGP — ${label}${detail}${walletTag}. Tap to log it.`,
+  };
+}
+
 /**
  * Shared handler used by both Headless JS background task and foreground listener.
  */
 export async function processIncomingSms(
   message: SmsMessage,
   options?: {
-    categories?: { id: string; name: string }[];
+    categories?: { id: string; name: string; type?: string }[];
     budgets?: Record<string, Budget> | Budget[] | null;
+    wallets?: WalletAccount[];
   }
 ): Promise<ParsedTransaction | null> {
   if (!message?.originatingAddress || !message?.body) return null;
@@ -142,13 +187,15 @@ export async function processIncomingSms(
 
   let categories = options?.categories;
   let budgets = options?.budgets;
+  let wallets = options?.wallets;
 
-  if (!categories || categories.length === 0 || !budgets) {
+  if (!categories || categories.length === 0 || !budgets || !wallets || wallets.length === 0) {
     try {
       await DatabaseManager.getInstance().init();
-      const [dbCats, dbBudgets] = await Promise.all([
+      const [dbCats, dbBudgets, dbWallets] = await Promise.all([
         db.categories.getAllCategories(),
         db.budgets.getAllBudgets(),
+        db.wallets.getAllWallets(),
       ]);
       if (!categories || categories.length === 0) {
         categories = dbCats;
@@ -156,21 +203,25 @@ export async function processIncomingSms(
       if (!budgets) {
         budgets = dbBudgets;
       }
+      if (!wallets || wallets.length === 0) {
+        wallets = dbWallets;
+      }
     } catch (dbErr) {
-      console.warn("[SmsService] Could not query DB for categories/budgets:", dbErr);
+      console.warn("[SmsService] Could not query DB for categories/budgets/wallets:", dbErr);
     }
   }
 
-  const referenceDate = message.timestamp ? new Date(message.timestamp) : new Date();
-  const parsed = parseSmsTransaction(
-    message.body,
-    categories || [],
+  const analysis = await analyzeSmsMessage({
+    sender: message.originatingAddress,
+    body: message.body,
+    timestamp: message.timestamp,
+    categories: categories || [],
     budgets,
-    undefined,
+    wallets: wallets || [],
     config,
-    referenceDate
-  );
+  });
 
+  const parsed = analysis.transaction;
   if (!parsed) return null;
 
   // Pre-generate notification ID and store transaction BEFORE scheduling
@@ -178,14 +229,13 @@ export async function processIncomingSms(
   const customNotifId = `sms_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   await storeSmsTransaction(customNotifId, parsed);
 
+  const notifContent = buildSmsNotificationContent(parsed, wallets || []);
+
   const scheduledId = await Notifications.scheduleNotificationAsync({
     identifier: customNotifId,
     content: {
-      title:
-        parsed.type === "income"
-          ? "💰 Income Detected"
-          : "💳 Expense Detected",
-      body: `${parsed.type === "income" ? "+" : "-"}${parsed.amount} EGP — ${parsed.description}. Tap to log it.`,
+      title: notifContent.title,
+      body: notifContent.body,
       data: {
         type: "sms-transaction",
         smsNotifId: customNotifId,
@@ -278,9 +328,15 @@ class SmsService {
    */
   public async simulateSms(
     message: SmsMessage,
-    categories: { id: string; name: string }[] = [],
-    budgets?: Record<string, Budget> | Budget[] | null
-  ): Promise<{ success: boolean; reason?: string; transaction?: ParsedTransaction }> {
+    categories: { id: string; name: string; type?: string }[] = [],
+    budgets?: Record<string, Budget> | Budget[] | null,
+    wallets?: WalletAccount[],
+  ): Promise<{
+    success: boolean;
+    reason?: string;
+    transaction?: ParsedTransaction;
+    analyzedByAI?: boolean;
+  }> {
     if (!message?.originatingAddress || !message?.body) {
       return { success: false, reason: "Empty SMS message or sender" };
     }
@@ -294,34 +350,47 @@ class SmsService {
       };
     }
 
-    const referenceDate = message.timestamp ? new Date(message.timestamp) : new Date();
-    const parsed = parseSmsTransaction(
-      message.body,
+    let resolvedWallets = wallets;
+    if (!resolvedWallets || resolvedWallets.length === 0) {
+      try {
+        await DatabaseManager.getInstance().init();
+        resolvedWallets = await db.wallets.getAllWallets();
+      } catch {
+        resolvedWallets = [];
+      }
+    }
+
+    const analysis = await analyzeSmsMessage({
+      sender: message.originatingAddress,
+      body: message.body,
+      timestamp: message.timestamp,
       categories,
       budgets,
-      undefined,
+      wallets: resolvedWallets || [],
       config,
-      referenceDate
-    );
+    });
 
+    const parsed = analysis.transaction;
     if (!parsed) {
       return {
         success: false,
-        reason: "Message was ignored (e.g. ATM cash withdrawal or unparsed)",
+        reason:
+          analysis.rejectedReason ||
+          "Message was ignored (e.g. OTP, promo, or unparsed)",
+        analyzedByAI: analysis.analyzedByAI,
       };
     }
 
     const customNotifId = `sms_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     await storeSmsTransaction(customNotifId, parsed);
 
+    const notifContent = buildSmsNotificationContent(parsed, resolvedWallets || []);
+
     const notifId = await Notifications.scheduleNotificationAsync({
       identifier: customNotifId,
       content: {
-        title:
-          parsed.type === "income"
-            ? "💰 Income Detected"
-            : "💳 Expense Detected",
-        body: `${parsed.type === "income" ? "+" : "-"}${parsed.amount} EGP — ${parsed.description}. Tap to log it.`,
+        title: notifContent.title,
+        body: notifContent.body,
         data: {
           type: "sms-transaction",
           smsNotifId: customNotifId,
@@ -335,7 +404,11 @@ class SmsService {
       await storeSmsTransaction(notifId, parsed);
     }
 
-    return { success: true, transaction: parsed };
+    return {
+      success: true,
+      transaction: parsed,
+      analyzedByAI: analysis.analyzedByAI,
+    };
   }
 }
 

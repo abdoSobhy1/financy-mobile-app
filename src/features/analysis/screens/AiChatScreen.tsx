@@ -29,6 +29,7 @@ import { CategoryCreationModal } from "../../categories/components/CategoryCreat
 import { VoiceEntryEditorModal } from "../../voice/components/VoiceEntryEditorModal";
 import { AiChatBubble } from "../components/AiChatBubble";
 import { AiChatDrawer } from "../components/AiChatDrawer";
+import { AiLiveVoiceModal } from "../components/AiLiveVoiceModal";
 import { AiMemoryModal } from "../components/AiMemoryModal";
 import { AiModelPickerModal } from "../components/AiModelPickerModal";
 import { AiVoicePickerModal } from "../components/AiVoicePickerModal";
@@ -60,6 +61,18 @@ export const AiChatScreen: React.FC = () => {
     setShowModelPicker,
     showMemoryModal,
     setShowMemoryModal,
+    showLiveVoiceModal,
+    liveVoiceSupported,
+    liveVoiceStatus,
+    liveVoiceModel,
+    liveVoiceMuted,
+    liveMicLevel,
+    liveVoiceError,
+    liveTranscriptTurns,
+    startLiveVoiceSession,
+    handleToggleLiveMute,
+    handleInterruptLiveAi,
+    handleEndLiveVoice,
     memories,
     handleAddManualMemory,
     handleDeleteMemory,
@@ -797,33 +810,54 @@ export const AiChatScreen: React.FC = () => {
                   }}
                 />
 
-                <TouchableOpacity
-                  onPress={() =>
-                    isRecording ? handleToggleVoiceRecording() : sendMessage()
-                  }
-                  disabled={!canSend && !isRecording}
-                  activeOpacity={0.8}
-                  accessibilityLabel="Send message"
-                  style={[
-                    styles.sendButton,
-                    {
-                      backgroundColor:
-                        canSend || isRecording
-                          ? colors.primary
-                          : colors.surfaceVariant,
-                    },
-                  ]}
-                >
-                  <Ionicons
-                    name="arrow-up"
-                    size={20}
-                    color={
-                      canSend || isRecording
-                        ? colors.onPrimary
-                        : colors.onSurfaceVariant
+                {liveVoiceSupported && !isRecording && !canSend ? (
+                  <TouchableOpacity
+                    onPress={startLiveVoiceSession}
+                    disabled={isSending}
+                    activeOpacity={0.8}
+                    accessibilityLabel="Start Gemini Live voice conversation"
+                    style={[
+                      styles.sendButton,
+                      {
+                        backgroundColor: colors.primaryContainer,
+                      },
+                    ]}
+                  >
+                    <Ionicons
+                      name="radio-outline"
+                      size={20}
+                      color={colors.primary}
+                    />
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    onPress={() =>
+                      isRecording ? handleToggleVoiceRecording() : sendMessage()
                     }
-                  />
-                </TouchableOpacity>
+                    disabled={!canSend && !isRecording}
+                    activeOpacity={0.8}
+                    accessibilityLabel="Send message"
+                    style={[
+                      styles.sendButton,
+                      {
+                        backgroundColor:
+                          canSend || isRecording
+                            ? colors.primary
+                            : colors.surfaceVariant,
+                      },
+                    ]}
+                  >
+                    <Ionicons
+                      name="arrow-up"
+                      size={20}
+                      color={
+                        canSend || isRecording
+                          ? colors.onPrimary
+                          : colors.onSurfaceVariant
+                      }
+                    />
+                  </TouchableOpacity>
+                )}
               </View>
             </View>
           </KeyboardAvoidingView>
@@ -867,6 +901,21 @@ export const AiChatScreen: React.FC = () => {
           onDeleteMemory={handleDeleteMemory}
           onClearAll={handleClearAllMemories}
           onClose={() => setShowMemoryModal(false)}
+        />
+
+        <AiLiveVoiceModal
+          visible={showLiveVoiceModal}
+          status={liveVoiceStatus}
+          modelName={liveVoiceModel}
+          voiceName={selectedVoiceName}
+          isMuted={liveVoiceMuted}
+          micLevel={liveMicLevel}
+          errorMessage={liveVoiceError}
+          transcriptTurns={liveTranscriptTurns}
+          onToggleMute={handleToggleLiveMute}
+          onInterrupt={handleInterruptLiveAi}
+          onRetry={startLiveVoiceSession}
+          onEndCall={handleEndLiveVoice}
         />
 
         <VoiceEntryEditorModal

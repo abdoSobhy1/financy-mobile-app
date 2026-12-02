@@ -14,7 +14,29 @@ import { AppHeader } from "../../../shared/ui/AppHeader";
 import { Card, Switch } from "../../../shared/ui";
 
 export const SmsDetectorSettingsScreen: React.FC = () => {
-  const { config, activeGroup, setActiveGroup, newKeywordInput, setNewKeywordInput, testSender, setTestSender, testBody, setTestBody, testResult, setTestResult, handleToggleAtm, openAddModal, handleAddKeyword, handleRemoveKeyword, handleResetToDefaults, handleRunTest, handleSimulateNotification } = useSmsDetectorSettingsScreen();
+  const {
+    config,
+    activeGroup,
+    setActiveGroup,
+    newKeywordInput,
+    setNewKeywordInput,
+    testSender,
+    setTestSender,
+    testBody,
+    setTestBody,
+    isTesting,
+    testResult,
+    setTestResult,
+    handleToggleAiAnalysis,
+    handleToggleProposeAtmTransfers,
+    handleToggleAtm,
+    openAddModal,
+    handleAddKeyword,
+    handleRemoveKeyword,
+    handleResetToDefaults,
+    handleRunTest,
+    handleSimulateNotification,
+  } = useSmsDetectorSettingsScreen();
   const { colors, typography, spacing, radius, isDark } = useAppTheme();
 
   return (
@@ -88,24 +110,24 @@ export const SmsDetectorSettingsScreen: React.FC = () => {
           </View>
         </Card>
 
-        {/* Global Parsing Toggle: Ignore ATM Cash Withdrawals */}
+        {/* Global Parsing Toggle: AI-Powered SMS Analysis */}
         <Card variant="outlined" style={styles.sectionCard}>
           <View style={styles.toggleRow}>
             <View
               style={[
                 styles.iconBadge,
-                { backgroundColor: colors.surfaceVariant, marginRight: spacing.md },
+                { backgroundColor: colors.primaryContainer, marginRight: spacing.md },
               ]}
             >
               <Ionicons
-                name="cash-outline"
+                name="sparkles"
                 size={20}
-                color={colors.onSurfaceVariant}
+                color={colors.primary}
               />
             </View>
             <View style={styles.toggleTextContainer}>
               <Text style={[styles.toggleTitle, { color: colors.onSurface }]}>
-                Ignore ATM Cash Withdrawals
+                AI-Powered SMS Analysis
               </Text>
               <Text
                 style={[
@@ -113,16 +135,88 @@ export const SmsDetectorSettingsScreen: React.FC = () => {
                   { color: colors.onSurfaceVariant },
                 ]}
               >
-                Prevent cash withdrawals from being logged as expenses since
-                funds stay in your pocket.
+                Uses high-quota AI to recognize merchants & services, match wallets & categories, and block OTPs or promos. Falls back offline automatically.
               </Text>
             </View>
             <Switch
-              value={config.ignoreAtmWithdrawals}
-              onValueChange={handleToggleAtm}
+              value={config.aiAnalysisEnabled ?? true}
+              onValueChange={handleToggleAiAnalysis}
             />
           </View>
         </Card>
+
+        {/* Global Parsing Toggle: Propose ATM Cash Withdrawals as Transfers */}
+        <Card variant="outlined" style={styles.sectionCard}>
+          <View style={styles.toggleRow}>
+            <View
+              style={[
+                styles.iconBadge,
+                { backgroundColor: colors.primaryContainer, marginRight: spacing.md },
+              ]}
+            >
+              <Ionicons
+                name="swap-horizontal"
+                size={20}
+                color={colors.primary}
+              />
+            </View>
+            <View style={styles.toggleTextContainer}>
+              <Text style={[styles.toggleTitle, { color: colors.onSurface }]}>
+                Suggest ATM Withdrawals as Transfers
+              </Text>
+              <Text
+                style={[
+                  styles.toggleSubtitle,
+                  { color: colors.onSurfaceVariant },
+                ]}
+              >
+                Detects ATM cash withdrawals and proposes a Bank/Card → Cash wallet transfer instead of ignoring them or logging them as expenses.
+              </Text>
+            </View>
+            <Switch
+              value={config.proposeAtmTransfers ?? true}
+              onValueChange={handleToggleProposeAtmTransfers}
+            />
+          </View>
+        </Card>
+
+        {/* Global Parsing Toggle: Ignore ATM Cash Withdrawals (only applies when transfer proposals are off) */}
+        {!(config.proposeAtmTransfers ?? true) && (
+          <Card variant="outlined" style={styles.sectionCard}>
+            <View style={styles.toggleRow}>
+              <View
+                style={[
+                  styles.iconBadge,
+                  { backgroundColor: colors.surfaceVariant, marginRight: spacing.md },
+                ]}
+              >
+                <Ionicons
+                  name="cash-outline"
+                  size={20}
+                  color={colors.onSurfaceVariant}
+                />
+              </View>
+              <View style={styles.toggleTextContainer}>
+                <Text style={[styles.toggleTitle, { color: colors.onSurface }]}>
+                  Ignore ATM Cash Withdrawals
+                </Text>
+                <Text
+                  style={[
+                    styles.toggleSubtitle,
+                    { color: colors.onSurfaceVariant },
+                  ]}
+                >
+                  Prevent cash withdrawals from being logged as expenses since
+                  funds stay in your pocket.
+                </Text>
+              </View>
+              <Switch
+                value={config.ignoreAtmWithdrawals}
+                onValueChange={handleToggleAtm}
+              />
+            </View>
+          </Card>
+        )}
 
         {/* Keyword Groups */}
         {GROUPS.map((group) => {
@@ -133,7 +227,7 @@ export const SmsDetectorSettingsScreen: React.FC = () => {
         })}
 
         {/* Interactive SMS Parser Tester */}
-        <SmsTestSandbox testBody={testBody} setTestSender={setTestSender} setTestBody={setTestBody} setTestResult={setTestResult} testSender={testSender} handleRunTest={handleRunTest} handleSimulateNotification={handleSimulateNotification} testResult={testResult} />
+        <SmsTestSandbox testBody={testBody} setTestSender={setTestSender} setTestBody={setTestBody} setTestResult={setTestResult} testSender={testSender} isTesting={isTesting} handleRunTest={handleRunTest} handleSimulateNotification={handleSimulateNotification} testResult={testResult} />
 
         {/* Reset Button at the bottom */}
         <TouchableOpacity

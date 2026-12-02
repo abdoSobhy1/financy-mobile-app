@@ -12,7 +12,7 @@
  *  INCOME  — incoming xfer: تم إضافة تحويل لحظي لحسابكم... بمبلغ X جم من NAME
  */
 
-import { ParsedTransaction, TransactionType, Budget } from "../../../shared/types";
+import { ParsedTransaction, TransactionType, Budget, WalletAccount } from "../../../shared/types";
 import { findMatchingBudgetForCategory } from "../../budgets/utils/budgetMatching";
 import {
   SmsDetectorConfig,
@@ -38,17 +38,11 @@ export function isBankSender(sender: string, config?: SmsDetectorConfig): boolea
 }
 
 /**
- * Detects if the SMS text represents an ATM cash withdrawal.
- * ATM cash withdrawals transfer money from bank/card to cash in pocket,
- * so they are not tracked as expenses (if ignoreAtmWithdrawals is enabled).
+ * Checks if an SMS contains ATM cash withdrawal indicators regardless of ignoreAtmWithdrawals policy.
  */
-export function isAtmWithdrawal(text: string, config?: SmsDetectorConfig): boolean {
+export function hasAtmWithdrawalKeywords(text: string, config?: SmsDetectorConfig): boolean {
   if (!text) return false;
   const activeConfig = config || getCachedConfig();
-
-  if (!activeConfig.ignoreAtmWithdrawals) {
-    return false;
-  }
 
   const lowerText = text.toLowerCase();
   for (const kw of activeConfig.atmKeywords) {
@@ -68,6 +62,70 @@ export function isAtmWithdrawal(text: string, config?: SmsDetectorConfig): boole
   }
 
   return false;
+}
+
+/**
+ * Detects if the SMS text represents an ATM cash withdrawal that should be ignored
+ * under the legacy ignoreAtmWithdrawals setting.
+ */
+export function isAtmWithdrawal(text: string, config?: SmsDetectorConfig): boolean {
+  if (!text) return false;
+  const activeConfig = config || getCachedConfig();
+
+  if (!activeConfig.ignoreAtmWithdrawals) {
+    return false;
+  }
+
+  return hasAtmWithdrawalKeywords(text, activeConfig);
+}
+
+/**
+ * Rejects non-transaction bank alerts: OTP codes, declined/failed attempts,
+ * marketing promos, and login alerts so Financy never fires bogus notifications.
+ */
+export function detectNonTransactionReason(text: string): string | null {
+  if (!text || !text.trim()) return "Empty message";
+  const normalized = text.toLowerCase();
+
+  // 1. OTP / verification / 3DS authentication codes
+  if (
+    /\b(?:otp|one[\s-]?time[\s-]?pass(?:word|code)?|3d[\s-]?secure|verification\s*code|passcode|pin\s*code)\b/i.test(
+      normalized,
+    ) ||
+    /(?:كود\s*(?:التحقق|التفعيل|الأمان|الامان|سري)|رمز\s*(?:التحقق|التفعيل|الأمان|الامان|سري)|الرقم\s*السري\s*المتغير|لا\s*تشارك(?:ه)?\s*(?:مع|هذا)|do\s*not\s*share)/i.test(
+      text,
+    )
+  ) {
+    return "OTP / verification code";
+  }
+
+  // 2. Declined / failed / insufficient balance notifications
+  if (
+    /\b(?:declined|rejected|failed|unsuccessful|insufficient\s*(?:funds|balance)|cannot\s*be\s*completed)\b/i.test(
+      normalized,
+    ) ||
+    /(?:تم\s*رفض|عملية\s*مرفوضة|فشلت\s*العملية|تعذر\s*إتمام|تعذر\s*اتمام|رصيد(?:ك|كم)?\s*غير\s*كاف|عدم\s*كفاية\s*الرصيد|البطاقة\s*موقوفة)/i.test(
+      text,
+    )
+  ) {
+    return "Declined or failed transaction";
+  }
+
+  // 3. Promotional / marketing offers (no actual debit/credit occurred)
+  const hasCompletedAction =
+    /(?:تم\s*(?:خصم|إضافة|اضافة|تنفيذ|سحب|إيداع|ايداع|دفع|شراء|تحويل)|debited|credited|withdrawn|purchased|paid\s+\d)/i.test(
+      text,
+    );
+  if (
+    !hasCompletedAction &&
+    /(?:كاش\s*باك|cashback|احصل\s*على|عرض\s*خاص|خصم\s*يصل|قسط\s*مشترياتك|استمتع\s*ب|special\s*offer|promo\s*code|apply\s*now|installment\s*plan)/i.test(
+      text,
+    )
+  ) {
+    return "Promotional / marketing message";
+  }
+
+  return null;
 }
 
 function cleanWhitespace(str: string): string {
@@ -315,6 +373,146 @@ function matchSmsCategory(
   return { categoryId: defaultCategoryId, categoryHint: undefined };
 }
 
+// ── Offline Entity & Wallet Hint Resolvers ──────────────────────────────
+
+const OFFLINE_ENTITY_MAP: Array<{ pattern: RegExp; entity: string; service: string }> = [
+  { pattern: /carrefour|كارفور/i, entity: "كارفور", service: "سوبر ماركت" },
+  { pattern: /hyper\s*one|هايبر\s*وان/i, entity: "هايبر وان", service: "سوبر ماركت" },
+  { pattern: /kazyon|كازيون/i, entity: "كازيون", service: "سوبر ماركت" },
+  { pattern: /spinneys|سبينيس/i, entity: "سبينيس", service: "سوبر ماركت" },
+  { pattern: /seoudi|سعودي/i, entity: "سعودي ماركت", service: "سوبر ماركت" },
+  { pattern: /\bbim\b|بيم/i, entity: "بيم", service: "سوبر ماركت" },
+  { pattern: /talabat|طلبات/i, entity: "طلبات", service: "توصيل أكل" },
+  { pattern: /elmenus|المنيوز/i, entity: "المنيوز", service: "توصيل أكل" },
+  { pattern: /breadfast|بريدفاست/i, entity: "بريدفاست", service: "بقالة وتوصيل" },
+  { pattern: /uber|أوبر|اوبر/i, entity: "أوبر", service: "مواصلات" },
+  { pattern: /careem|كريم/i, entity: "كريم", service: "مواصلات" },
+  { pattern: /indrive|إن\s*درايف/i, entity: "إن درايف", service: "مواصلات" },
+  { pattern: /swvl|سويفل/i, entity: "سويفل", service: "مواصلات" },
+  { pattern: /orange|أورنج|اورنج/i, entity: "أورنج", service: "اتصالات وفواتير" },
+  { pattern: /vodafone|فودافون/i, entity: "فودافون", service: "اتصالات وفواتير" },
+  { pattern: /etisalat|اتصالات|e&/i, entity: "اتصالات", service: "اتصالات وفواتير" },
+  { pattern: /\bwe\b|telecom\s*egypt|المصرية\s*للاتصالات/i, entity: "WE المصرية للاتصالات", service: "إنترنت وفواتير" },
+  { pattern: /el\s*ezaby|العزبي/i, entity: "صيدلية العزبي", service: "صيدلية وصحة" },
+  { pattern: /seif\s*pharm|صيدلية\s*سيف/i, entity: "صيدلية سيف", service: "صيدلية وصحة" },
+  { pattern: /vezeeta|فيزيتا/i, entity: "فيزيتا", service: "صحة وكشف طبي" },
+  { pattern: /amazon|أمازون|امازون/i, entity: "أمازون", service: "تسوق أونلاين" },
+  { pattern: /\bnoon\b|نون/i, entity: "نون", service: "تسوق أونلاين" },
+  { pattern: /shell|شل|total|توتال|chillout|تشيل\s*اوت|wataniya|وطنية|mobil|موبيل/i, entity: "محطة بنزين", service: "بنزين وسيارة" },
+  { pattern: /electricity|كهرباء/i, entity: "فاتورة كهرباء", service: "مرافق وفواتير" },
+  { pattern: /petrotrade|natgas|غاز/i, entity: "فاتورة غاز", service: "مرافق وفواتير" },
+  { pattern: /water|مياه/i, entity: "فاتورة مياه", service: "مرافق وفواتير" },
+  { pattern: /fawry|فوري/i, entity: "فوري", service: "دفع فواتير وخدمات" },
+  { pattern: /instapay|إنستاباي|انستاباي/i, entity: "إنستاباي", service: "تحويل لحظي" },
+];
+
+export function recognizeOfflineEntity(text: string): { entityName?: string; serviceType?: string } {
+  if (!text) return {};
+  for (const item of OFFLINE_ENTITY_MAP) {
+    if (item.pattern.test(text)) {
+      return { entityName: item.entity, serviceType: item.service };
+    }
+  }
+  return {};
+}
+
+export function resolveSmsWallets(
+  sender: string,
+  text: string,
+  wallets: WalletAccount[] = [],
+): { sourceWalletId?: string; cashWalletId?: string } {
+  const activeWallets = wallets.filter((w) => w && !w.deleted && !w.archived && !w.isSecret);
+  if (activeWallets.length === 0) return {};
+
+  const cashWallet =
+    activeWallets.find((w) => w.type === "cash") ||
+    activeWallets.find((w) => w.id === "default_cash");
+
+  const combined = `${sender} ${text}`.toLowerCase();
+
+  // Prefer explicit card / wallet name hints in SMS
+  const findByTokens = (tokens: string[]) =>
+    activeWallets.find((w) => {
+      const name = w.name.toLowerCase();
+      return tokens.some((tok) => name.includes(tok));
+    });
+
+  let sourceWallet: WalletAccount | undefined;
+
+  if (/مدفوعة\s*مقدما|prepaid|مسبق/i.test(combined)) {
+    sourceWallet = findByTokens(["prepaid", "مسبق", "مقدم"]);
+  }
+  if (!sourceWallet && (/خصم\s*مباشر|debit/i.test(combined))) {
+    sourceWallet = findByTokens(["debit", "خصم"]);
+  }
+  if (!sourceWallet && (/ميزة|meza|meeza/i.test(combined))) {
+    sourceWallet = findByTokens(["meza", "meeza", "ميزة"]);
+  }
+  if (!sourceWallet && (/vodafone|فودافون\s*كاش|etisalat\s*cash|orange\s*cash|instapay/i.test(combined))) {
+    sourceWallet =
+      findByTokens(["vodafone", "فودافون", "wallet", "محفظة", "instapay"]) ||
+      activeWallets.find((w) => w.type === "wallet");
+  }
+  if (!sourceWallet && (/credit|ائتمان|ماستر|mastercard|visa|فيزا|بطاق/i.test(combined))) {
+    sourceWallet = activeWallets.find((w) => w.type === "card") || activeWallets.find((w) => w.type === "bank");
+  }
+  if (!sourceWallet) {
+    sourceWallet =
+      activeWallets.find((w) => w.type === "bank") ||
+      activeWallets.find((w) => w.type === "card") ||
+      activeWallets.find((w) => w.id !== cashWallet?.id);
+  }
+
+  return {
+    sourceWalletId: sourceWallet?.id,
+    cashWalletId: cashWallet?.id,
+  };
+}
+
+/**
+ * Builds a proposed Bank/Card -> Cash wallet transfer from an ATM cash withdrawal SMS.
+ */
+export function parseAtmTransferSms(
+  sender: string,
+  smsText: string,
+  wallets: WalletAccount[] = [],
+  config?: SmsDetectorConfig,
+  referenceDate?: Date,
+): ParsedTransaction | null {
+  if (!smsText || !smsText.trim()) return null;
+  if (detectNonTransactionReason(smsText)) return null;
+
+  const activeConfig = config || getCachedConfig();
+  if (!hasAtmWithdrawalKeywords(smsText, activeConfig)) return null;
+
+  const amount = extractSmsAmount(smsText, activeConfig);
+  if (amount === undefined || isNaN(amount) || amount <= 0) return null;
+
+  const { sourceWalletId, cashWalletId } = resolveSmsWallets(sender, smsText, wallets);
+  const fromWallet = wallets.find((w) => w.id === sourceWalletId);
+  const toWallet = wallets.find((w) => w.id === cashWalletId);
+
+  const description =
+    fromWallet && toWallet
+      ? `سحب ATM: ${fromWallet.name} → ${toWallet.name}`
+      : "سحب ATM → كاش";
+
+  return {
+    amount,
+    type: "transfer",
+    description,
+    entityName: sender ? `سحب ATM (${sender})` : "سحب ATM",
+    serviceType: "سحب نقدي من ماكينة ATM",
+    accountId: sourceWalletId,
+    toAccountId: cashWalletId || "default_cash",
+    isAtmWithdrawal: true,
+    note: `اقتراح تحويل من إشعار سحب ATM (${sender || "Bank"})`,
+    date: extractSmsDate(smsText, referenceDate || new Date()),
+    confidence: 0.92,
+    rawText: smsText.trim(),
+  };
+}
+
 // ── Main SMS Parser ─────────────────────────────────────────────────────
 export function parseSmsTransaction(
   smsText: string,
@@ -325,6 +523,11 @@ export function parseSmsTransaction(
   referenceDate?: Date
 ): ParsedTransaction | null {
   if (!smsText || !smsText.trim()) return null;
+
+  // Reject OTPs, declined alerts, and promotional messages before parsing
+  if (detectNonTransactionReason(smsText)) {
+    return null;
+  }
 
   const activeConfig = config || getCachedConfig();
 
@@ -338,9 +541,10 @@ export function parseSmsTransaction(
 
   const type = extractSmsType(smsText, activeConfig);
   const description = extractSmsMerchant(smsText, type);
+  const entityInfo = recognizeOfflineEntity(`${description} ${smsText}`);
 
   const { categoryId, categoryHint } = matchSmsCategory(
-    `${description} ${smsText}`,
+    `${description} ${entityInfo.entityName || ""} ${entityInfo.serviceType || ""} ${smsText}`,
     categories,
     defaultCategoryId
   );
@@ -355,6 +559,8 @@ export function parseSmsTransaction(
     amount,
     type,
     description,
+    entityName: entityInfo.entityName,
+    serviceType: entityInfo.serviceType,
     date: extractSmsDate(smsText, referenceDate || new Date()),
     categoryId,
     budgetId,

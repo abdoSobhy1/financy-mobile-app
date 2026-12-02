@@ -21,6 +21,9 @@ import {
   resetDailyGeminiUsage,
   isRateLimitError,
   GEMINI_FALLBACK_MODELS,
+  GEMINI_MODEL_METADATA,
+  GEMINI_TTS_FALLBACK_MODELS,
+  HIGH_QUOTA_BACKGROUND_MODELS,
   GEMINI_USAGE_STORAGE_KEY,
 } from "../../src/infrastructure/ai/geminiQuotaService";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -136,6 +139,19 @@ async function runGeminiQuotaTests() {
     assertStrictEqual(isRateLimitError(400, null, "Rate limit exceeded"), true, "Test 9.4: Rate limit in text");
     assertStrictEqual(isRateLimitError(500, null, "Internal server error"), false, "Test 9.5: Normal 500");
     console.log("✓ Test 9: isRateLimitError detection passed");
+  }
+
+  // Test 10: Active model catalog (Gemini 4 Hydrogen, Gemma 4, 4x TTS fallback, 2.5-pro migration)
+  {
+    assert(Boolean(GEMINI_MODEL_METADATA["gemini-4-hydrogen"]), "Test 10: gemini-4-hydrogen metadata missing");
+    assert(Boolean(GEMINI_MODEL_METADATA["gemma-4-31b"]), "Test 10: gemma-4-31b metadata missing");
+    assertStrictEqual(GEMINI_MODEL_METADATA["gemma-4-31b"].rpd, 14400, "Test 10: gemma-4-31b RPD mismatch");
+    assert(HIGH_QUOTA_BACKGROUND_MODELS.includes("gemma-4-31b"), "Test 10: background models should include gemma-4-31b");
+    assert(GEMINI_TTS_FALLBACK_MODELS.length >= 4, "Test 10: expected 4+ TTS fallback models");
+
+    const migrated = await getAvailableGeminiModels("gemini-2.5-pro", day2);
+    assertStrictEqual(migrated[0], "gemini-4-hydrogen", "Test 10: deprecated gemini-2.5-pro should migrate to gemini-4-hydrogen");
+    console.log("✓ Test 10: Gemini 4 Hydrogen, Gemma 4 & 4x TTS fallback catalog passed");
   }
 
   console.log("\nAll geminiQuotaService unit tests passed successfully! 🚀\n");

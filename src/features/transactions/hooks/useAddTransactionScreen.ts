@@ -7,7 +7,7 @@ import { useNavigation, useRoute, RouteProp } from "@react-navigation/native";
 import { StackNavigationProp } from "@react-navigation/stack";
 
 import { RootState, AppDispatch } from "../../../app/store";
-import { addTransaction, updateTransaction } from "../store/transactionsSlice";
+import { addTransaction, fetchTransactions, updateTransaction } from "../store/transactionsSlice";
 import { fetchCategories, addCategory } from "../../categories/store/categoriesSlice";
 import { fetchBudgets } from "../../budgets/store/budgetsSlice";
 import { TransactionFormData, TransactionStackParamList, TransactionType, WalletAccount } from "../../../shared/types";
@@ -54,6 +54,7 @@ export function useAddTransactionScreen() {
   const [categoryId, setCategoryId] = useState<string>("");
   const [budgetId, setBudgetId] = useState<string>("");
   const [accountId, setAccountId] = useState<string>("default_cash");
+  const [toAccountId, setToAccountId] = useState<string>("default_cash");
   const [wallets, setWallets] = useState<WalletAccount[]>(() =>
     walletService.getCachedWallets()
   );
@@ -255,11 +256,18 @@ export function useAddTransactionScreen() {
       if (prefilledData.description) setDescription(prefilledData.description);
       if (prefilledData.note) setNote(prefilledData.note);
       if (prefilledData.date) setDate(new Date(prefilledData.date));
-      AsyncStorage.getItem(LAST_ACCOUNT_KEY)
-        .then((id) => {
-          if (id) setAccountId(id);
-        })
-        .catch(() => { });
+      if (prefilledData.accountId) {
+        setAccountId(prefilledData.accountId);
+      } else {
+        AsyncStorage.getItem(LAST_ACCOUNT_KEY)
+          .then((id) => {
+            if (id) setAccountId(id);
+          })
+          .catch(() => { });
+      }
+      if (prefilledData.toAccountId) {
+        setToAccountId(prefilledData.toAccountId);
+      }
     } else if (initialCategoryId) {
       setCategoryId(initialCategoryId);
       Promise.all([
@@ -328,6 +336,42 @@ export function useAddTransactionScreen() {
       newErrors.amount = "Please enter a valid amount greater than 0";
       showError("Please enter a valid amount");
     }
+
+    if (type === "transfer") {
+      if (!accountId || !toAccountId) {
+        showError("Please choose both source and destination wallets");
+        return;
+      }
+      if (accountId === toAccountId) {
+        showError("Source and destination wallets must be different");
+        return;
+      }
+      if (Object.keys(newErrors).length > 0) {
+        setFormErrors(newErrors);
+        return;
+      }
+      setFormErrors({});
+      try {
+        setLoading(true);
+        await walletService.transferBetweenWallets(accountId, toAccountId, finalAmount, {
+          description: description.trim() || undefined,
+          note: note.trim() || undefined,
+          date,
+        });
+        await dispatch(fetchTransactions()).unwrap();
+        markAsSaved();
+        showSuccess("Transfer recorded");
+        navigation.goBack();
+      } catch (error) {
+        resetSaved();
+        console.error(error);
+        showError("Failed to record transfer");
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     if (!categoryId) {
       newErrors.category = "Please select or create a category";
       showError("Please select or create a category");
@@ -384,6 +428,35 @@ export function useAddTransactionScreen() {
     }
   };
 
+  // Keep transfer wallets distinct automatically when switching into transfer mode
+  useEffect(() => {
+    if (type !== "transfer") return;
+    const list = wallets.length > 0 ? wallets : walletService.getCachedWallets();
+    if (list.length < 2) return;
+    if (!toAccountId || toAccountId === accountId) {
+      const cash = list.find((w) => w.type === "cash" && w.id !== accountId && !w.isSecret);
+      const alt = cash || list.find((w) => w.id !== accountId);
+      if (alt) setToAccountId(alt.id);
+    }
+  }, [type, accountId, toAccountId, wallets]);
+
+  const handleSwapTransferWallets = useCallback(() => {
+    setAccountId(toAccountId);
+    setToAccountId(accountId);
+  }, [accountId, toAccountId]);
+
+  const aiSmsMeta = useMemo(() => {
+    if (!prefilledData?.parsedByAI && !prefilledData?.isAtmWithdrawal && !prefilledData?.entityName) {
+      return null;
+    }
+    return {
+      parsedByAI: Boolean(prefilledData.parsedByAI),
+      isAtmWithdrawal: Boolean(prefilledData.isAtmWithdrawal),
+      entityName: prefilledData.entityName as string | undefined,
+      serviceType: prefilledData.serviceType as string | undefined,
+    };
+  }, [prefilledData]);
+
   // Sort categories by usage count (entryCount) descending
   const activeCategories = Object.values(categories)
     .filter((c) => c && c.type === type && !c.deleted)
@@ -402,6 +475,10 @@ export function useAddTransactionScreen() {
     setBudgetId,
     accountId,
     setAccountId,
+    toAccountId,
+    setToAccountId,
+    handleSwapTransferWallets,
+    aiSmsMeta,
     wallets,
     displayWallets,
     setManualBudgetSelected,

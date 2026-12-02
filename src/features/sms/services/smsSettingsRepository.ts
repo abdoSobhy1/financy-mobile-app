@@ -18,7 +18,9 @@ export function validateSmsPreferences(value: any): { config: SmsDetectorConfig;
     rawConfig = DEFAULT_SMS_CONFIG;
   }
 
-  const normalizeList = (key: keyof Omit<SmsDetectorConfig, "ignoreAtmWithdrawals">): string[] => {
+  const normalizeList = (
+    key: "bankSenders" | "incomeKeywords" | "expenseKeywords" | "atmKeywords" | "currencyKeywords",
+  ): string[] => {
     const candidate = rawConfig[key];
     if (Array.isArray(candidate)) {
       return candidate.filter((item: unknown): item is string => typeof item === "string");
@@ -36,6 +38,14 @@ export function validateSmsPreferences(value: any): { config: SmsDetectorConfig;
       typeof rawConfig.ignoreAtmWithdrawals === "boolean"
         ? rawConfig.ignoreAtmWithdrawals
         : DEFAULT_SMS_CONFIG.ignoreAtmWithdrawals,
+    aiAnalysisEnabled:
+      typeof rawConfig.aiAnalysisEnabled === "boolean"
+        ? rawConfig.aiAnalysisEnabled
+        : DEFAULT_SMS_CONFIG.aiAnalysisEnabled,
+    proposeAtmTransfers:
+      typeof rawConfig.proposeAtmTransfers === "boolean"
+        ? rawConfig.proposeAtmTransfers
+        : DEFAULT_SMS_CONFIG.proposeAtmTransfers,
   };
 
   const enabled =
