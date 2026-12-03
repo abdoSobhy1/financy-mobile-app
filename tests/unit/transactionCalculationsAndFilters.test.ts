@@ -6,6 +6,10 @@ function assertStrictEqual(actual: any, expected: any, message?: string) {
 
 import { isWalletRelatedTransaction, getDateRangeForBillingPeriod } from "../../src/shared/utils";
 import { Transaction } from "../../src/shared/types";
+import {
+  applyKeypadBackspace,
+  applyKeypadInsert,
+} from "../../src/features/transactions/hooks/useCalculatorKeypad";
 
 console.log("Running transactionCalculationsAndFilters unit tests...\n");
 
@@ -163,6 +167,46 @@ console.log("Running transactionCalculationsAndFilters unit tests...\n");
   assertStrictEqual(rangeDay25.end.getMonth(), 10); // Nov 24
 
   console.log("✓ Test 3: getDateRangeForBillingPeriod passed");
+}
+
+// Test 4: Custom keypad cursor-aware insert, backspace, and range replacement
+{
+  // Insert digit in middle of number (12|50 -> 129|50)
+  const r1 = applyKeypadInsert("1250", { start: 2, end: 2 }, "9");
+  assertStrictEqual(r1.value, "12950");
+  assertStrictEqual(r1.cursor, 3);
+
+  // Backspace in middle deletes only char before cursor (12|50 -> 1|50)
+  const r2 = applyKeypadBackspace("1250", { start: 2, end: 2 });
+  assertStrictEqual(r2.value, "150");
+  assertStrictEqual(r2.cursor, 1);
+
+  // Backspace at position 0 is a no-op
+  const r3 = applyKeypadBackspace("1250", { start: 0, end: 0 });
+  assertStrictEqual(r3.value, "1250");
+  assertStrictEqual(r3.cursor, 0);
+
+  // Replacing selected range with a digit (1[25]0 -> 18|0)
+  const r4 = applyKeypadInsert("1250", { start: 1, end: 3 }, "8");
+  assertStrictEqual(r4.value, "180");
+  assertStrictEqual(r4.cursor, 2);
+
+  // Backspace on selected range deletes entire selection (1[25]0 -> 1|0)
+  const r5 = applyKeypadBackspace("1250", { start: 1, end: 3 });
+  assertStrictEqual(r5.value, "10");
+  assertStrictEqual(r5.cursor, 1);
+
+  // Duplicate decimal check respects BOTH sides of cursor (12|3.5 + '.' -> unchanged)
+  const r6 = applyKeypadInsert("123.5", { start: 2, end: 2 }, ".");
+  assertStrictEqual(r6.value, "123.5");
+  assertStrictEqual(r6.cursor, 2);
+
+  // Operator insertion right before an existing operator replaces it (12|+34 with '*' -> 12*|34)
+  const r7 = applyKeypadInsert("12+34", { start: 2, end: 2 }, "*");
+  assertStrictEqual(r7.value, "12*34");
+  assertStrictEqual(r7.cursor, 3);
+
+  console.log("✓ Test 4: Custom keypad cursor editing passed");
 }
 
 console.log("All transactionCalculationsAndFilters unit tests passed successfully! 🎉\n");

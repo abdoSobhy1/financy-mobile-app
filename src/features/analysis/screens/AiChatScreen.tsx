@@ -17,6 +17,7 @@ import {
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   Easing,
+  interpolate,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
@@ -25,6 +26,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { triggerHaptic, type HapticStyle } from "../../../shared/utils";
 import { CategoryCreationModal } from "../../categories/components/CategoryCreationModal";
 import { VoiceEntryEditorModal } from "../../voice/components/VoiceEntryEditorModal";
 import { AiChatBubble } from "../components/AiChatBubble";
@@ -129,15 +131,24 @@ export const AiChatScreen: React.FC = () => {
   const { width: screenWidth } = useWindowDimensions();
   const listRef = useRef<FlatList<any>>(null);
 
-  // X/Twitter-style ~78% Push-Slide Drawer (pushes chat screen right with rounded corners & dimmed peek)
+  // Layered Sheet-Over-Drawer (~78%): Drawer sits anchored underneath while the main chat
+  // screen floats on top as an elevated rounded card sliding off to reveal it.
   const drawerWidth = Math.min(Math.round(screenWidth * 0.78), 330);
   const drawerProgress = useSharedValue(0);
   const dragStartProgress = useSharedValue(0);
+  const dragCrossedThreshold = useSharedValue(0);
+
+  const fireDrawerHapticJS = useCallback((style: HapticStyle) => {
+    triggerHaptic(style);
+  }, []);
 
   const animateDrawer = useCallback(
     (open: boolean) => {
       if (open) {
         Keyboard.dismiss();
+      }
+      if (open !== showDrawer) {
+        triggerHaptic("medium");
       }
       setShowDrawer(open);
       drawerProgress.value = withTiming(open ? 1 : 0, {
@@ -145,7 +156,7 @@ export const AiChatScreen: React.FC = () => {
         easing: Easing.out(Easing.cubic),
       });
     },
-    [drawerProgress, setShowDrawer],
+    [drawerProgress, setShowDrawer, showDrawer],
   );
 
   // Sync programmatic drawer state changes (e.g. Clear All closing drawer)
@@ -186,6 +197,7 @@ export const AiChatScreen: React.FC = () => {
         .failOffsetY([-20, 20])
         .onBegin(() => {
           dragStartProgress.value = drawerProgress.value;
+          dragCrossedThreshold.value = 0;
         })
         .onStart((e) => {
           if (dragStartProgress.value < 0.5 && e.translationX > 0) {
@@ -193,16 +205,42 @@ export const AiChatScreen: React.FC = () => {
           }
         })
         .onUpdate((e) => {
-          const next = dragStartProgress.value + e.translationX / drawerWidth;
-          drawerProgress.value = Math.min(1, Math.max(0, next));
+          const next = Math.min(
+            1,
+            Math.max(0, dragStartProgress.value + e.translationX / drawerWidth),
+          );
+          drawerProgress.value = next;
+
+          const openingFromClosed = dragStartProgress.value < 0.5;
+          if (openingFromClosed) {
+            if (next >= 0.32 && dragCrossedThreshold.value === 0) {
+              dragCrossedThreshold.value = 1;
+              runOnJS(fireDrawerHapticJS)("tick");
+            } else if (next < 0.22 && dragCrossedThreshold.value === 1) {
+              dragCrossedThreshold.value = 0;
+              runOnJS(fireDrawerHapticJS)("tick");
+            }
+          } else {
+            if (next <= 0.68 && dragCrossedThreshold.value === 0) {
+              dragCrossedThreshold.value = 1;
+              runOnJS(fireDrawerHapticJS)("tick");
+            } else if (next > 0.78 && dragCrossedThreshold.value === 1) {
+              dragCrossedThreshold.value = 0;
+              runOnJS(fireDrawerHapticJS)("tick");
+            }
+          }
         })
         .onEnd((e) => {
+          const wasOpen = dragStartProgress.value >= 0.5;
           const shouldOpen =
             e.velocityX > 550
               ? true
               : e.velocityX < -550
                 ? false
                 : drawerProgress.value > 0.32;
+          if (shouldOpen !== wasOpen && dragCrossedThreshold.value === 0) {
+            runOnJS(fireDrawerHapticJS)("medium");
+          }
           drawerProgress.value = withTiming(shouldOpen ? 1 : 0, {
             duration: 220,
             easing: Easing.out(Easing.cubic),
@@ -212,24 +250,44 @@ export const AiChatScreen: React.FC = () => {
     [
       drawerProgress,
       dragStartProgress,
+      dragCrossedThreshold,
       drawerWidth,
       dismissKeyboardJS,
+      fireDrawerHapticJS,
       syncDrawerOpenJS,
     ],
   );
 
+  // Back layer: Drawer stays anchored underneath with subtle depth reveal (NOT sliding side-by-side)
   const drawerAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: (drawerProgress.value - 1) * drawerWidth }],
+    opacity: interpolate(drawerProgress.value, [0, 0.25, 1], [0.4, 0.85, 1]),
+    transform: [
+      { translateX: interpolate(drawerProgress.value, [0, 1], [-22, 0]) },
+      { scale: interpolate(drawerProgress.value, [0, 1], [0.96, 1]) },
+    ],
   }));
 
-  const chatAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: drawerProgress.value * drawerWidth }],
-    borderRadius: drawerProgress.value * 26,
-    borderLeftWidth: drawerProgress.value > 0.01 ? StyleSheet.hairlineWidth : 0,
+  // Top floating layer: Main Chat Screen sits ABOVE the drawer with elevation, scale & rounded corners
+  const chatOuterAnimatedStyle = useAnimatedStyle(() => {
+    const p = drawerProgress.value;
+    return {
+      transform: [
+        { translateX: p * drawerWidth },
+        { scale: interpolate(p, [0, 1], [1, 0.94]) },
+      ],
+      borderRadius: p * 28,
+      borderWidth: p > 0.01 ? StyleSheet.hairlineWidth : 0,
+      elevation: p * 24,
+      shadowOpacity: p * 0.42,
+    };
+  });
+
+  const chatInnerAnimatedStyle = useAnimatedStyle(() => ({
+    borderRadius: drawerProgress.value * 28,
   }));
 
   const scrimAnimatedStyle = useAnimatedStyle(() => ({
-    opacity: drawerProgress.value * 0.42,
+    opacity: drawerProgress.value * 0.36,
   }));
 
   const lastMessageLen = messages[messages.length - 1]?.text?.length || 0;
@@ -245,20 +303,23 @@ export const AiChatScreen: React.FC = () => {
   const isArabicReply = language === "ar";
   const canSend = inputText.trim().length > 0 && !isSending && !isRecording;
 
+  const drawerBackdropBg = isDark ? "#000000" : colors.surfaceVariant;
+
   return (
     <GestureDetector gesture={panGesture}>
-      <View style={[styles.viewport, { backgroundColor: colors.background }]}>
+      <View style={[styles.viewport, { backgroundColor: drawerBackdropBg }]}>
         <StatusBar
           barStyle={isDark ? "light-content" : "dark-content"}
           backgroundColor="transparent"
           translucent
         />
 
-        {/* Layer 1: X/Twitter-style ~78% Push Drawer */}
+        {/* Layer 1 (Back Layer): Drawer anchored underneath */}
         <Animated.View
           pointerEvents={showDrawer ? "auto" : "none"}
           style={[
             styles.fullScreenLayer,
+            styles.drawerLayer,
             { width: drawerWidth },
             drawerAnimatedStyle,
           ]}
@@ -285,20 +346,29 @@ export const AiChatScreen: React.FC = () => {
           />
         </Animated.View>
 
-        {/* Layer 2: Main Financy AI Chat Screen (pushed right with rounded corners & peeking sliver) */}
+        {/* Layer 2 (Elevated Top Sheet): Main Financy AI Chat Screen floating over the Drawer */}
         <Animated.View
           style={[
             styles.fullScreenLayer,
-            styles.chatLayerEdge,
+            styles.chatSheetShadow,
             {
               width: screenWidth,
               backgroundColor: colors.background,
               borderColor: colors.outlineVariant,
-              paddingTop: insets.top,
             },
-            chatAnimatedStyle,
+            chatOuterAnimatedStyle,
           ]}
         >
+          <Animated.View
+            style={[
+              styles.chatSheetInner,
+              {
+                backgroundColor: colors.background,
+                paddingTop: insets.top,
+              },
+              chatInnerAnimatedStyle,
+            ]}
+          >
           {/* Gemini-Style Header: Menu + Back | Financy AI | AR/EN + New Chat */}
           <View
             style={[
@@ -863,6 +933,7 @@ export const AiChatScreen: React.FC = () => {
               accessibilityLabel="Close drawer"
             />
           </Animated.View>
+          </Animated.View>
         </Animated.View>
 
         <AiVoicePickerModal
@@ -930,7 +1001,17 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
   },
-  chatLayerEdge: {
+  drawerLayer: {
+    zIndex: 1,
+  },
+  chatSheetShadow: {
+    zIndex: 10,
+    shadowColor: "#000000",
+    shadowOffset: { width: -10, height: 4 },
+    shadowRadius: 24,
+  },
+  chatSheetInner: {
+    flex: 1,
     overflow: "hidden",
   },
   chatScrim: {

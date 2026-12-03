@@ -26,6 +26,9 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
     scrollViewRef,
     amountFocused,
     amountStr,
+    amountInputRef,
+    amountSelection,
+    handleAmountSelectionChange,
     amountDisplay,
     cursorOpacity,
     hasMathOperator,
@@ -163,7 +166,24 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
     </View>
 
     {/* Amount Section — Tactile Calculator Display */}
-    <TransactionAmountField setShowKeypad={setShowKeypad} setAmountFocused={setAmountFocused} scrollViewRef={scrollViewRef} amountFocused={amountFocused} amountStr={amountStr} type={type} amountDisplay={amountDisplay} showKeypad={showKeypad} cursorOpacity={cursorOpacity} hasMathOperator={hasMathOperator} evaluatedAmount={evaluatedAmount} handleEvaluateExpression={handleEvaluateExpression} formErrors={formErrors} />
+    <TransactionAmountField
+      setShowKeypad={setShowKeypad}
+      setAmountFocused={setAmountFocused}
+      scrollViewRef={scrollViewRef}
+      amountFocused={amountFocused}
+      amountStr={amountStr}
+      amountInputRef={amountInputRef}
+      amountSelection={amountSelection}
+      handleAmountSelectionChange={handleAmountSelectionChange}
+      type={type}
+      amountDisplay={amountDisplay}
+      showKeypad={showKeypad}
+      cursorOpacity={cursorOpacity}
+      hasMathOperator={hasMathOperator}
+      evaluatedAmount={evaluatedAmount}
+      handleEvaluateExpression={handleEvaluateExpression}
+      formErrors={formErrors}
+    />
 
     {type !== "transfer" ? (
       <>

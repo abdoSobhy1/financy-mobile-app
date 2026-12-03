@@ -27,6 +27,7 @@ class MainApplication : Application(), ReactApplication {
           add(VoicePlayerPackage())
           add(NotificationAccessPackage())
           add(LiveOverlayPackage())
+          add(HapticsPackage())
         }
     )
   }

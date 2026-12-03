@@ -109,7 +109,7 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
     ? categoryPalette.green.dark
     : categoryPalette.green.light;
 
-  const drawerBg = isDark ? "#000000" : colors.background;
+  const drawerBg = isDark ? "#000000" : colors.surfaceVariant;
 
   return (
     <View

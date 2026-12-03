@@ -1,12 +1,97 @@
-import { useEffect, useRef, useState } from "react";
-import { Animated, Easing } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Animated, Easing, type TextInput } from "react-native";
 import {
   addMoney,
   arabicToWesternDigits,
   formatMoneyInput,
   normalizeMoney,
   subtractMoney,
+  triggerHaptic,
 } from "../../../shared/utils";
+
+export interface AmountSelection {
+  start: number;
+  end: number;
+}
+
+const MATH_OPERATORS = ["+", "-", "*", "/"];
+
+function clampSelection(sel: AmountSelection, len: number): AmountSelection {
+  const start = Math.max(0, Math.min(sel.start, len));
+  const end = Math.max(start, Math.min(sel.end, len));
+  return { start, end };
+}
+
+/**
+ * Pure cursor-aware insert helper for CustomKeypad.
+ * Inserts digits/decimal/operators at the exact cursor position (or replaces
+ * the selected range) instead of always appending at the end.
+ */
+export function applyKeypadInsert(
+  prev: string,
+  selection: AmountSelection,
+  key: string,
+): { value: string; cursor: number } {
+  const { start, end } = clampSelection(selection, prev.length);
+  const before = prev.slice(0, start);
+  const after = prev.slice(end);
+  const isOp = MATH_OPERATORS.includes(key);
+
+  if (isOp) {
+    if (!before) {
+      return { value: prev, cursor: start };
+    }
+    const lastBefore = before.slice(-1);
+    if (MATH_OPERATORS.includes(lastBefore) || lastBefore === ".") {
+      const next = before.slice(0, -1) + key + after;
+      return { value: next, cursor: before.length };
+    }
+    const firstAfter = after.slice(0, 1);
+    if (MATH_OPERATORS.includes(firstAfter)) {
+      const next = before + key + after.slice(1);
+      return { value: next, cursor: before.length + 1 };
+    }
+    return { value: before + key + after, cursor: before.length + 1 };
+  }
+
+  if (key === ".") {
+    const leftMatch = before.match(/[^+\-*/]*$/);
+    const rightMatch = after.match(/^[^+\-*/]*/);
+    const leftPart = leftMatch ? leftMatch[0] : "";
+    const rightPart = rightMatch ? rightMatch[0] : "";
+    if ((leftPart + rightPart).includes(".")) {
+      return { value: prev, cursor: start };
+    }
+    if (!leftPart) {
+      return { value: before + "0." + after, cursor: before.length + 2 };
+    }
+    return { value: before + "." + after, cursor: before.length + 1 };
+  }
+
+  return { value: before + key + after, cursor: before.length + key.length };
+}
+
+/**
+ * Pure cursor-aware backspace helper for CustomKeypad.
+ * Deletes the selected range if non-empty, or the single character immediately
+ * before the cursor without touching digits after the cursor.
+ */
+export function applyKeypadBackspace(
+  prev: string,
+  selection: AmountSelection,
+): { value: string; cursor: number } {
+  const { start, end } = clampSelection(selection, prev.length);
+  if (end > start) {
+    return { value: prev.slice(0, start) + prev.slice(end), cursor: start };
+  }
+  if (start === 0) {
+    return { value: prev, cursor: 0 };
+  }
+  return {
+    value: prev.slice(0, start - 1) + prev.slice(start),
+    cursor: start - 1,
+  };
+}
 
 export const KEYPAD_HEIGHT = 350;
 
@@ -99,10 +184,16 @@ export function useCalculatorKeypad({
   initialFocus = true,
   onClearAmountError,
 }: UseCalculatorKeypadOptions = {}) {
-  const [amountStr, setAmountStr] = useState("");
+  const [amountStr, setAmountStrState] = useState("");
+  const [selection, setSelectionState] = useState<AmountSelection>({ start: 0, end: 0 });
   const [showKeypad, setShowKeypad] = useState<boolean>(initialFocus);
   const [isKeypadMounted, setIsKeypadMounted] = useState<boolean>(initialFocus);
   const [amountFocused, setAmountFocused] = useState<boolean>(initialFocus);
+
+  const amountStrRef = useRef("");
+  const selectionRef = useRef<AmountSelection>({ start: 0, end: 0 });
+  const pendingProgrammaticSelRef = useRef<{ sel: AmountSelection; ts: number } | null>(null);
+  const amountInputRef = useRef<TextInput>(null);
 
   const keypadTranslateY = useRef(
     new Animated.Value(initialFocus ? 0 : KEYPAD_HEIGHT),
@@ -113,12 +204,61 @@ export function useCalculatorKeypad({
   const cursorOpacity = useRef(new Animated.Value(1)).current;
   const showKeypadRef = useRef(showKeypad);
 
+  const commitAmountAndCursor = useCallback((nextValue: string, nextCursor: number) => {
+    const clampedPos = Math.max(0, Math.min(nextCursor, nextValue.length));
+    const nextSel = { start: clampedPos, end: clampedPos };
+    amountStrRef.current = nextValue;
+    selectionRef.current = nextSel;
+    pendingProgrammaticSelRef.current = { sel: nextSel, ts: Date.now() };
+    setAmountStrState(nextValue);
+    setSelectionState(nextSel);
+  }, []);
+
+  const setAmountStr = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      const resolved =
+        typeof next === "function" ? next(amountStrRef.current) : next;
+      commitAmountAndCursor(resolved, resolved.length);
+    },
+    [commitAmountAndCursor],
+  );
+
+  const handleAmountSelectionChange = useCallback((nextSel: AmountSelection) => {
+    const clamped = clampSelection(nextSel, amountStrRef.current.length);
+    const pending = pendingProgrammaticSelRef.current;
+    if (pending) {
+      const age = Date.now() - pending.ts;
+      if (clamped.start === pending.sel.start && clamped.end === pending.sel.end) {
+        pendingProgrammaticSelRef.current = null;
+        return;
+      }
+      if (age < 90) {
+        // Ignore stale Android selection callback emitted while new text/selection is committing
+        return;
+      }
+      pendingProgrammaticSelRef.current = null;
+    }
+
+    const prev = selectionRef.current;
+    if (prev.start === clamped.start && prev.end === clamped.end) {
+      return;
+    }
+    selectionRef.current = clamped;
+    setSelectionState(clamped);
+    if (showKeypadRef.current) {
+      triggerHaptic("tick");
+    }
+  }, []);
+
   useEffect(() => {
     showKeypadRef.current = showKeypad;
   }, [showKeypad]);
 
   useEffect(() => {
     if (showKeypad) {
+      const focusTimer = setTimeout(() => {
+        amountInputRef.current?.focus();
+      }, 30);
       const blinkAnimation = Animated.loop(
         Animated.sequence([
           Animated.timing(cursorOpacity, {
@@ -134,8 +274,12 @@ export function useCalculatorKeypad({
         ]),
       );
       blinkAnimation.start();
-      return () => blinkAnimation.stop();
+      return () => {
+        clearTimeout(focusTimer);
+        blinkAnimation.stop();
+      };
     } else {
+      amountInputRef.current?.blur();
       cursorOpacity.setValue(0);
     }
   }, [showKeypad, cursorOpacity]);
@@ -184,52 +328,54 @@ export function useCalculatorKeypad({
   const amountDisplay = amountStr
     ? amountStr.replace(/\*/g, "×").replace(/\//g, "÷")
     : "0.00";
+  const amountSelection = clampSelection(selection, amountStr.length);
 
-  const handleEvaluateExpression = () => {
-    if (!amountStr) return;
-    const result = evaluateMath(amountStr);
+  const handleEvaluateExpression = useCallback(() => {
+    const current = amountStrRef.current;
+    if (!current) return;
+    const result = evaluateMath(current);
     if (result > 0) {
-      setAmountStr(formatMoneyInput(result));
+      const formatted = formatMoneyInput(result);
+      commitAmountAndCursor(formatted, formatted.length);
     }
-  };
+  }, [commitAmountAndCursor]);
 
-  const handleKeypadPress = (key: string) => {
-    if (key === "=") {
-      handleEvaluateExpression();
-      return;
-    }
-    onClearAmountError?.();
-    setAmountStr((prev) => {
-      const isOp = ["+", "-", "*", "/"].includes(key);
-      if (isOp) {
-        if (!prev) return "";
-        const lastChar = prev.slice(-1);
-        if (["+", "-", "*", "/", "."].includes(lastChar)) {
-          return prev.slice(0, -1) + key;
-        }
+  const handleKeypadPress = useCallback(
+    (key: string) => {
+      if (key === "=") {
+        handleEvaluateExpression();
+        return;
       }
-      if (key === ".") {
-        const parts = prev.split(/[+\-*/]/);
-        const currentPart = parts[parts.length - 1] || "";
-        if (currentPart.includes(".")) return prev;
-        if (!currentPart) return prev + "0.";
-      }
-      return prev + key;
-    });
-  };
+      onClearAmountError?.();
+      const { value, cursor } = applyKeypadInsert(
+        amountStrRef.current,
+        selectionRef.current,
+        key,
+      );
+      commitAmountAndCursor(value, cursor);
+    },
+    [commitAmountAndCursor, handleEvaluateExpression, onClearAmountError],
+  );
 
-  const handleKeypadBackspace = () => {
-    setAmountStr((prev) => prev.slice(0, -1));
-  };
+  const handleKeypadBackspace = useCallback(() => {
+    const { value, cursor } = applyKeypadBackspace(
+      amountStrRef.current,
+      selectionRef.current,
+    );
+    commitAmountAndCursor(value, cursor);
+  }, [commitAmountAndCursor]);
 
-  const handleKeypadClear = () => {
-    setAmountStr("");
-  };
+  const handleKeypadClear = useCallback(() => {
+    commitAmountAndCursor("", 0);
+  }, [commitAmountAndCursor]);
 
   return {
     KEYPAD_HEIGHT,
     amountStr,
     setAmountStr,
+    amountInputRef,
+    amountSelection,
+    handleAmountSelectionChange,
     showKeypad,
     setShowKeypad,
     isKeypadMounted,

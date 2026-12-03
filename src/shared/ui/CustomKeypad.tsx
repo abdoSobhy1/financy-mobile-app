@@ -2,6 +2,7 @@ import React from "react";
 import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
 import { useAppTheme } from "../theme/ThemeProvider";
 import { Ionicons } from "@expo/vector-icons";
+import { triggerHaptic } from "../utils";
 
 interface CustomKeypadProps {
   onPress: (key: string) => void;
@@ -50,6 +51,7 @@ export const CustomKeypad: React.FC<CustomKeypadProps> = ({
           />
           <TouchableOpacity
             style={styles.closeBtn}
+            onPressIn={() => triggerHaptic("tick")}
             onPress={onClose}
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             activeOpacity={0.7}>
@@ -79,8 +81,12 @@ export const CustomKeypad: React.FC<CustomKeypadProps> = ({
                       : colors.surfaceVariant,
                   },
                 ]}
+                onPressIn={() => triggerHaptic(isBackspace ? "tick" : "key")}
                 onLongPress={() => {
-                  if (isBackspace && onClear) onClear();
+                  if (isBackspace && onClear) {
+                    triggerHaptic("medium");
+                    onClear();
+                  }
                 }}
                 onPress={() => {
                   if (isBackspace) onBackspace();
@@ -125,6 +131,7 @@ export const CustomKeypad: React.FC<CustomKeypadProps> = ({
                   borderColor: colors.outlineVariant,
                 },
               ]}
+              onPressIn={() => triggerHaptic("medium")}
               onPress={onClear}>
               <Text style={[styles.clearText, { color: colors.onSurfaceVariant }]}>
                 AC
@@ -137,6 +144,7 @@ export const CustomKeypad: React.FC<CustomKeypadProps> = ({
               styles.submitBtn,
               { backgroundColor: colors.primaryContainer },
             ]}
+            onPressIn={() => triggerHaptic("confirm")}
             onPress={() => {
               if (hasOperator && onEvaluate) {
                 onEvaluate();
