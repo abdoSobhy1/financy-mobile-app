@@ -63,7 +63,7 @@ export function AiChatBubble({
   const { colors, isDark, categoryPalette } = useAppTheme();
   const isUser = message.role === "user";
   const hasVoicePlayer = Boolean(
-    message.audioUri || message.isVoiceMessage || isStreamingVoice,
+    message.audioUri || message.isVoiceMessage || isStreamingVoice || isLoadingSpeech,
   );
 
   // User voice bubbles start with transcript collapsed; AI voice bubbles show transcript open (collapsible anytime)

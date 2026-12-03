@@ -73,6 +73,7 @@ import {
   DEFAULT_AI_VOICE_NAME,
   cancelVoiceRecording,
   createLiveVoiceStreamer,
+  getCachedAiReplyAudio,
   getCachedVoiceOptions,
   getCachedVoiceSampleKeys,
   getSelectedVoiceName,
@@ -81,6 +82,7 @@ import {
   pauseVoicePlayback,
   playVoiceFile,
   previewAiVoice,
+  removeCachedAiReplyAudio,
   resumeVoicePlayback,
   saveSelectedVoiceName,
   saveVoiceReplyPreference,
@@ -562,19 +564,41 @@ export function useAiChatScreen() {
       updater: (msg: AiChatMessage) => AiChatMessage,
       persist = false,
     ) => {
-      if (activeSessionRef.current.id !== sessionId) return;
-      const updatedMessages = activeSessionRef.current.messages.map((m) =>
-        m.id === messageId ? updater(m) : m,
-      );
-      const updatedSession: AiChatSession = {
-        ...activeSessionRef.current,
-        updatedAt: new Date().toISOString(),
-        messages: updatedMessages,
-      };
-      setActiveSession(updatedSession);
+      if (activeSessionRef.current.id === sessionId) {
+        const updatedMessages = activeSessionRef.current.messages.map((m) =>
+          m.id === messageId ? updater(m) : m,
+        );
+        const updatedSession: AiChatSession = {
+          ...activeSessionRef.current,
+          updatedAt: new Date().toISOString(),
+          messages: updatedMessages,
+        };
+        setActiveSession(updatedSession);
+        if (persist) {
+          saveAiChatSession(updatedSession)
+            .then((list) => setSessions(list))
+            .catch(() => {});
+        }
+        return;
+      }
+
+      // If the user switched sessions while audio finished caching, still persist it to storage!
       if (persist) {
-        saveAiChatSession(updatedSession)
-          .then((list) => setSessions(list))
+        getAiChatSessions()
+          .then((all) => {
+            const target = all.find((s) => s.id === sessionId);
+            if (!target) return;
+            const updatedSession: AiChatSession = {
+              ...target,
+              updatedAt: new Date().toISOString(),
+              messages: target.messages.map((m) =>
+                m.id === messageId ? updater(m) : m,
+              ),
+            };
+            return saveAiChatSession(updatedSession).then((list) =>
+              setSessions(list),
+            );
+          })
           .catch(() => {});
       }
     },
@@ -701,7 +725,9 @@ export function useAiChatScreen() {
         return;
       }
 
-      // If this message has a saved audio file -> play from start!
+      const sessionId = activeSessionRef.current.id;
+
+      // If this message already has a saved audio file -> play immediately (zero regeneration!)
       if (message.audioUri) {
         await handleStopSpeaking();
         try {
@@ -712,19 +738,63 @@ export function useAiChatScreen() {
           setPlaybackDurationMs(
             started.durationMs || message.audioDurationMs || 0,
           );
-        } catch (err: any) {
-          showError(err?.message || "Could not play voice recording.");
+          return;
+        } catch {
+          // Stale or deleted file on disk -> clear stale entry and regenerate cleanly below
+          await removeCachedAiReplyAudio(
+            message.text,
+            selectedVoiceNameRef.current,
+          ).catch(() => {});
+          updateSessionMessage(
+            sessionId,
+            message.id,
+            (m) => ({ ...m, audioUri: undefined, audioDurationMs: undefined }),
+            true,
+          );
         }
-        return;
       }
 
-      // Otherwise (text-only assistant bubble): synthesize progressively & persist as seekable WAV!
+      // Check persistent disk TTS cache by text + voice BEFORE calling Gemini TTS!
+      const cachedDisk = await getCachedAiReplyAudio(
+        message.text,
+        selectedVoiceNameRef.current,
+      ).catch(() => null);
+      if (cachedDisk?.uri) {
+        await handleStopSpeaking();
+        try {
+          const started = await playVoiceFile(cachedDisk.uri, 0);
+          const durationMs = started.durationMs || cachedDisk.durationMs || 0;
+          updateSessionMessage(
+            sessionId,
+            message.id,
+            (m) => ({
+              ...m,
+              audioUri: cachedDisk.uri,
+              audioDurationMs: durationMs,
+              isVoiceMessage: true,
+            }),
+            true,
+          );
+          setPlayingMessageId(message.id);
+          setPausedMessageId(null);
+          setPlaybackPositionMs(started.positionMs);
+          setPlaybackDurationMs(durationMs);
+          return;
+        } catch {
+          await removeCachedAiReplyAudio(
+            message.text,
+            selectedVoiceNameRef.current,
+          ).catch(() => {});
+        }
+      }
+
+      // Otherwise (first time playing): synthesize progressively & persist as seekable cached WAV!
       const myToken = ++speechTokenRef.current;
       await handleStopSpeaking();
       speechTokenRef.current = myToken;
       setLoadingSpeechMessageId(message.id);
 
-      const sessionId = activeSessionRef.current.id;
+      let switchedToFilePlayer = false;
       try {
         await speakAiReplyProgressively(
           message.text,
@@ -752,10 +822,21 @@ export function useAiChatScreen() {
                 true,
               );
             },
+            onPlayCachedFileStarted: (started) => {
+              if (speechTokenRef.current === myToken) {
+                switchedToFilePlayer = true;
+                setLoadingSpeechMessageId(null);
+                setStreamingVoiceMessageId(null);
+                setPausedMessageId(null);
+                setPlayingMessageId(message.id);
+                setPlaybackPositionMs(started.positionMs);
+                setPlaybackDurationMs(started.durationMs);
+              }
+            },
           },
         );
       } finally {
-        if (speechTokenRef.current === myToken) {
+        if (speechTokenRef.current === myToken && !switchedToFilePlayer) {
           setLoadingSpeechMessageId(null);
           setStreamingVoiceMessageId(null);
         }

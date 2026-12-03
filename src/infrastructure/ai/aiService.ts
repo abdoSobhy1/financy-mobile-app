@@ -1654,10 +1654,6 @@ export async function synthesizeSpeechWithGemini(
       : language === "ar"
         ? "Kore"
         : "Aoede";
-  const ttsPrompt =
-    language === "ar"
-      ? `Read the following financial message aloud naturally in a warm, friendly Egyptian Arabic (العامية المصرية) accent with clear pronunciation and natural conversational pacing. Do NOT add any extra words:\n\n${cleanText}`
-      : `Read the following financial message aloud in a warm, clear, natural conversational tone. Do NOT add any extra words:\n\n${cleanText}`;
 
   if (config.provider === "gemini" && apiKey) {
     let lastDirectErr: Error | null = null;
@@ -1670,7 +1666,7 @@ export async function synthesizeSpeechWithGemini(
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            contents: [{ parts: [{ text: ttsPrompt }] }],
+            contents: [{ parts: [{ text: cleanText }] }],
             generationConfig: {
               responseModalities: ["AUDIO"],
               speechConfig: {

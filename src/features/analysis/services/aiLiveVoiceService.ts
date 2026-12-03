@@ -49,6 +49,7 @@ export interface LiveVoiceCallbacks {
   onTranscriptUpdate?: (turns: LiveTranscriptTurn[]) => void;
   onProposalCreated?: (proposal: AiProposedTransactionAction) => void;
   onMemorySaved?: (memory: AiMemoryItem) => void;
+  onUnexpectedClose?: () => void;
   onError?: (message: string) => void;
   onEnded?: (turns: LiveTranscriptTurn[]) => void;
 }
@@ -69,31 +70,64 @@ const LIVE_FINANCIAL_TOOLS = [
       {
         name: "searchTransactions",
         description:
-          "Search the user's real local financial transactions by keyword, category, type, wallet, or date range. Always call this BEFORE proposeUpdateTransaction or proposeDeleteTransaction to get the exact transactionId.",
+          "Search ALL of the user's real local transactions (expenses, incomes, AND transfers) across their entire history by keyword, category, wallet, type, period, or date range. Always call this for complete lists, older transactions, or BEFORE proposeUpdateTransaction / proposeDeleteTransaction to get the exact transactionId.",
         parameters: {
           type: "OBJECT",
           properties: {
-            query: { type: "STRING", description: "Search keyword in Arabic or English" },
-            category: { type: "STRING", description: "Category name filter" },
-            type: { type: "STRING", description: "expense, income, or transfer" },
-            startDate: { type: "STRING", description: "YYYY-MM-DD" },
-            endDate: { type: "STRING", description: "YYYY-MM-DD" },
-            limit: { type: "INTEGER", description: "Max items to return (default 15)" },
+            query: { type: "STRING", description: "Search keyword in Arabic or English (matches description, note, category, or wallet)" },
+            categoryName: { type: "STRING", description: "Category name filter" },
+            walletName: { type: "STRING", description: "Wallet/account name filter" },
+            type: { type: "STRING", description: "expense, income, transfer, or all" },
+            period: { type: "STRING", description: "Optional shorthand: today, yesterday, last_7_days, last_30_days, this_month, last_month, last_3_months, or all_time" },
+            fromDate: { type: "STRING", description: "Start date YYYY-MM-DD" },
+            toDate: { type: "STRING", description: "End date YYYY-MM-DD" },
+            sortBy: { type: "STRING", description: "date (newest first) or amount (largest first)" },
+            limit: { type: "INTEGER", description: "Max items to return (default 25, max 60)" },
           },
         },
       },
       {
         name: "getCategoryBreakdown",
         description:
-          "Get exact spending or income totals grouped by category for a period.",
+          "Get exact spending or income totals grouped by category for any period or date range across ALL transactions.",
         parameters: {
           type: "OBJECT",
           properties: {
             period: {
               type: "STRING",
-              description: "this_month, last_month, last_3_months, last_7_days, today, or all_time",
+              description: "today, yesterday, last_7_days, last_30_days, this_month, last_month, last_3_months, or all_time",
             },
+            fromDate: { type: "STRING", description: "Optional start date YYYY-MM-DD" },
+            toDate: { type: "STRING", description: "Optional end date YYYY-MM-DD" },
             type: { type: "STRING", description: "expense or income" },
+          },
+        },
+      },
+      {
+        name: "comparePeriods",
+        description:
+          "Compare income, expenses, and net cash flow between two date ranges (optionally filtered by category).",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            periodAStart: { type: "STRING", description: "Period A start YYYY-MM-DD" },
+            periodAEnd: { type: "STRING", description: "Period A end YYYY-MM-DD" },
+            periodBStart: { type: "STRING", description: "Period B start YYYY-MM-DD" },
+            periodBEnd: { type: "STRING", description: "Period B end YYYY-MM-DD" },
+            categoryName: { type: "STRING", description: "Optional category name filter" },
+          },
+          required: ["periodAStart", "periodAEnd", "periodBStart", "periodBEnd"],
+        },
+      },
+      {
+        name: "getMonthlyTrend",
+        description:
+          "Get month-by-month income, expenses, and net trend for the last N months (1 to 12).",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            months: { type: "INTEGER", description: "Number of months (1-12, default 6)" },
+            categoryName: { type: "STRING", description: "Optional category name filter" },
           },
         },
       },
@@ -215,21 +249,45 @@ function buildLiveSystemInstruction(
     .map((m) => `- [${m.category}] ${m.content}`)
     .join("\n");
 
+  const catNameById = new Map(
+    dataset.categories.filter((c) => c && !c.deleted).map((c) => [c.id, c.name]),
+  );
+  const walletNameById = new Map(
+    dataset.wallets.filter((w) => w && !w.deleted).map((w) => [w.id, w.name]),
+  );
+  const allActiveTx = dataset.transactions
+    .filter((t) => t && !t.deleted)
+    .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+
+  const recentTxLines = allActiveTx
+    .slice(0, 25)
+    .map((t) => {
+      const d = (t.date || "").slice(0, 10);
+      const cat = t.categoryId ? catNameById.get(t.categoryId) || "" : t.type === "transfer" ? "Transfer" : "";
+      const wal = t.accountId ? walletNameById.get(t.accountId) || "" : "";
+      const toWal = t.toAccountId ? walletNameById.get(t.toAccountId) || "" : "";
+      const route = toWal ? `${wal}->${toWal}` : wal;
+      const desc = (t.description || "").replace(/\s+/g, " ").trim().slice(0, 40);
+      return `${d}|${t.type}|${t.amount}|${desc}${cat ? `|${cat}` : ""}${route ? `|${route}` : ""}`;
+    })
+    .join("\n");
+
   const priorBlock = previousTurns
     .filter((t) => t.text && t.text.trim())
-    .slice(-10)
+    .slice(-24)
     .map((t) => `${t.role === "user" ? "User" : "Assistant"}: ${t.text.trim()}`)
     .join("\n");
 
   return [
     "You are Financy AI in Live Voice Mode — a warm, ultra-responsive personal finance coach speaking directly with the user.",
+    "CONVERSATION CONTINUITY (CRITICAL): Keep track of the full conversation thread across every turn! Never forget what the user just asked, which transaction/wallet/period you were discussing, or follow-up pronouns ('دول', 'دي', 'تاني', 'غيرها', 'وإيه تاني').",
     "LANGUAGE & DIALECT (CRITICAL): The user primarily speaks Egyptian Arabic (ar-EG / العامية المصرية), often mixing everyday Egyptian slang with English tech/finance words (like InstaPay, ATM, Uber, Talabat, InDrive, DiDi, Telda, Klivvr, valU, Fawry, Meeza, Vodafone Cash, Cash, Debit, Credit, Budget, Wallet). Always interpret ambiguous Arabic speech in natural Egyptian Arabic context first — NEVER misinterpret Egyptian Arabic as MSA, Gulf Arabic, or unrelated English words.",
     "EGYPTIAN FINANCE VOCABULARY: Understand Egyptian spoken numbers & finance phrases accurately (e.g., مية=100, ميتين=200, خمسمية=500, ألفين=2000, صرفت/دفعت/اشتريت=expense, قبضت/دخلّي/مرتب=income, سحبت من الـ ATM / حوّلت=transfer, عدّل/زوّد/قلّل=update, امسح/شيل/الغي=delete). Match wallet and category names flexibly to the user's real WALLETS and CATEGORIES below.",
     "NOISE & CLARITY: If background noise makes a spoken amount, wallet, or merchant genuinely unclear, ask one super short Egyptian Arabic confirmation question (e.g., 'قصدك 500 جنيه ولا 50؟') instead of guessing wrong.",
     "VOICE STYLE: Reply in warm, natural Egyptian Arabic (العامية المصرية) when the user speaks Arabic, or English when they speak English. Keep answers concise and conversational (1-3 crisp sentences) unless asked for a breakdown. NEVER speak internal transaction IDs, database keys, JSON, markdown asterisks, or code aloud.",
     `CURRENCY: ${currencyRule}`,
-    "READ & WRITE CAPABILITIES:",
-    "- Use searchTransactions, getCategoryBreakdown, getBudgetAndDebtDetails to read real data before answering.",
+    `FULL DATABASE ACCESS: The user has ${allActiveTx.length} total active transactions in Financy (the 25 most recent are listed below for instant reference). Whenever the user asks about totals, all transactions in a period, a specific category/wallet, or older records beyond those 25, ALWAYS call searchTransactions, getCategoryBreakdown, comparePeriods, getMonthlyTrend, or getBudgetAndDebtDetails first — NEVER guess or say you cannot see older transactions!`,
+    "WRITE CAPABILITIES:",
     "- When the user asks to ADD, UPDATE, or DELETE a transaction (or transfer between wallets), call proposeAddTransaction, proposeUpdateTransaction, or proposeDeleteTransaction so a confirmation card appears on screen. Never claim it's saved until the user taps Confirm!",
     "- For UPDATE or DELETE, ALWAYS call searchTransactions first to find the exact transactionId (pick newest matching record if ambiguous, or ask to clarify). Never read the transactionId aloud!",
     "- Use saveMemory when the user shares a lasting rule, wallet preference, or savings goal.",
@@ -238,9 +296,10 @@ function buildLiveSystemInstruction(
     allCategories ? `CATEGORIES: ${allCategories}` : "",
     topCategories ? `TOP CATEGORIES: ${topCategories}` : "",
     budgets ? `BUDGETS: ${budgets}` : "",
+    recentTxLines ? `RECENT TRANSACTIONS (newest 25 of ${allActiveTx.length}):\n${recentTxLines}` : "",
     memoryBlock ? `USER MEMORIES:\n${memoryBlock}` : "",
     priorBlock
-      ? `RESUMED CALL CONTEXT (continue naturally from here without repeating everything):\n${priorBlock}`
+      ? `CONVERSATION HISTORY SO FAR (maintain full continuity with these turns without repeating yourself):\n${priorBlock}`
       : "",
   ]
     .filter(Boolean)
@@ -708,9 +767,13 @@ export class AiLiveVoiceController {
       }
 
       try {
+        const effectiveArgs =
+          toolName === "searchTransactions"
+            ? { includeTransfers: true, ...args }
+            : args;
         const result = executeFinancialQuery(this.dataset, {
           tool: toolName as FinancialQueryToolName,
-          args,
+          args: effectiveArgs,
         });
         functionResponses.push({
           id: call.id,
@@ -1036,7 +1099,11 @@ export class AiLiveVoiceController {
             }
             case "closed":
               if (!this.isClosed) {
-                void this.stop(true);
+                if (this.callbacks?.onUnexpectedClose) {
+                  this.callbacks.onUnexpectedClose();
+                } else {
+                  void this.stop(true);
+                }
               }
               break;
           }

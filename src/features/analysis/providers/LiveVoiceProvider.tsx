@@ -220,6 +220,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const appStateRef = useRef<string>(AppState.currentState || "active");
   const lastActivityAtRef = useRef<number>(Date.now());
   const lastOverlaySyncMsRef = useRef<number>(0);
+  const autoReconnectTimestampsRef = useRef<number[]>([]);
 
   const currency = settingsData?.currency || getActiveCurrency();
   const billingPeriodStartDay = settingsData?.billingPeriodStartDay || 1;
@@ -442,6 +443,20 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               touchActivity();
               params.onMemorySaved?.(savedMemory);
               showSuccess("Saved to AI Memory");
+            },
+            onUnexpectedClose: () => {
+              if (!isActiveRef.current || statusRef.current === "paused") return;
+              const now = Date.now();
+              autoReconnectTimestampsRef.current = autoReconnectTimestampsRef.current.filter(
+                (ts) => now - ts < 60_000,
+              );
+              if (autoReconnectTimestampsRef.current.length < 2 && lastParamsRef.current) {
+                autoReconnectTimestampsRef.current.push(now);
+                void connectSession(lastParamsRef.current, transcriptTurnsRef.current);
+              } else {
+                setStatus("error");
+                setErrorMessage("Live connection dropped. Tap Retry to resume with full context.");
+              }
             },
             onError: (msg) => setErrorMessage(msg),
           },

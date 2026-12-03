@@ -705,6 +705,34 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun saveAudioBase64ToFile(
+    base64Audio: String,
+    fileName: String,
+    promise: Promise
+  ) {
+    try {
+      val audioBytes = Base64.decode(base64Audio, Base64.DEFAULT)
+      if (audioBytes.isEmpty()) {
+        promise.reject("ERR_EMPTY_AUDIO", "Empty audio payload.")
+        return
+      }
+      val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        .ifEmpty { "ai_reply_${System.currentTimeMillis()}.wav" }
+      val outFile = File(getVoiceStorageDir(), safeName)
+      FileOutputStream(outFile).use { fos ->
+        fos.write(audioBytes)
+      }
+      val durationMs = readDurationMs(outFile, 3000L).toDouble()
+      val result = Arguments.createMap()
+      result.putString("uri", "file://${outFile.absolutePath}")
+      result.putDouble("durationMs", durationMs)
+      promise.resolve(result)
+    } catch (e: Exception) {
+      promise.reject("ERR_SAVE_AUDIO", e)
+    }
+  }
+
+  @ReactMethod
   fun playAudioBase64(base64Audio: String, extension: String, promise: Promise) {
     stopPlaybackInternal()
     try {

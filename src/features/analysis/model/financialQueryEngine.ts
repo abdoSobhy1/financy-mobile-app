@@ -91,7 +91,10 @@ function normalizeSearchText(value: string): string {
     .replace(/ى/g, "ي");
 }
 
-function getEligibleTransactions(dataset: FinancialQueryDataset): Transaction[] {
+function getEligibleTransactions(
+  dataset: FinancialQueryDataset,
+  includeTransfers = false,
+): Transaction[] {
   const activeWallets = dataset.wallets.filter((w) => !w.deleted && !w.archived);
   const secretWalletIds = new Set(
     activeWallets.filter((w) => isSecretWallet(w)).map((w) => w.id),
@@ -99,7 +102,10 @@ function getEligibleTransactions(dataset: FinancialQueryDataset): Transaction[] 
 
   return dataset.transactions.filter((tx) => {
     if (tx.deleted) return false;
-    if (isWalletRelatedTransaction(tx)) return false;
+    if (!includeTransfers && isWalletRelatedTransaction(tx)) return false;
+    if (includeTransfers && tx.type !== "transfer" && isWalletRelatedTransaction(tx)) {
+      return false;
+    }
     if (
       !dataset.includeSecretVaults &&
       !tx.budgetId &&
@@ -109,6 +115,64 @@ function getEligibleTransactions(dataset: FinancialQueryDataset): Transaction[] 
     }
     return true;
   });
+}
+
+function resolvePeriodShorthand(
+  period: unknown,
+  refDate: Date,
+  billingPeriodStartDay = 1,
+): { fromDate?: string; toDate?: string } {
+  const p = typeof period === "string" ? period.toLowerCase().trim() : "";
+  if (!p || p === "all_time" || p === "all") return {};
+  const todayStr = format(refDate, "yyyy-MM-dd");
+  if (p === "today") {
+    return { fromDate: todayStr, toDate: todayStr };
+  }
+  if (p === "yesterday") {
+    const yStr = format(subDays(refDate, 1), "yyyy-MM-dd");
+    return { fromDate: yStr, toDate: yStr };
+  }
+  if (p === "last_7_days" || p === "this_week") {
+    return { fromDate: format(subDays(refDate, 6), "yyyy-MM-dd"), toDate: todayStr };
+  }
+  if (p === "last_30_days") {
+    return { fromDate: format(subDays(refDate, 29), "yyyy-MM-dd"), toDate: todayStr };
+  }
+  if (p === "this_month" || p === "current_month") {
+    if (billingPeriodStartDay > 1) {
+      const cycle = getDateRangeForBillingPeriod(billingPeriodStartDay, refDate);
+      return {
+        fromDate: format(cycle.start, "yyyy-MM-dd"),
+        toDate: format(cycle.end, "yyyy-MM-dd"),
+      };
+    }
+    return {
+      fromDate: format(startOfMonth(refDate), "yyyy-MM-dd"),
+      toDate: format(endOfMonth(refDate), "yyyy-MM-dd"),
+    };
+  }
+  if (p === "last_month" || p === "previous_month") {
+    if (billingPeriodStartDay > 1) {
+      const current = getDateRangeForBillingPeriod(billingPeriodStartDay, refDate);
+      const prev = getDateRangeForBillingPeriod(billingPeriodStartDay, subDays(current.start, 1));
+      return {
+        fromDate: format(prev.start, "yyyy-MM-dd"),
+        toDate: format(prev.end, "yyyy-MM-dd"),
+      };
+    }
+    const prevMonth = subMonths(refDate, 1);
+    return {
+      fromDate: format(startOfMonth(prevMonth), "yyyy-MM-dd"),
+      toDate: format(endOfMonth(prevMonth), "yyyy-MM-dd"),
+    };
+  }
+  if (p === "last_3_months") {
+    return {
+      fromDate: format(startOfMonth(subMonths(refDate, 2)), "yyyy-MM-dd"),
+      toDate: todayStr,
+    };
+  }
+  return {};
 }
 
 function getCategoryMap(categories: Category[]): Map<string, Category> {
@@ -155,26 +219,59 @@ export function executeFinancialQuery(
   const budgetMap = new Map(
     dataset.budgets.filter((b) => !b.deleted).map((b) => [b.id, b]),
   );
-  const eligible = getEligibleTransactions(dataset);
+  const walletMap = new Map(
+    dataset.wallets.filter((w) => !w.deleted).map((w) => [w.id, w]),
+  );
+  const eligible = getEligibleTransactions(dataset, false);
+  const eligibleWithTransfers = getEligibleTransactions(dataset, true);
   const refDate = dataset.referenceDate || new Date();
 
   switch (request.tool) {
     case "searchTransactions": {
       const query = typeof args.query === "string" ? args.query.trim() : "";
       const categoryName =
-        typeof args.categoryName === "string" ? args.categoryName.trim() : "";
+        typeof args.categoryName === "string"
+          ? args.categoryName.trim()
+          : typeof args.category === "string"
+            ? args.category.trim()
+            : "";
+      const walletFilter =
+        typeof args.walletName === "string"
+          ? args.walletName.trim()
+          : typeof args.wallet === "string"
+            ? args.wallet.trim()
+            : "";
       const typeFilter =
-        args.type === "income" || args.type === "expense" ? args.type : "all";
+        args.type === "income" || args.type === "expense" || args.type === "transfer"
+          ? args.type
+          : "all";
+      const periodBounds = resolvePeriodShorthand(
+        args.period,
+        refDate,
+        dataset.billingPeriodStartDay || 1,
+      );
       const fromDate =
-        typeof args.fromDate === "string" ? args.fromDate : undefined;
-      const toDate = typeof args.toDate === "string" ? args.toDate : undefined;
+        typeof args.fromDate === "string" && args.fromDate.trim()
+          ? args.fromDate.trim()
+          : typeof args.startDate === "string" && args.startDate.trim()
+            ? args.startDate.trim()
+            : periodBounds.fromDate;
+      const toDate =
+        typeof args.toDate === "string" && args.toDate.trim()
+          ? args.toDate.trim()
+          : typeof args.endDate === "string" && args.endDate.trim()
+            ? args.endDate.trim()
+            : periodBounds.toDate;
+      const includeTransfers =
+        Boolean(args.includeTransfers) || typeFilter === "transfer";
       const limit = Math.min(
-        20,
-        Math.max(1, Number(args.limit) || 12),
+        60,
+        Math.max(1, Number(args.limit) || 25),
       );
       const sortBy = args.sortBy === "amount" ? "amount" : "date";
 
-      let matches = filterByDateBounds(eligible, fromDate, toDate);
+      const pool = includeTransfers ? eligibleWithTransfers : eligible;
+      let matches = filterByDateBounds(pool, fromDate, toDate);
 
       if (typeFilter !== "all") {
         matches = matches.filter((tx) => tx.type === typeFilter);
@@ -184,6 +281,18 @@ export function executeFinancialQuery(
           matchesCategoryName(tx, categoryMap, categoryName),
         );
       }
+      if (walletFilter) {
+        const wNeedle = normalizeSearchText(walletFilter);
+        matches = matches.filter((tx) => {
+          const srcName = normalizeSearchText(
+            (tx.accountId ? walletMap.get(tx.accountId)?.name : "") || "",
+          );
+          const dstName = normalizeSearchText(
+            (tx.toAccountId ? walletMap.get(tx.toAccountId)?.name : "") || "",
+          );
+          return srcName.includes(wNeedle) || dstName.includes(wNeedle);
+        });
+      }
       if (query) {
         const needle = normalizeSearchText(query);
         matches = matches.filter((tx) => {
@@ -192,10 +301,14 @@ export function executeFinancialQuery(
           const catName = tx.categoryId
             ? normalizeSearchText(categoryMap.get(tx.categoryId)?.name || "")
             : "";
+          const wName = tx.accountId
+            ? normalizeSearchText(walletMap.get(tx.accountId)?.name || "")
+            : "";
           return (
             desc.includes(needle) ||
             note.includes(needle) ||
-            catName.includes(needle)
+            catName.includes(needle) ||
+            wName.includes(needle)
           );
         });
       }
@@ -216,23 +329,31 @@ export function executeFinancialQuery(
         data: {
           currency: dataset.currency,
           sortedOrder: sortBy === "amount" ? "largest_first" : "newest_first",
+          totalTransactionsInDatabase: pool.length,
           matchCount: matches.length,
+          returnedCount: Math.min(limit, sorted.length),
+          hasMore: sorted.length > limit,
           totalAmount,
           averageAmount: avgAmount,
           maxAmount: amounts.length > 0 ? normalizeMoney(Math.max(...amounts)) : 0,
           minAmount: amounts.length > 0 ? normalizeMoney(Math.min(...amounts)) : 0,
           transactions: sorted.slice(0, limit).map((tx) => {
             const localTime = formatLocalTimeKey(tx.date);
+            const walletName = tx.accountId ? walletMap.get(tx.accountId)?.name : undefined;
+            const toWalletName = tx.toAccountId ? walletMap.get(tx.toAccountId)?.name : undefined;
             return {
               id: tx.id,
               date: formatLocalDateKey(tx.date),
               ...(localTime ? { time: localTime } : {}),
               type: tx.type,
               amount: normalizeMoney(tx.amount),
-              description: (tx.description || "").slice(0, 60),
+              description: (tx.description || "").slice(0, 70),
               category:
                 (tx.categoryId ? categoryMap.get(tx.categoryId)?.name : undefined) ??
-                "Uncategorized",
+                (tx.type === "transfer" ? "Transfer" : "Uncategorized"),
+              ...(walletName ? { wallet: walletName } : {}),
+              ...(toWalletName ? { toWallet: toWalletName } : {}),
+              ...(tx.note ? { note: tx.note.slice(0, 60) } : {}),
               ...(tx.budgetId && budgetMap.get(tx.budgetId)?.name
                 ? { budget: budgetMap.get(tx.budgetId)!.name }
                 : {}),
@@ -243,9 +364,23 @@ export function executeFinancialQuery(
     }
 
     case "getCategoryBreakdown": {
+      const periodBounds = resolvePeriodShorthand(
+        args.period,
+        refDate,
+        dataset.billingPeriodStartDay || 1,
+      );
       const fromDate =
-        typeof args.fromDate === "string" ? args.fromDate : undefined;
-      const toDate = typeof args.toDate === "string" ? args.toDate : undefined;
+        typeof args.fromDate === "string" && args.fromDate.trim()
+          ? args.fromDate.trim()
+          : typeof args.startDate === "string" && args.startDate.trim()
+            ? args.startDate.trim()
+            : periodBounds.fromDate;
+      const toDate =
+        typeof args.toDate === "string" && args.toDate.trim()
+          ? args.toDate.trim()
+          : typeof args.endDate === "string" && args.endDate.trim()
+            ? args.endDate.trim()
+            : periodBounds.toDate;
       const typeFilter = args.type === "income" ? "income" : "expense";
 
       const matches = filterByDateBounds(eligible, fromDate, toDate).filter(

@@ -12,6 +12,8 @@ const VOICE_NAME_PREF_KEY = "@financy_ai_voice_name_v1";
 const VOICE_CATALOG_CACHE_KEY = "@financy_ai_voice_catalog_v2";
 const VOICE_CATALOG_LAST_CHECK_KEY = "@financy_ai_voice_catalog_checked_at_v2";
 const VOICE_SAMPLE_CACHE_KEY = "@financy_ai_voice_sample_cache_v1";
+const VOICE_REPLY_CACHE_KEY = "@financy_ai_tts_reply_cache_v1";
+const MAX_CACHED_REPLY_ENTRIES = 80;
 const VOICE_CATALOG_CHECK_TTL_MS = 7 * 24 * 60 * 60 * 1000; // Check once per week
 
 interface CachedVoiceSampleEntry {
@@ -65,6 +67,10 @@ interface NativeVoicePlayer {
   savePcmChunksToWav: (
     chunks: string[],
     sampleRate: number,
+    fileName: string,
+  ) => Promise<{ uri: string; durationMs: number }>;
+  saveAudioBase64ToFile?: (
+    base64Audio: string,
     fileName: string,
   ) => Promise<{ uri: string; durationMs: number }>;
   playAudioBase64: (base64Audio: string, extension: string) => Promise<boolean>;
@@ -292,6 +298,97 @@ async function writeVoiceSampleCache(
 export async function getCachedVoiceSampleKeys(): Promise<string[]> {
   const cache = await readVoiceSampleCache();
   return Object.keys(cache);
+}
+
+function hashSpeechCacheText(text: string): string {
+  // Deterministic 53-bit FNV-1a-style hash for compact disk cache keys
+  let h1 = 0x811c9dc5;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193);
+    h2 = Math.imul(h2 ^ ch, 0x5bd1e995);
+  }
+  return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}
+
+function buildReplyAudioCacheKey(rawText: string, voiceName?: string): string | null {
+  const clean = stripMarkdownForSpeech(rawText);
+  if (!clean) return null;
+  const safeVoice = (voiceName || DEFAULT_AI_VOICE_NAME).toLowerCase().trim();
+  return `${safeVoice}:${hashSpeechCacheText(clean)}`;
+}
+
+async function readReplyAudioCache(): Promise<Record<string, CachedVoiceSampleEntry>> {
+  try {
+    const raw = await AsyncStorage.getItem(VOICE_REPLY_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, CachedVoiceSampleEntry>;
+    }
+  } catch {
+  }
+  return {};
+}
+
+async function writeReplyAudioCache(
+  cache: Record<string, CachedVoiceSampleEntry>,
+): Promise<void> {
+  try {
+    const entries = Object.entries(cache);
+    if (entries.length > MAX_CACHED_REPLY_ENTRIES) {
+      entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+      const trimmed = Object.fromEntries(entries.slice(0, MAX_CACHED_REPLY_ENTRIES));
+      await AsyncStorage.setItem(VOICE_REPLY_CACHE_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    await AsyncStorage.setItem(VOICE_REPLY_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+  }
+}
+
+export async function getCachedAiReplyAudio(
+  rawText: string,
+  voiceName?: string,
+): Promise<{ uri: string; durationMs: number } | null> {
+  const key = buildReplyAudioCacheKey(rawText, voiceName);
+  if (!key) return null;
+  const cache = await readReplyAudioCache();
+  const entry = cache[key];
+  if (entry?.uri) {
+    return { uri: entry.uri, durationMs: entry.durationMs || 0 };
+  }
+  return null;
+}
+
+export async function saveCachedAiReplyAudio(
+  rawText: string,
+  voiceName: string | undefined,
+  saved: { uri: string; durationMs: number },
+): Promise<void> {
+  const key = buildReplyAudioCacheKey(rawText, voiceName);
+  if (!key || !saved?.uri) return;
+  const cache = await readReplyAudioCache();
+  cache[key] = {
+    uri: saved.uri,
+    durationMs: saved.durationMs || 0,
+    updatedAt: Date.now(),
+  };
+  await writeReplyAudioCache(cache);
+}
+
+export async function removeCachedAiReplyAudio(
+  rawText: string,
+  voiceName?: string,
+): Promise<void> {
+  const key = buildReplyAudioCacheKey(rawText, voiceName);
+  if (!key) return;
+  const cache = await readReplyAudioCache();
+  if (cache[key]) {
+    delete cache[key];
+    await writeReplyAudioCache(cache);
+  }
 }
 
 async function waitForFilePlaybackToFinish(
@@ -529,11 +626,13 @@ export async function speakAiReplyProgressively(
     voiceName?: string;
     onChunkStarted?: (chunkIndex: number, totalChunks: number) => void;
     onAudioSaved?: (saved: { uri: string; durationMs: number }) => void;
+    onPlayCachedFileStarted?: (started: { uri: string; durationMs: number; positionMs: number }) => void;
     isCancelled?: () => boolean;
   },
 ): Promise<{
   engine: "gemini" | "device" | "none";
   savedAudio?: { uri: string; durationMs: number };
+  fromCache?: boolean;
 }> {
   const player = getVoicePlayer();
   if (!player) {
@@ -551,6 +650,30 @@ export async function speakAiReplyProgressively(
     language,
   );
   const isArabic = resolvedLang === "ar";
+  const resolvedVoice = options?.voiceName || DEFAULT_AI_VOICE_NAME;
+  const persistentFileName =
+    options?.fileName || `ai_tts_${hashSpeechCacheText(fullClean)}.wav`;
+
+  // 0. Check persistent disk TTS cache FIRST — instant playback, zero regeneration!
+  const cachedEntry = await getCachedAiReplyAudio(rawText, resolvedVoice);
+  if (cachedEntry?.uri) {
+    try {
+      const started = await player.playFile(cachedEntry.uri, 0);
+      const normalizedSaved = {
+        uri: cachedEntry.uri,
+        durationMs: started.durationMs || cachedEntry.durationMs || 0,
+      };
+      options?.onAudioSaved?.(normalizedSaved);
+      options?.onPlayCachedFileStarted?.({
+        uri: cachedEntry.uri,
+        durationMs: normalizedSaved.durationMs,
+        positionMs: started.positionMs || 0,
+      });
+      return { engine: "gemini", savedAudio: normalizedSaved, fromCache: true };
+    } catch {
+      await removeCachedAiReplyAudio(rawText, resolvedVoice);
+    }
+  }
 
   try {
     // Kick off prefetching of chunks (sliding window of 2 ahead) while playing chunk i immediately
@@ -563,7 +686,7 @@ export async function speakAiReplyProgressively(
       chunkPromises[index] = synthesizeSpeechWithGemini(
         chunks[index],
         resolvedLang,
-        options?.voiceName,
+        resolvedVoice,
       ).catch(() => null);
     };
 
@@ -571,24 +694,24 @@ export async function speakAiReplyProgressively(
     if (chunks.length > 1) startChunkFetch(1);
 
     const pcmChunks: string[] = [];
+    let firstNonPcmAudio: { base64: string; ext: string } | null = null;
     let sampleRate = 24000;
     let playedAnyGeminiChunk = false;
+    let playbackCancelled = false;
 
     for (let i = 0; i < chunks.length; i += 1) {
       if (options?.isCancelled?.()) {
-        return { engine: playedAnyGeminiChunk ? "gemini" : "none" };
+        playbackCancelled = true;
       }
-      // Prefetch next chunks while current one plays
+
+      // Even if user paused/stopped playback mid-way, keep fetching the remaining chunks silently
+      // so the complete seekable WAV still finishes caching and the player NEVER disappears!
       startChunkFetch(i + 1);
       startChunkFetch(i + 2);
 
       const res = await chunkPromises[i];
-      if (options?.isCancelled?.()) {
-        return { engine: playedAnyGeminiChunk ? "gemini" : "none" };
-      }
-
       if (!res || !res.audioBase64) {
-        if (!playedAnyGeminiChunk) {
+        if (!playedAnyGeminiChunk && !playbackCancelled) {
           throw new Error("Gemini TTS first chunk failed");
         }
         continue;
@@ -599,15 +722,53 @@ export async function speakAiReplyProgressively(
       if (isPcm) {
         sampleRate = parseSampleRate(res.mimeType);
         pcmChunks.push(res.audioBase64);
+      } else if (!firstNonPcmAudio) {
+        const ext = lowerMime.includes("mp3") || lowerMime.includes("mpeg") ? "mp3" : "wav";
+        firstNonPcmAudio = { base64: res.audioBase64, ext };
       }
 
-      options?.onChunkStarted?.(i, chunks.length);
-      playedAnyGeminiChunk = true;
+      if (options?.isCancelled?.()) {
+        playbackCancelled = true;
+      }
 
-      if (isPcm) {
-        await player.playPcmBase64(res.audioBase64, sampleRate);
-      } else {
-        await player.playAudioBase64(res.audioBase64, "wav");
+      // Single-chunk fast path: persist WAV BEFORE playing so seek/pause/timer work immediately!
+      if (chunks.length === 1 && isPcm) {
+        try {
+          const saved = await player.savePcmChunksToWav(
+            pcmChunks,
+            sampleRate,
+            persistentFileName,
+          );
+          await saveCachedAiReplyAudio(rawText, resolvedVoice, saved);
+          options?.onAudioSaved?.(saved);
+          if (!playbackCancelled && !options?.isCancelled?.()) {
+            const started = await player.playFile(saved.uri, 0);
+            options?.onPlayCachedFileStarted?.({
+              uri: saved.uri,
+              durationMs: started.durationMs || saved.durationMs || 0,
+              positionMs: started.positionMs || 0,
+            });
+          }
+          return { engine: "gemini", savedAudio: saved };
+        } catch (singleSaveErr) {
+          console.warn("[AiVoiceService] Single-chunk WAV save failed:", singleSaveErr);
+        }
+      }
+
+      if (!playbackCancelled) {
+        options?.onChunkStarted?.(i, chunks.length);
+        playedAnyGeminiChunk = true;
+
+        try {
+          if (isPcm) {
+            await player.playPcmBase64(res.audioBase64, sampleRate);
+          } else {
+            await player.playAudioBase64(res.audioBase64, firstNonPcmAudio?.ext || "wav");
+          }
+        } catch {
+          // Playback interrupted/stopped — continue gathering remaining chunks for cache
+          playbackCancelled = true;
+        }
       }
     }
 
@@ -616,12 +777,23 @@ export async function speakAiReplyProgressively(
         const saved = await player.savePcmChunksToWav(
           pcmChunks,
           sampleRate,
-          options?.fileName || `ai_reply_${Date.now()}.wav`,
+          persistentFileName,
         );
+        await saveCachedAiReplyAudio(rawText, resolvedVoice, saved);
         options?.onAudioSaved?.(saved);
         return { engine: "gemini", savedAudio: saved };
       } catch (saveErr) {
         console.warn("[AiVoiceService] Could not persist stitched WAV:", saveErr);
+      }
+    } else if (firstNonPcmAudio && player.saveAudioBase64ToFile) {
+      try {
+        const outName = persistentFileName.replace(/\.wav$/i, `.${firstNonPcmAudio.ext}`);
+        const saved = await player.saveAudioBase64ToFile(firstNonPcmAudio.base64, outName);
+        await saveCachedAiReplyAudio(rawText, resolvedVoice, saved);
+        options?.onAudioSaved?.(saved);
+        return { engine: "gemini", savedAudio: saved };
+      } catch (saveErr) {
+        console.warn("[AiVoiceService] Could not persist non-PCM audio:", saveErr);
       }
     }
 
@@ -664,8 +836,9 @@ export function createLiveVoiceStreamer(
   },
 ) {
   const player = getVoicePlayer();
-  let cancelled = false;
+  let playbackMuted = false;
   let finishedInput = false;
+  let fullMessageText = "";
   let cursorIndex = 0;
   let chunkCounter = 0;
   let sampleRate = 24000;
@@ -673,9 +846,33 @@ export function createLiveVoiceStreamer(
   const queue: Array<Promise<{ audioBase64: string; mimeType: string } | null>> = [];
   let draining = false;
   let playedCount = 0;
+  let didSaveWav = false;
+
+  const persistStitchedWav = async () => {
+    if (didSaveWav || !player || pcmChunks.length === 0) return;
+    didSaveWav = true;
+    try {
+      const saved = await player.savePcmChunksToWav(
+        pcmChunks,
+        sampleRate,
+        fileName,
+      );
+      if (fullMessageText.trim()) {
+        await saveCachedAiReplyAudio(
+          fullMessageText,
+          callbacks.voiceName || DEFAULT_AI_VOICE_NAME,
+          saved,
+        );
+      }
+      callbacks.onAudioSaved?.(saved);
+    } catch (err) {
+      didSaveWav = false;
+      console.warn("[LiveVoiceStreamer] Save WAV failed:", err);
+    }
+  };
 
   const enqueueTextChunk = (rawChunk: string) => {
-    if (cancelled || !player) return;
+    if (!player) return;
     const clean = stripMarkdownForSpeech(rawChunk);
     if (!clean || clean.length < 3) return;
     const resolvedLang = resolveSpeechLanguage(clean, language);
@@ -692,10 +889,9 @@ export function createLiveVoiceStreamer(
     if (draining || !player) return;
     draining = true;
     try {
-      while (queue.length > 0 && !cancelled) {
+      while (queue.length > 0) {
         const nextPromise = queue.shift()!;
         const res = await nextPromise;
-        if (cancelled) break;
         if (!res || !res.audioBase64) continue;
 
         const lowerMime = (res.mimeType || "").toLowerCase();
@@ -704,45 +900,41 @@ export function createLiveVoiceStreamer(
           sampleRate = parseSampleRate(res.mimeType);
           pcmChunks.push(res.audioBase64);
         }
-        callbacks.onChunkStarted?.(chunkCounter);
-        chunkCounter += 1;
-        playedCount += 1;
 
-        if (isPcm) {
-          await player.playPcmBase64(res.audioBase64, sampleRate);
-        } else {
-          await player.playAudioBase64(res.audioBase64, "wav");
+        if (!playbackMuted) {
+          callbacks.onChunkStarted?.(chunkCounter);
+          chunkCounter += 1;
+          playedCount += 1;
+
+          try {
+            if (isPcm) {
+              await player.playPcmBase64(res.audioBase64, sampleRate);
+            } else {
+              await player.playAudioBase64(res.audioBase64, "wav");
+            }
+          } catch {
+            playbackMuted = true;
+          }
         }
       }
 
-      if (finishedInput && queue.length === 0 && !cancelled) {
-        if (pcmChunks.length > 0) {
-          try {
-            const saved = await player.savePcmChunksToWav(
-              pcmChunks,
-              sampleRate,
-              fileName,
-            );
-            callbacks.onAudioSaved?.(saved);
-          } catch (err) {
-            console.warn("[LiveVoiceStreamer] Save WAV failed:", err);
-          }
-        }
+      if (finishedInput && queue.length === 0) {
+        await persistStitchedWav();
         callbacks.onPlaybackDone?.();
       }
     } finally {
       draining = false;
-      if (!cancelled && (queue.length > 0 || (finishedInput && pcmChunks.length > 0 && !playedCount))) {
-        if (queue.length > 0) {
-          drainQueue().catch(() => {});
-        }
+      if (queue.length > 0) {
+        drainQueue().catch(() => {});
       }
     }
   };
 
   return {
     pushStreamedText(fullVisibleText: string) {
-      if (cancelled || !player) return;
+      if (!player) return;
+      fullMessageText = fullVisibleText;
+      if (playbackMuted) return;
       const unseen = fullVisibleText.slice(cursorIndex);
       if (unseen.length < 45) return;
 
@@ -764,7 +956,8 @@ export function createLiveVoiceStreamer(
       }
     },
     async finish(fullVisibleText: string) {
-      if (cancelled || !player) {
+      fullMessageText = fullVisibleText;
+      if (!player) {
         callbacks.onPlaybackDone?.();
         return;
       }
@@ -778,16 +971,8 @@ export function createLiveVoiceStreamer(
       finishedInput = true;
       if (!draining && queue.length === 0) {
         if (pcmChunks.length > 0) {
-          try {
-            const saved = await player.savePcmChunksToWav(
-              pcmChunks,
-              sampleRate,
-              fileName,
-            );
-            callbacks.onAudioSaved?.(saved);
-          } catch {
-          }
-        } else if (playedCount === 0 && fullVisibleText.trim()) {
+          await persistStitchedWav();
+        } else if (!playbackMuted && playedCount === 0 && fullVisibleText.trim()) {
           // If Gemini TTS failed completely, fall back to Android TTS
           const clean = stripMarkdownForSpeech(fullVisibleText);
           const fallbackLang = resolveSpeechLanguage(clean, language);
@@ -800,9 +985,12 @@ export function createLiveVoiceStreamer(
       }
     },
     cancel() {
-      cancelled = true;
-      queue.length = 0;
+      // Stop playback immediately, but allow already-queued chunks to finish caching to WAV
+      playbackMuted = true;
       stopAiSpeech().catch(() => {});
+      if (pcmChunks.length > 0 && queue.length === 0) {
+        void persistStitchedWav();
+      }
     },
   };
 }
