@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Animated,
-  Easing,
   PanResponder,
   Pressable,
   StyleSheet,
@@ -11,11 +10,11 @@ import {
   Vibration,
   View,
 } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import type { LiveVoiceStatus } from "../services/aiLiveVoiceService";
+import { MaterialYouFluidOrb } from "./MaterialYouFluidOrb";
 
 interface AiLiveFloatingBubbleProps {
   status: LiveVoiceStatus;
@@ -55,7 +54,7 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
   onInterrupt,
   onEndCall,
 }) => {
-  const { colors, isDark } = useAppTheme();
+  const { colors } = useAppTheme();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
 
@@ -72,9 +71,6 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
   const overDismissRef = useRef(false);
   const didDragRef = useRef(false);
 
-  const glowRiseAnim = useRef(new Animated.Value(0.38)).current;
-  const swayAnim = useRef(new Animated.Value(0)).current;
-  const orbScaleAnim = useRef(new Animated.Value(1)).current;
   const dismissAnim = useRef(new Animated.Value(0)).current;
   const dockAnim = useRef(new Animated.Value(0)).current;
 
@@ -123,92 +119,6 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
       bounciness: 4,
     }).start();
   }, [isDockOpen, dockAnim]);
-
-  // Smooth horizontal sway of the luminous glow
-  useEffect(() => {
-    swayAnim.setValue(0);
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(swayAnim, {
-          toValue: 1,
-          duration: isPaused ? 4200 : isSpeaking ? 1100 : 2200,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: true,
-        }),
-        Animated.timing(swayAnim, {
-          toValue: -1,
-          duration: isPaused ? 4200 : isSpeaking ? 1100 : 2200,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [isPaused, isSpeaking, swayAnim]);
-
-  // Voice-reactive glow level & gentle sphere pulse
-  useEffect(() => {
-    if (isSpeaking || status === "thinking") {
-      const glowLoop = Animated.loop(
-        Animated.sequence([
-          Animated.timing(glowRiseAnim, {
-            toValue: isSpeaking ? 1 : 0.7,
-            duration: isSpeaking ? 300 : 540,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: true,
-          }),
-          Animated.timing(glowRiseAnim, {
-            toValue: isSpeaking ? 0.52 : 0.36,
-            duration: isSpeaking ? 300 : 540,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: true,
-          }),
-        ]),
-      );
-      const scaleLoop = Animated.loop(
-        Animated.sequence([
-          Animated.timing(orbScaleAnim, {
-            toValue: isSpeaking ? 1.07 : 1.03,
-            duration: isSpeaking ? 320 : 560,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: true,
-          }),
-          Animated.timing(orbScaleAnim, {
-            toValue: 0.99,
-            duration: isSpeaking ? 320 : 560,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: true,
-          }),
-        ]),
-      );
-      glowLoop.start();
-      scaleLoop.start();
-      return () => {
-        glowLoop.stop();
-        scaleLoop.stop();
-      };
-    }
-
-    const level = status === "listening" && !isMuted ? Math.min(1, Math.max(0, micLevel)) : 0;
-    const targetGlow = isPaused ? 0.14 : isMuted ? 0.2 : 0.36 + level * 0.64;
-    const targetScale = isPaused ? 0.96 : 1 + level * 0.12;
-
-    Animated.parallel([
-      Animated.spring(glowRiseAnim, {
-        toValue: targetGlow,
-        useNativeDriver: true,
-        speed: 26,
-        bounciness: 2,
-      }),
-      Animated.spring(orbScaleAnim, {
-        toValue: targetScale,
-        useNativeDriver: true,
-        speed: 26,
-        bounciness: 3,
-      }),
-    ]).start();
-  }, [status, isPaused, isSpeaking, isMuted, micLevel, glowRiseAnim, orbScaleAnim]);
 
   const checkInDismissZone = useCallback((orbX: number, orbY: number) => {
     const b = boundsRef.current;
@@ -301,46 +211,6 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
     }),
   ).current;
 
-  const sphereBaseColors = isDark
-    ? ([colors.surface, colors.background] as const)
-    : ([colors.surfaceVariant, colors.primaryContainer] as const);
-
-  const glowColors = isPaused
-    ? ([
-        "transparent",
-        hexWithAlpha(colors.onSurfaceVariant, "2A"),
-        hexWithAlpha(colors.onSurfaceVariant, "5A"),
-      ] as const)
-    : status === "error"
-      ? ([
-          "transparent",
-          hexWithAlpha(colors.error, "77"),
-          colors.error,
-        ] as const)
-      : ([
-          "transparent",
-          hexWithAlpha(colors.tertiary || colors.secondary || colors.primary, "8C"),
-          hexWithAlpha(colors.primary, "E0"),
-          isDark ? colors.primary : colors.primaryContainer,
-        ] as const);
-
-  const orbGlowY = glowRiseAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [ORB_SIZE * 0.44, -ORB_SIZE * 0.05],
-  });
-  const orbGlowX = swayAnim.interpolate({
-    inputRange: [-1, 1],
-    outputRange: [-ORB_SIZE * 0.16, ORB_SIZE * 0.16],
-  });
-  const dockGlowY = glowRiseAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [26, -6],
-  });
-  const dockGlowX = swayAnim.interpolate({
-    inputRange: [-1, 1],
-    outputRange: [-22, 22],
-  });
-
   const dismissTranslateY = dismissAnim.interpolate({
     inputRange: [0, 1],
     outputRange: [44, 0],
@@ -417,7 +287,7 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
         </Animated.View>
       ) : null}
 
-      {/* STATE A: Minimal Floating Circular Material You Luminous Orb */}
+      {/* STATE A: Minimal Floating Circular Material You Iridescent Fluid Orb */}
       {!isDockOpen ? (
         <Animated.View
           {...panResponder.panHandlers}
@@ -426,85 +296,39 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
             { transform: pan.getTranslateTransform() },
           ]}
         >
-          <Animated.View
-            style={[
-              styles.orbSphere,
-              {
-                borderColor: hexWithAlpha(colors.primary, isDark ? "55" : "44"),
-                shadowColor: colors.primary,
-                transform: [{ scale: isOverDismiss ? 0.84 : orbScaleAnim }],
-              },
-            ]}
-          >
-            {/* Sphere Base */}
-            <LinearGradient
-              colors={[...sphereBaseColors]}
-              start={{ x: 0.5, y: 0 }}
-              end={{ x: 0.5, y: 1 }}
-              style={styles.absFill}
-            />
-
-            {/* Bottom-Up Voice-Reactive Material You Glow */}
-            <Animated.View
-              pointerEvents="none"
-              style={[
-                styles.orbGlowLayer,
-                {
-                  transform: [
-                    { translateY: orbGlowY },
-                    { translateX: orbGlowX },
-                  ],
-                },
-              ]}
+          <View style={{ transform: [{ scale: isOverDismiss ? 0.84 : 1 }] }}>
+            <MaterialYouFluidOrb
+              size={ORB_SIZE}
+              status={status}
+              isMuted={isMuted}
+              micLevel={micLevel}
             >
-              <LinearGradient
-                colors={[...glowColors]}
-                start={{ x: 0.5, y: 0 }}
-                end={{ x: 0.5, y: 1 }}
-                style={styles.absFill}
-              />
-            </Animated.View>
-
-            {/* Luminous Bottom Rim Sheen */}
-            {!isPaused ? (
-              <LinearGradient
-                colors={[
-                  "transparent",
-                  hexWithAlpha(colors.onPrimary, isDark ? "32" : "48"),
-                ]}
-                start={{ x: 0.5, y: 0.65 }}
-                end={{ x: 0.5, y: 1 }}
-                style={styles.absFill}
-                pointerEvents="none"
-              />
-            ) : null}
-
-            {/* Minimal icon only when Paused or Muted */}
-            {isPaused ? (
-              <View
-                style={[
-                  styles.orbCenterBadge,
-                  { backgroundColor: hexWithAlpha(colors.surface, "CC") },
-                ]}
-              >
-                <Ionicons
-                  name="play"
-                  size={16}
-                  color={colors.primary}
-                  style={{ marginLeft: 2 }}
-                />
-              </View>
-            ) : isMuted ? (
-              <View
-                style={[
-                  styles.orbCenterBadge,
-                  { backgroundColor: hexWithAlpha(colors.errorContainer, "DD") },
-                ]}
-              >
-                <Ionicons name="mic-off" size={14} color={colors.onErrorContainer} />
-              </View>
-            ) : null}
-          </Animated.View>
+              {isPaused ? (
+                <View
+                  style={[
+                    styles.orbCenterBadge,
+                    { backgroundColor: hexWithAlpha(colors.surface, "CC") },
+                  ]}
+                >
+                  <Ionicons
+                    name="play"
+                    size={16}
+                    color={colors.primary}
+                    style={{ marginLeft: 2 }}
+                  />
+                </View>
+              ) : isMuted ? (
+                <View
+                  style={[
+                    styles.orbCenterBadge,
+                    { backgroundColor: hexWithAlpha(colors.errorContainer, "DD") },
+                  ]}
+                >
+                  <Ionicons name="mic-off" size={14} color={colors.onErrorContainer} />
+                </View>
+              ) : null}
+            </MaterialYouFluidOrb>
+          </View>
 
           {/* Pending transaction confirmation count badge */}
           {pendingProposalCount > 0 ? (
@@ -591,7 +415,7 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
               <Ionicons name="expand-outline" size={20} color={colors.onSurface} />
             </TouchableOpacity>
 
-            {/* Center Wide Luminous Material You Voice Pill */}
+            {/* Center Wide Luminous Material You Iridescent Fluid Pill */}
             <TouchableOpacity
               onPress={handleDockPillPress}
               activeOpacity={0.88}
@@ -600,67 +424,25 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
                   ? "Resume live voice"
                   : isSpeaking
                     ? "Interrupt AI"
-                    : "Pause live voice"
+                    : "Open full live voice screen"
               }
-              style={[
-                styles.dockVoicePill,
-                {
-                  borderColor: hexWithAlpha(colors.primary, isDark ? "55" : "44"),
-                  shadowColor: colors.primary,
-                },
-              ]}
             >
-              <LinearGradient
-                colors={[...sphereBaseColors]}
-                start={{ x: 0.5, y: 0 }}
-                end={{ x: 0.5, y: 1 }}
-                style={styles.absFill}
-              />
-
-              <Animated.View
-                pointerEvents="none"
-                style={[
-                  styles.dockGlowLayer,
-                  {
-                    transform: [
-                      { translateY: dockGlowY },
-                      { translateX: dockGlowX },
-                    ],
-                  },
-                ]}
+              <MaterialYouFluidOrb
+                size={52}
+                pillWidth={158}
+                status={status}
+                isMuted={isMuted}
+                micLevel={micLevel}
               >
-                <LinearGradient
-                  colors={[...glowColors]}
-                  start={{ x: 0.5, y: 0 }}
-                  end={{ x: 0.5, y: 1 }}
-                  style={styles.absFill}
-                />
-              </Animated.View>
-
-              {!isPaused ? (
-                <LinearGradient
-                  colors={[
-                    "transparent",
-                    hexWithAlpha(colors.onPrimary, isDark ? "2E" : "45"),
-                  ]}
-                  start={{ x: 0.5, y: 0.65 }}
-                  end={{ x: 0.5, y: 1 }}
-                  style={styles.absFill}
-                  pointerEvents="none"
-                />
-              ) : null}
-
-              {dockPillHint ? (
-                <Text
-                  style={[
-                    styles.dockPillHint,
-                    { color: colors.onSurface },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {dockPillHint}
-                </Text>
-              ) : null}
+                {dockPillHint ? (
+                  <Text
+                    style={[styles.dockPillHint, { color: colors.onSurface }]}
+                    numberOfLines={1}
+                  >
+                    {dockPillHint}
+                  </Text>
+                ) : null}
+              </MaterialYouFluidOrb>
             </TouchableOpacity>
 
             {/* Right Button 1: Mute / Unmute (or Resume when paused) */}

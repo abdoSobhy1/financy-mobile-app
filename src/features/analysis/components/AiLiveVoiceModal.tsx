@@ -1,8 +1,6 @@
 import React, { useEffect, useMemo, useRef } from "react";
 import {
   ActivityIndicator,
-  Animated,
-  Easing,
   Modal,
   ScrollView,
   StyleSheet,
@@ -10,7 +8,6 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
@@ -19,6 +16,7 @@ import type {
   LiveTranscriptTurn,
   LiveVoiceStatus,
 } from "../services/aiLiveVoiceService";
+import { MaterialYouFluidOrb } from "./MaterialYouFluidOrb";
 
 interface AiLiveVoiceModalProps {
   visible: boolean;
@@ -75,130 +73,12 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
   onRetry,
   onEndCall,
 }) => {
-  const { colors, isDark } = useAppTheme();
+  const { colors } = useAppTheme();
   const insets = useSafeAreaInsets();
   const scrollRef = useRef<ScrollView>(null);
 
-  const pulseAnim = useRef(new Animated.Value(1)).current;
-  const ringAnim = useRef(new Animated.Value(0)).current;
-  const glowRiseAnim = useRef(new Animated.Value(0.35)).current;
-  const swayAnim = useRef(new Animated.Value(0)).current;
-
   const isPaused = status === "paused";
   const isSpeaking = status === "speaking";
-
-  // Smooth horizontal sway of the luminous bottom glow inside the sphere
-  useEffect(() => {
-    if (!visible) return;
-    swayAnim.setValue(0);
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(swayAnim, {
-          toValue: 1,
-          duration: isPaused ? 4200 : isSpeaking ? 1300 : 2400,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: true,
-        }),
-        Animated.timing(swayAnim, {
-          toValue: -1,
-          duration: isPaused ? 4200 : isSpeaking ? 1300 : 2400,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [visible, isPaused, isSpeaking, swayAnim]);
-
-  // Voice-reactive breathing & rising glow intensity
-  useEffect(() => {
-    if (!visible) return;
-    if (isSpeaking || status === "thinking") {
-      const pulseLoop = Animated.loop(
-        Animated.sequence([
-          Animated.timing(pulseAnim, {
-            toValue: isSpeaking ? 1.1 : 1.05,
-            duration: isSpeaking ? 360 : 620,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: true,
-          }),
-          Animated.timing(pulseAnim, {
-            toValue: 0.98,
-            duration: isSpeaking ? 360 : 620,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: true,
-          }),
-        ]),
-      );
-      const glowLoop = Animated.loop(
-        Animated.sequence([
-          Animated.timing(glowRiseAnim, {
-            toValue: isSpeaking ? 1 : 0.7,
-            duration: isSpeaking ? 340 : 600,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: true,
-          }),
-          Animated.timing(glowRiseAnim, {
-            toValue: isSpeaking ? 0.55 : 0.4,
-            duration: isSpeaking ? 340 : 600,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: true,
-          }),
-        ]),
-      );
-      pulseLoop.start();
-      glowLoop.start();
-      return () => {
-        pulseLoop.stop();
-        glowLoop.stop();
-      };
-    }
-
-    const activeLevel =
-      status === "listening" && !isMuted ? Math.min(1, Math.max(0, micLevel)) : 0;
-    const targetScale = isPaused ? 0.96 : 1 + activeLevel * 0.16;
-    const targetGlow = isPaused ? 0.16 : isMuted ? 0.2 : 0.34 + activeLevel * 0.66;
-
-    Animated.parallel([
-      Animated.spring(pulseAnim, {
-        toValue: targetScale,
-        useNativeDriver: true,
-        speed: 24,
-        bounciness: 3,
-      }),
-      Animated.spring(glowRiseAnim, {
-        toValue: targetGlow,
-        useNativeDriver: true,
-        speed: 22,
-        bounciness: 2,
-      }),
-    ]).start();
-  }, [visible, status, micLevel, isMuted, isPaused, isSpeaking, pulseAnim, glowRiseAnim]);
-
-  useEffect(() => {
-    if (!visible) return;
-    if ((status === "listening" && !isMuted) || isSpeaking) {
-      const loop = Animated.loop(
-        Animated.sequence([
-          Animated.timing(ringAnim, {
-            toValue: 1,
-            duration: 1700,
-            easing: Easing.out(Easing.quad),
-            useNativeDriver: true,
-          }),
-          Animated.timing(ringAnim, {
-            toValue: 0,
-            duration: 0,
-            useNativeDriver: true,
-          }),
-        ]),
-      );
-      loop.start();
-      return () => loop.stop();
-    }
-    ringAnim.setValue(0);
-  }, [visible, status, isMuted, isSpeaking, ringAnim]);
 
   useEffect(() => {
     if (transcriptTurns.length > 0) {
@@ -230,54 +110,8 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
     }
   }, [status, isMuted, colors]);
 
-  const ringScale = ringAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [1, 1.52],
-  });
-  const ringOpacity = ringAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.3, 0],
-  });
-
   const hasProposals = pendingProposals.length > 0;
-  const orbSize = hasProposals ? 88 : 134;
-
-  const glowTranslateY = glowRiseAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [orbSize * 0.42, -orbSize * 0.04],
-  });
-  const glowTranslateX = swayAnim.interpolate({
-    inputRange: [-1, 1],
-    outputRange: [-orbSize * 0.14, orbSize * 0.14],
-  });
-  const glowScale = glowRiseAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.92, 1.24],
-  });
-
-  // Material You luminous sphere colors (100% derived from active theme)
-  const sphereBaseColors = isDark
-    ? ([colors.surface, colors.background] as const)
-    : ([colors.surfaceVariant, colors.primaryContainer] as const);
-
-  const glowColors = isPaused
-    ? ([
-        "transparent",
-        hexWithAlpha(colors.onSurfaceVariant, "28"),
-        hexWithAlpha(colors.onSurfaceVariant, "55"),
-      ] as const)
-    : status === "error"
-      ? ([
-          "transparent",
-          hexWithAlpha(colors.error, "66"),
-          colors.error,
-        ] as const)
-      : ([
-          "transparent",
-          hexWithAlpha(colors.tertiary || colors.secondary || colors.primary, "88"),
-          hexWithAlpha(colors.primary, "DD"),
-          isDark ? colors.primary : colors.primaryContainer,
-        ] as const);
+  const orbSize = hasProposals ? 94 : 144;
 
   return (
     <Modal
@@ -360,7 +194,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
           </TouchableOpacity>
         ) : null}
 
-        {/* Center Material You Luminous Voice Orb */}
+        {/* Center Material You Iridescent Fluid Voice Orb */}
         <View style={[styles.orbSection, hasProposals && styles.orbSectionCompact]}>
           <TouchableOpacity
             onPress={isPaused ? onResume : isSpeaking ? onInterrupt : undefined}
@@ -374,82 +208,13 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
               hasProposals && styles.orbWrapperCompact,
             ]}
           >
-            <Animated.View
-              style={[
-                styles.outerRing,
-                {
-                  width: orbSize,
-                  height: orbSize,
-                  borderRadius: orbSize / 2,
-                  borderColor: statusMeta.accent,
-                  transform: [{ scale: ringScale }],
-                  opacity: ringOpacity,
-                },
-              ]}
-            />
-
-            <Animated.View
-              style={[
-                styles.orbSphere,
-                {
-                  width: orbSize,
-                  height: orbSize,
-                  borderRadius: orbSize / 2,
-                  borderColor: hexWithAlpha(colors.primary, isDark ? "55" : "44"),
-                  shadowColor: colors.primary,
-                  transform: [{ scale: pulseAnim }],
-                },
-              ]}
+            <MaterialYouFluidOrb
+              size={orbSize}
+              status={status}
+              isMuted={isMuted}
+              micLevel={micLevel}
+              showOuterRipple={true}
             >
-              {/* Deep Material You Sphere Base */}
-              <LinearGradient
-                colors={[...sphereBaseColors]}
-                start={{ x: 0.5, y: 0 }}
-                end={{ x: 0.5, y: 1 }}
-                style={styles.absFill}
-              />
-
-              {/* Bottom-Up Voice-Reactive Material You Luminous Glow */}
-              <Animated.View
-                pointerEvents="none"
-                style={[
-                  styles.glowLayer,
-                  {
-                    width: orbSize * 1.4,
-                    height: orbSize * 1.2,
-                    left: -orbSize * 0.2,
-                    bottom: -orbSize * 0.25,
-                    transform: [
-                      { translateY: glowTranslateY },
-                      { translateX: glowTranslateX },
-                      { scale: glowScale },
-                    ],
-                  },
-                ]}
-              >
-                <LinearGradient
-                  colors={[...glowColors]}
-                  start={{ x: 0.5, y: 0 }}
-                  end={{ x: 0.5, y: 1 }}
-                  style={styles.absFill}
-                />
-              </Animated.View>
-
-              {/* Soft Luminous Rim Highlight at Bottom Edge */}
-              {!isPaused ? (
-                <LinearGradient
-                  colors={[
-                    "transparent",
-                    hexWithAlpha(colors.onPrimary, isDark ? "30" : "45"),
-                  ]}
-                  start={{ x: 0.5, y: 0.65 }}
-                  end={{ x: 0.5, y: 1 }}
-                  style={styles.absFill}
-                  pointerEvents="none"
-                />
-              ) : null}
-
-              {/* Minimal Center Affordance only when Connecting / Paused / Muted / Error */}
               {status === "connecting" ? (
                 <ActivityIndicator size="large" color={colors.primary} />
               ) : isPaused ? (
@@ -478,7 +243,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                   <Ionicons name="mic-off" size={24} color={colors.onErrorContainer} />
                 </View>
               ) : null}
-            </Animated.View>
+            </MaterialYouFluidOrb>
           </TouchableOpacity>
 
           <Text style={[styles.statusLabel, { color: colors.onBackground }]}>

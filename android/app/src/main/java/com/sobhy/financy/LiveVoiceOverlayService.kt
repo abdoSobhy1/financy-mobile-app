@@ -36,6 +36,7 @@ import com.facebook.react.ReactApplication
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -803,74 +804,130 @@ private class MaterialYouOrbView(context: Context) : View(context) {
     clipPath.addCircle(cx, cy, r, Path.Direction.CW)
     canvas.clipPath(clipPath)
 
-    // 1. Deep Material You spherical base
+    // 1. 3D Spherical Material You base illumination
     paint.reset()
     paint.isAntiAlias = true
     val topBase = if (theme.isDark) theme.surface else theme.surfaceVariant
     val bottomBase = if (theme.isDark) theme.background else theme.primaryContainer
-    paint.shader = LinearGradient(
-      cx,
-      cy - r,
-      cx,
-      cy + r,
+    paint.shader = RadialGradient(
+      cx - r * 0.28f,
+      cy - r * 0.34f,
+      max(1f, r * 1.45f),
       intArrayOf(topBase, bottomBase),
       floatArrayOf(0f, 1f),
       Shader.TileMode.CLAMP
     )
     canvas.drawCircle(cx, cy, r, paint)
 
-    // 2. Signature bottom-up voice-reactive Material You luminous glow
-    val swayX = sin(Math.toRadians(phase * 1.3)).toFloat() * r * 0.24f
-    val glowCenterY = cy + r * (0.98f - smoothLevel * 0.42f)
-    val glowRadius = r * (0.85f + smoothLevel * 0.72f)
+    // 2. Multi-layer counter-orbiting iridescent fluid plasma lobes (WebGL shader-inspired)
     val isPaused = status == "paused"
     val isError = status == "error"
-
-    val glowColors = when {
-      isPaused -> intArrayOf(
-        colorWithAlpha(theme.onSurfaceVariant, 110),
-        colorWithAlpha(theme.onSurfaceVariant, 36),
-        Color.TRANSPARENT
-      )
-      isError -> intArrayOf(
-        theme.error,
-        colorWithAlpha(theme.error, 110),
-        Color.TRANSPARENT
-      )
-      else -> intArrayOf(
-        colorWithAlpha(theme.onPrimary, if (theme.isDark) 215 else 190),
-        colorWithAlpha(theme.primary, 235),
-        colorWithAlpha(theme.tertiary, 145),
-        Color.TRANSPARENT
-      )
+    val speedMult = when {
+      isPaused -> 0.35f
+      status == "thinking" -> 2.4f
+      status == "speaking" -> 1.8f
+      else -> 1.0f
     }
-    val glowStops = if (glowColors.size == 4) {
-      floatArrayOf(0f, 0.34f, 0.68f, 1f)
+    val radA = Math.toRadians((phase * speedMult).toDouble())
+    val radB = Math.toRadians((-phase * speedMult * 0.73 + 120.0).toDouble())
+    val radC = Math.toRadians((phase * speedMult * 1.31 + 230.0).toDouble())
+    val orbitAmp = r * (0.28f + smoothLevel * 0.14f)
+
+    if (isPaused) {
+      paint.reset()
+      paint.isAntiAlias = true
+      paint.shader = RadialGradient(
+        cx + cos(radA).toFloat() * orbitAmp * 0.5f,
+        cy + r * 0.45f,
+        max(1f, r * 1.15f),
+        intArrayOf(
+          colorWithAlpha(theme.onSurfaceVariant, 105),
+          colorWithAlpha(theme.onSurfaceVariant, 28),
+          Color.TRANSPARENT
+        ),
+        floatArrayOf(0f, 0.55f, 1f),
+        Shader.TileMode.CLAMP
+      )
+      canvas.drawCircle(cx, cy, r, paint)
+    } else if (isError) {
+      paint.reset()
+      paint.isAntiAlias = true
+      paint.shader = RadialGradient(
+        cx,
+        cy + r * 0.3f,
+        max(1f, r * 1.25f),
+        intArrayOf(theme.error, colorWithAlpha(theme.error, 95), Color.TRANSPARENT),
+        floatArrayOf(0f, 0.55f, 1f),
+        Shader.TileMode.CLAMP
+      )
+      canvas.drawCircle(cx, cy, r, paint)
     } else {
-      floatArrayOf(0f, 0.55f, 1f)
+      // Lobe 1 (CW primary plasma)
+      val l1x = cx + cos(radA).toFloat() * orbitAmp
+      val l1y = cy + sin(radA).toFloat() * orbitAmp + r * 0.18f
+      paint.reset()
+      paint.isAntiAlias = true
+      paint.shader = RadialGradient(
+        l1x,
+        l1y,
+        max(1f, r * (0.85f + smoothLevel * 0.48f)),
+        intArrayOf(
+          colorWithAlpha(theme.primary, 235),
+          colorWithAlpha(theme.tertiary, 130),
+          Color.TRANSPARENT
+        ),
+        floatArrayOf(0f, 0.55f, 1f),
+        Shader.TileMode.CLAMP
+      )
+      canvas.drawCircle(cx, cy, r, paint)
+
+      // Lobe 2 (CCW tertiary iridescent warp)
+      val l2x = cx + cos(radB).toFloat() * orbitAmp * 1.1f
+      val l2y = cy + sin(radB).toFloat() * orbitAmp * 0.9f
+      paint.reset()
+      paint.isAntiAlias = true
+      paint.shader = RadialGradient(
+        l2x,
+        l2y,
+        max(1f, r * (0.78f + smoothLevel * 0.42f)),
+        intArrayOf(
+          colorWithAlpha(theme.tertiary, 215),
+          colorWithAlpha(theme.primaryContainer, 120),
+          Color.TRANSPARENT
+        ),
+        floatArrayOf(0f, 0.58f, 1f),
+        Shader.TileMode.CLAMP
+      )
+      canvas.drawCircle(cx, cy, r, paint)
+
+      // Lobe 3 (Bright luminous voice-reactive core sheen at bottom rim)
+      val l3x = cx + cos(radC).toFloat() * r * 0.25f
+      val l3y = cy + r * (0.78f - smoothLevel * 0.34f)
+      paint.reset()
+      paint.isAntiAlias = true
+      paint.shader = RadialGradient(
+        l3x,
+        l3y,
+        max(1f, r * (0.58f + smoothLevel * 0.45f)),
+        intArrayOf(
+          colorWithAlpha(if (theme.isDark) theme.onPrimary else theme.surface, 200),
+          colorWithAlpha(theme.primary, 175),
+          Color.TRANSPARENT
+        ),
+        floatArrayOf(0f, 0.45f, 1f),
+        Shader.TileMode.CLAMP
+      )
+      canvas.drawCircle(cx, cy, r, paint)
     }
 
+    // 3. 3D Tactile Glass Specular Top-Left Dome Reflection
     paint.reset()
     paint.isAntiAlias = true
     paint.shader = RadialGradient(
-      cx + swayX,
-      glowCenterY,
-      max(1f, glowRadius),
-      glowColors,
-      glowStops,
-      Shader.TileMode.CLAMP
-    )
-    canvas.drawCircle(cx, cy, r, paint)
-
-    // 3. Subtle specular top-lip reflection for glossy sphere depth
-    paint.reset()
-    paint.isAntiAlias = true
-    paint.shader = LinearGradient(
-      cx,
-      cy - r,
-      cx,
-      cy,
-      intArrayOf(colorWithAlpha(theme.onSurface, if (theme.isDark) 26 else 45), Color.TRANSPARENT),
+      cx - r * 0.32f,
+      cy - r * 0.42f,
+      max(1f, r * 0.72f),
+      intArrayOf(colorWithAlpha(theme.onSurface, if (theme.isDark) 58 else 95), Color.TRANSPARENT),
       floatArrayOf(0f, 1f),
       Shader.TileMode.CLAMP
     )
@@ -1224,42 +1281,85 @@ private class MaterialYouBottomDockView(
     )
     canvas.drawRoundRect(centerPillRect, pillR, pillR, paint)
 
-    // Rising bottom-up voice-reactive Material You radial glow
-    val swayX = sin(Math.toRadians(phase * 1.3)).toFloat() * pillW * 0.16f
-    val glowCy = centerPillRect.bottom + pillH * (0.28f - smoothLevel * 0.42f)
-    val glowRadius = pillW * (0.48f + smoothLevel * 0.28f)
+    // Multi-lobe counter-orbiting iridescent fluid glow inside the bottom dock pill
     val isPaused = status == "paused"
+    val pSpeed = when {
+      isPaused -> 0.35f
+      status == "thinking" -> 2.4f
+      status == "speaking" -> 1.8f
+      else -> 1.0f
+    }
+    val pRadA = Math.toRadians((phase * pSpeed).toDouble())
+    val pRadB = Math.toRadians((-phase * pSpeed * 0.78 + 140.0).toDouble())
 
-    val glowColors = if (isPaused) {
-      intArrayOf(
-        colorWithAlpha(theme.onSurfaceVariant, 95),
-        colorWithAlpha(theme.onSurfaceVariant, 28),
-        Color.TRANSPARENT
+    if (isPaused) {
+      paint.reset()
+      paint.isAntiAlias = true
+      paint.shader = RadialGradient(
+        centerPillRect.centerX(),
+        centerPillRect.bottom + pillH * 0.25f,
+        max(1f, pillW * 0.55f),
+        intArrayOf(
+          colorWithAlpha(theme.onSurfaceVariant, 95),
+          colorWithAlpha(theme.onSurfaceVariant, 28),
+          Color.TRANSPARENT
+        ),
+        floatArrayOf(0f, 0.55f, 1f),
+        Shader.TileMode.CLAMP
       )
+      canvas.drawRoundRect(centerPillRect, pillR, pillR, paint)
     } else {
-      intArrayOf(
-        colorWithAlpha(theme.onPrimary, if (theme.isDark) 215 else 190),
-        colorWithAlpha(theme.primary, 235),
-        colorWithAlpha(theme.tertiary, 135),
-        Color.TRANSPARENT
+      // Plasma Lobe 1 (Primary)
+      paint.reset()
+      paint.isAntiAlias = true
+      paint.shader = RadialGradient(
+        centerPillRect.centerX() + cos(pRadA).toFloat() * pillW * 0.26f,
+        centerPillRect.bottom + pillH * (0.18f - smoothLevel * 0.38f),
+        max(1f, pillW * (0.44f + smoothLevel * 0.26f)),
+        intArrayOf(
+          colorWithAlpha(theme.primary, 235),
+          colorWithAlpha(theme.tertiary, 130),
+          Color.TRANSPARENT
+        ),
+        floatArrayOf(0f, 0.55f, 1f),
+        Shader.TileMode.CLAMP
       )
+      canvas.drawRoundRect(centerPillRect, pillR, pillR, paint)
+
+      // Plasma Lobe 2 (Counter-orbiting Tertiary)
+      paint.reset()
+      paint.isAntiAlias = true
+      paint.shader = RadialGradient(
+        centerPillRect.centerX() + cos(pRadB).toFloat() * pillW * 0.28f,
+        centerPillRect.centerY() + sin(pRadB).toFloat() * pillH * 0.24f,
+        max(1f, pillW * (0.38f + smoothLevel * 0.22f)),
+        intArrayOf(
+          colorWithAlpha(theme.tertiary, 200),
+          colorWithAlpha(theme.primaryContainer, 110),
+          Color.TRANSPARENT
+        ),
+        floatArrayOf(0f, 0.58f, 1f),
+        Shader.TileMode.CLAMP
+      )
+      canvas.drawRoundRect(centerPillRect, pillR, pillR, paint)
+
+      // Luminous Core Highlight
+      paint.reset()
+      paint.isAntiAlias = true
+      paint.shader = RadialGradient(
+        centerPillRect.centerX() + sin(pRadA).toFloat() * pillW * 0.16f,
+        centerPillRect.bottom + pillH * (0.12f - smoothLevel * 0.32f),
+        max(1f, pillW * (0.28f + smoothLevel * 0.2f)),
+        intArrayOf(
+          colorWithAlpha(if (theme.isDark) theme.onPrimary else theme.surface, 200),
+          colorWithAlpha(theme.primary, 155),
+          Color.TRANSPARENT
+        ),
+        floatArrayOf(0f, 0.45f, 1f),
+        Shader.TileMode.CLAMP
+      )
+      canvas.drawRoundRect(centerPillRect, pillR, pillR, paint)
     }
-    val glowStops = if (glowColors.size == 4) {
-      floatArrayOf(0f, 0.35f, 0.7f, 1f)
-    } else {
-      floatArrayOf(0f, 0.55f, 1f)
-    }
-    paint.reset()
-    paint.isAntiAlias = true
-    paint.shader = RadialGradient(
-      centerPillRect.centerX() + swayX,
-      glowCy,
-      max(1f, glowRadius),
-      glowColors,
-      glowStops,
-      Shader.TileMode.CLAMP
-    )
-    canvas.drawRoundRect(centerPillRect, pillR, pillR, paint)
 
     // Subtle hint text inside pill ONLY when Paused / Muted / Connecting / Thinking
     val hint = when {
