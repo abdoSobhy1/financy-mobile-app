@@ -442,6 +442,17 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
   // ── Seekable Audio Playback for Saved Voice Notes ──
 
   @ReactMethod
+  fun fileExists(uriOrPath: String, promise: Promise) {
+    try {
+      val path = resolveFilePath(uriOrPath)
+      val file = File(path)
+      promise.resolve(file.exists() && file.length() > 100L)
+    } catch (_: Exception) {
+      promise.resolve(false)
+    }
+  }
+
+  @ReactMethod
   fun playFile(uriOrPath: String, startPositionMs: Int, promise: Promise) {
     stopPlaybackInternal()
     try {
@@ -659,6 +670,49 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
+  private fun isRiffWav(bytes: ByteArray): Boolean {
+    return bytes.size > 44 &&
+      bytes[0] == 'R'.code.toByte() &&
+      bytes[1] == 'I'.code.toByte() &&
+      bytes[2] == 'F'.code.toByte() &&
+      bytes[3] == 'F'.code.toByte() &&
+      bytes[8] == 'W'.code.toByte() &&
+      bytes[9] == 'A'.code.toByte() &&
+      bytes[10] == 'V'.code.toByte() &&
+      bytes[11] == 'E'.code.toByte()
+  }
+
+  private fun isCompressedAudio(bytes: ByteArray): Boolean {
+    if (bytes.size < 4) return false
+    // ID3 (MP3), MPEG sync frame (0xFF 0xE0+), OggS, fLaC
+    val isId3 = bytes[0] == 'I'.code.toByte() && bytes[1] == 'D'.code.toByte() && bytes[2] == '3'.code.toByte()
+    val isMp3Frame = (bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xE0) == 0xE0
+    val isOgg = bytes[0] == 'O'.code.toByte() && bytes[1] == 'g'.code.toByte() && bytes[2] == 'g'.code.toByte() && bytes[3] == 'S'.code.toByte()
+    val isFlac = bytes[0] == 'f'.code.toByte() && bytes[1] == 'L'.code.toByte() && bytes[2] == 'a'.code.toByte() && bytes[3] == 'C'.code.toByte()
+    return isId3 || isMp3Frame || isOgg || isFlac
+  }
+
+  private fun findWavDataOffset(bytes: ByteArray): Int {
+    // Walk RIFF subchunks cleanly to locate the "data" chunk payload offset
+    var pos = 12
+    while (pos + 8 <= bytes.size) {
+      val isData =
+        bytes[pos] == 'd'.code.toByte() &&
+        bytes[pos + 1] == 'a'.code.toByte() &&
+        bytes[pos + 2] == 't'.code.toByte() &&
+        bytes[pos + 3] == 'a'.code.toByte()
+      if (isData) return pos + 8
+      val chunkSize =
+        (bytes[pos + 4].toInt() and 0xFF) or
+        ((bytes[pos + 5].toInt() and 0xFF) shl 8) or
+        ((bytes[pos + 6].toInt() and 0xFF) shl 16) or
+        ((bytes[pos + 7].toInt() and 0xFF) shl 24)
+      if (chunkSize < 0) break
+      pos += 8 + chunkSize + (chunkSize and 1)
+    }
+    return 44
+  }
+
   @ReactMethod
   fun savePcmChunksToWav(
     base64Chunks: ReadableArray,
@@ -668,24 +722,76 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
   ) {
     try {
       val safeRate = if (sampleRate > 0) sampleRate else 24000
-      val pcmStream = ByteArrayOutputStream()
+      val decodedChunks = mutableListOf<ByteArray>()
       for (i in 0 until base64Chunks.size()) {
         val chunk = base64Chunks.getString(i)
         if (!chunk.isNullOrEmpty()) {
           val decoded = Base64.decode(chunk, Base64.DEFAULT)
           if (decoded.isNotEmpty()) {
-            pcmStream.write(decoded)
+            decodedChunks.add(decoded)
           }
         }
       }
-      val allPcm = pcmStream.toByteArray()
-      if (allPcm.isEmpty()) {
+      if (decodedChunks.isEmpty()) {
         promise.reject("ERR_EMPTY_PCM", "No PCM audio chunks provided.")
         return
       }
 
       val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         .ifEmpty { "ai_reply_${System.currentTimeMillis()}.wav" }
+
+      // If the upstream TTS model returned already-encoded MP3/OGG/FLAC bytes, write directly
+      // without wrapping them in a broken PCM WAV header!
+      val firstChunk = decodedChunks[0]
+      if (isCompressedAudio(firstChunk)) {
+        val outFile = File(getVoiceStorageDir(), safeName.replace(Regex("\\.wav$", RegexOption.IGNORE_CASE), ".mp3"))
+        FileOutputStream(outFile).use { fos ->
+          for (chunk in decodedChunks) {
+            fos.write(chunk)
+          }
+        }
+        val durationMs = readDurationMs(outFile, 3500L).toDouble()
+        val result = Arguments.createMap()
+        result.putString("uri", "file://${outFile.absolutePath}")
+        result.putDouble("durationMs", durationMs)
+        promise.resolve(result)
+        return
+      }
+
+      // If single chunk is already a valid RIFF WAV file, write it verbatim!
+      if (decodedChunks.size == 1 && isRiffWav(firstChunk)) {
+        val finalName = if (safeName.endsWith(".wav")) safeName else "$safeName.wav"
+        val outFile = File(getVoiceStorageDir(), finalName)
+        FileOutputStream(outFile).use { fos ->
+          fos.write(firstChunk)
+        }
+        val fallbackMs = (((firstChunk.size - 44).coerceAtLeast(0).toDouble() / (safeRate * 2.0)) * 1000.0).toLong().coerceAtLeast(1000L)
+        val durationMs = readDurationMs(outFile, fallbackMs).toDouble()
+        val result = Arguments.createMap()
+        result.putString("uri", "file://${outFile.absolutePath}")
+        result.putDouble("durationMs", durationMs)
+        promise.resolve(result)
+        return
+      }
+
+      // Otherwise stitch raw PCM16 chunks (stripping any embedded RIFF headers cleanly)
+      val pcmStream = ByteArrayOutputStream()
+      for (chunk in decodedChunks) {
+        if (isRiffWav(chunk)) {
+          val offset = findWavDataOffset(chunk)
+          if (offset < chunk.size) {
+            pcmStream.write(chunk, offset, chunk.size - offset)
+          }
+        } else {
+          pcmStream.write(chunk)
+        }
+      }
+      val allPcm = pcmStream.toByteArray()
+      if (allPcm.isEmpty()) {
+        promise.reject("ERR_EMPTY_PCM", "No PCM audio payload found.")
+        return
+      }
+
       val finalName = if (safeName.endsWith(".wav")) safeName else "$safeName.wav"
       val outFile = File(getVoiceStorageDir(), finalName)
       val wavHeader = buildWavHeader(allPcm.size, safeRate)

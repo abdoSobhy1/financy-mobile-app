@@ -69,9 +69,7 @@ export const AiVoicePickerModal: React.FC<AiVoicePickerModalProps> = ({
           {
             backgroundColor: isSelected
               ? colors.primaryContainer
-              : isDark
-                ? "#16181D"
-                : colors.surfaceVariant,
+              : colors.surfaceVariant,
             borderColor: isSelected ? colors.primary : colors.outlineVariant,
           },
         ]}
@@ -186,7 +184,7 @@ export const AiVoicePickerModal: React.FC<AiVoicePickerModalProps> = ({
           style={[
             styles.sheet,
             {
-              backgroundColor: isDark ? "#0D0F14" : colors.surface,
+              backgroundColor: colors.surface,
               borderColor: colors.outlineVariant,
               paddingBottom: Math.max(insets.bottom, 16) + 6,
             },

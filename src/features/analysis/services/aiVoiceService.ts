@@ -57,6 +57,7 @@ interface NativeVoicePlayer {
     uri: string,
     startPositionMs: number,
   ) => Promise<{ uri: string; durationMs: number; positionMs: number }>;
+  fileExists?: (uri: string) => Promise<boolean>;
   pause: () => Promise<{ positionMs: number; durationMs: number }>;
   resume: () => Promise<{ positionMs: number; durationMs: number }>;
   seekTo: (
@@ -297,7 +298,32 @@ async function writeVoiceSampleCache(
 
 export async function getCachedVoiceSampleKeys(): Promise<string[]> {
   const cache = await readVoiceSampleCache();
-  return Object.keys(cache);
+  const player = getVoicePlayer();
+  const keys = Object.keys(cache);
+  if (!player?.fileExists || keys.length === 0) {
+    return keys;
+  }
+  const validKeys: string[] = [];
+  let pruned = false;
+  for (const key of keys) {
+    const uri = cache[key]?.uri;
+    if (!uri) {
+      delete cache[key];
+      pruned = true;
+      continue;
+    }
+    const exists = await player.fileExists(uri).catch(() => false);
+    if (exists) {
+      validKeys.push(key);
+    } else {
+      delete cache[key];
+      pruned = true;
+    }
+  }
+  if (pruned) {
+    await writeVoiceSampleCache(cache);
+  }
+  return validKeys;
 }
 
 function hashSpeechCacheText(text: string): string {
@@ -436,80 +462,112 @@ export async function previewAiVoice(
   voiceName: string,
   language: AiAnalysisLanguage = "ar",
   isCancelled?: () => boolean,
-): Promise<{ fromCache: boolean; cacheKey: string }> {
+): Promise<{ fromCache: boolean; savedToCache: boolean; cacheKey: string }> {
   const cacheKey = getVoiceSampleCacheKey(voiceName, language);
   const player = getVoicePlayer();
-  if (!player) return { fromCache: false, cacheKey };
+  if (!player) return { fromCache: false, savedToCache: false, cacheKey };
 
-  // 1. Check local cached .wav sample first (instant & offline!)
+  // 1. Check local cached .wav/.mp3 sample first (100% instant & offline!)
   const cache = await readVoiceSampleCache();
   const cached = cache[cacheKey];
   if (cached?.uri) {
-    try {
-      const started = await player.playFile(cached.uri, 0);
-      await waitForFilePlaybackToFinish(
-        player,
-        cached.uri,
-        started.durationMs || cached.durationMs || 4000,
-        isCancelled,
-      );
-      return { fromCache: true, cacheKey };
-    } catch {
-      // Cached file missing/corrupt on disk — remove stale entry and re-fetch
+    const exists = player.fileExists
+      ? await player.fileExists(cached.uri).catch(() => true)
+      : true;
+    if (exists) {
+      try {
+        const started = await player.playFile(cached.uri, 0);
+        await waitForFilePlaybackToFinish(
+          player,
+          cached.uri,
+          started.durationMs || cached.durationMs || 4000,
+          isCancelled,
+        );
+        return { fromCache: true, savedToCache: true, cacheKey };
+      } catch {
+        // Cached file corrupt on disk — remove stale entry and re-fetch
+        delete cache[cacheKey];
+        await writeVoiceSampleCache(cache);
+      }
+    } else {
       delete cache[cacheKey];
       await writeVoiceSampleCache(cache);
     }
   }
 
-  if (isCancelled?.()) return { fromCache: false, cacheKey };
+  if (isCancelled?.()) return { fromCache: false, savedToCache: false, cacheKey };
 
-  // 2. First time only: synthesize sample via Gemini TTS & cache permanently as .wav
+  // 2. First time only: synthesize sample via Gemini TTS & cache permanently on disk!
   const sampleText =
     language === "ar"
       ? "أهلاً بيك! أنا مساعدك المالي في فاينانسي، وده صوتي الجديد."
       : "Hey there! I'm your Financy AI assistant, and this is how I sound.";
 
   const res = await synthesizeSpeechWithGemini(sampleText, language, voiceName);
-  if (isCancelled?.()) return { fromCache: false, cacheKey };
-
   const lowerMime = (res.mimeType || "").toLowerCase();
   const isPcm = lowerMime.includes("pcm") || lowerMime.includes("audio/l16");
-  if (isPcm) {
-    const sampleRate = parseSampleRate(res.mimeType);
-    const safeFileName = `voice_sample_${voiceName.toLowerCase()}_${language}.wav`;
-    try {
-      const saved = await player.savePcmChunksToWav(
+  const sampleRate = parseSampleRate(res.mimeType || "");
+  const ext = lowerMime.includes("mp3") || lowerMime.includes("mpeg")
+    ? "mp3"
+    : lowerMime.includes("ogg")
+      ? "ogg"
+      : "wav";
+  const safeFileName = `voice_sample_${voiceName.toLowerCase()}_${language}.${isPcm ? "wav" : ext}`;
+
+  // ALWAYS persist to disk even if user tapped another voice mid-download so the sample is cached!
+  let saved: { uri: string; durationMs: number } | null = null;
+  try {
+    if (isPcm) {
+      saved = await player.savePcmChunksToWav(
         [res.audioBase64],
         sampleRate,
         safeFileName,
       );
-      cache[cacheKey] = {
-        uri: saved.uri,
-        durationMs: saved.durationMs,
-        updatedAt: Date.now(),
-      };
-      await writeVoiceSampleCache(cache);
-
-      if (isCancelled?.()) return { fromCache: false, cacheKey };
-      const started = await player.playFile(saved.uri, 0);
-      await waitForFilePlaybackToFinish(
-        player,
-        saved.uri,
-        started.durationMs || saved.durationMs || 4000,
-        isCancelled,
+    } else if (player.saveAudioBase64ToFile) {
+      saved = await player.saveAudioBase64ToFile(res.audioBase64, safeFileName);
+    } else {
+      saved = await player.savePcmChunksToWav(
+        [res.audioBase64],
+        sampleRate,
+        safeFileName,
       );
-      return { fromCache: false, cacheKey };
-    } catch {
-      // Fallback to direct PCM playback if saving WAV fails
-      if (!isCancelled?.()) {
-        await player.playPcmBase64(res.audioBase64, sampleRate);
-      }
-      return { fromCache: false, cacheKey };
     }
-  } else {
-    await player.playAudioBase64(res.audioBase64, "wav");
-    return { fromCache: false, cacheKey };
+  } catch (saveErr) {
+    console.warn("[AiVoiceService] Could not cache voice sample:", saveErr);
   }
+
+  if (saved?.uri) {
+    // Re-read cache so concurrent sample downloads don't overwrite each other!
+    const latestCache = await readVoiceSampleCache();
+    latestCache[cacheKey] = {
+      uri: saved.uri,
+      durationMs: saved.durationMs,
+      updatedAt: Date.now(),
+    };
+    await writeVoiceSampleCache(latestCache);
+
+    if (isCancelled?.()) {
+      return { fromCache: false, savedToCache: true, cacheKey };
+    }
+    const started = await player.playFile(saved.uri, 0);
+    await waitForFilePlaybackToFinish(
+      player,
+      saved.uri,
+      started.durationMs || saved.durationMs || 4000,
+      isCancelled,
+    );
+    return { fromCache: false, savedToCache: true, cacheKey };
+  }
+
+  // Fallback playback if disk save somehow failed — do NOT claim savedToCache!
+  if (!isCancelled?.()) {
+    if (isPcm) {
+      await player.playPcmBase64(res.audioBase64, sampleRate);
+    } else {
+      await player.playAudioBase64(res.audioBase64, ext);
+    }
+  }
+  return { fromCache: false, savedToCache: false, cacheKey };
 }
 
 export async function startVoiceRecording(): Promise<{ uri: string }> {
@@ -721,18 +779,19 @@ export async function speakAiReplyProgressively(
       const isPcm = lowerMime.includes("pcm") || lowerMime.includes("audio/l16");
       if (isPcm) {
         sampleRate = parseSampleRate(res.mimeType);
-        pcmChunks.push(res.audioBase64);
       } else if (!firstNonPcmAudio) {
         const ext = lowerMime.includes("mp3") || lowerMime.includes("mpeg") ? "mp3" : "wav";
         firstNonPcmAudio = { base64: res.audioBase64, ext };
       }
+      // savePcmChunksToWav natively handles raw PCM16, RIFF WAV, and MP3/OGG magic bytes!
+      pcmChunks.push(res.audioBase64);
 
       if (options?.isCancelled?.()) {
         playbackCancelled = true;
       }
 
-      // Single-chunk fast path: persist WAV BEFORE playing so seek/pause/timer work immediately!
-      if (chunks.length === 1 && isPcm) {
+      // Single-chunk fast path: persist audio BEFORE playing so seek/pause/timer work immediately!
+      if (chunks.length === 1) {
         try {
           const saved = await player.savePcmChunksToWav(
             pcmChunks,
@@ -898,8 +957,8 @@ export function createLiveVoiceStreamer(
         const isPcm = lowerMime.includes("pcm") || lowerMime.includes("audio/l16");
         if (isPcm) {
           sampleRate = parseSampleRate(res.mimeType);
-          pcmChunks.push(res.audioBase64);
         }
+        pcmChunks.push(res.audioBase64);
 
         if (!playbackMuted) {
           callbacks.onChunkStarted?.(chunkCounter);

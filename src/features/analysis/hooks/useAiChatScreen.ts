@@ -640,13 +640,20 @@ export function useAiChatScreen() {
           () => speechTokenRef.current !== myToken,
         );
         if (previewRes?.cacheKey) {
-          setCachedSampleKeys((prev) =>
-            prev.includes(previewRes.cacheKey)
-              ? prev
-              : [...prev, previewRes.cacheKey],
-          );
+          setCachedSampleKeys((prev) => {
+            if (previewRes.savedToCache) {
+              return prev.includes(previewRes.cacheKey)
+                ? prev
+                : [...prev, previewRes.cacheKey];
+            }
+            return prev.filter((k) => k !== previewRes.cacheKey);
+          });
         }
       } catch (err: any) {
+        // Re-sync actual cached keys from disk if a stale entry was pruned
+        getCachedVoiceSampleKeys()
+          .then(setCachedSampleKeys)
+          .catch(() => {});
         if (speechTokenRef.current === myToken) {
           showError(err?.message || "Could not play voice sample right now.");
         }
