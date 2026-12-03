@@ -50,7 +50,8 @@ export type FinancialQueryToolName =
   | "getCategoryBreakdown"
   | "comparePeriods"
   | "getMonthlyTrend"
-  | "getBudgetAndDebtDetails";
+  | "getBudgetAndDebtDetails"
+  | "runAnalyticsSql";
 
 export interface FinancialQueryRequest {
   tool: FinancialQueryToolName;
@@ -641,6 +642,15 @@ export function executeFinancialQuery(
         },
       };
     }
+
+    case "runAnalyticsSql": {
+      return {
+        tool: "runAnalyticsSql",
+        data: {
+          error: "runAnalyticsSql must be executed asynchronously via executeSafeAnalyticsSql.",
+        },
+      };
+    }
   }
 }
 
@@ -650,6 +660,7 @@ export function isValidQueryToolName(value: unknown): value is FinancialQueryToo
     value === "getCategoryBreakdown" ||
     value === "comparePeriods" ||
     value === "getMonthlyTrend" ||
-    value === "getBudgetAndDebtDetails"
+    value === "getBudgetAndDebtDetails" ||
+    value === "runAnalyticsSql"
   );
 }

@@ -12,7 +12,7 @@ import type {
   Transaction,
   WalletAccount,
 } from "../../../shared/types";
-import { getActiveCurrency } from "../../../shared/utils";
+import { getActiveCurrency, parseTransactionDate } from "../../../shared/utils";
 import { useToast } from "../../../shared/ui";
 import { getAIConfigStatus } from "../../../infrastructure/ai/aiConfigService";
 import {
@@ -1445,13 +1445,10 @@ export function useAiChatScreen() {
                 ? `${existingDateObj.getFullYear()}-${String(existingDateObj.getMonth() + 1).padStart(2, "0")}-${String(existingDateObj.getDate()).padStart(2, "0")}`
                 : null;
             const dateChanged = !existingDateKey || action.date !== existingDateKey;
-            const parsedDate = dateChanged
-              ? new Date(`${action.date}T12:00:00`)
+            const shouldUpdateDate = dateChanged || Boolean(action.time);
+            const safeDate = shouldUpdateDate
+              ? parseTransactionDate(action.date, action.time)
               : undefined;
-            const safeDate =
-              parsedDate && !Number.isNaN(parsedDate.getTime())
-                ? parsedDate
-                : undefined;
 
             await dispatch(
               updateTransaction({
@@ -1474,14 +1471,16 @@ export function useAiChatScreen() {
               action.accountId,
               action.toAccountId,
               action.amount,
+              {
+                description: action.description,
+                note: action.note,
+                date: parseTransactionDate(action.date, action.time),
+              },
             );
             didTransfer = true;
             savedCount += 1;
           } else {
-            const parsedDate = new Date(`${action.date}T12:00:00`);
-            const safeDate = Number.isNaN(parsedDate.getTime())
-              ? new Date()
-              : parsedDate;
+            const safeDate = parseTransactionDate(action.date, action.time);
             await dispatch(
               addTransaction({
                 amount: String(action.amount),

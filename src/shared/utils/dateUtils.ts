@@ -80,6 +80,99 @@ export class DateUtils {
     return parsed ? startOfDay(parsed) : new Date();
   }
 
+  /**
+   * Parses a transaction date input while NEVER collapsing date-only strings
+   * ("YYYY-MM-DD") or midnight placeholders into 00:00 UTC / hardcoded 12:00.
+   * Uses explicit local `timeInput` ("HH:MM") when provided, otherwise preserves
+   * real timestamps or applies the current local time of day.
+   */
+  static parseTransactionDate(
+    dateInput?: Date | string | number | null,
+    timeInput?: string,
+    referenceDate?: Date,
+  ): Date {
+    const now = referenceDate ? new Date(referenceDate.getTime()) : new Date();
+
+    const parsedTime = (() => {
+      if (typeof timeInput !== "string") return null;
+      const match = timeInput.trim().match(/^([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/);
+      if (!match) return null;
+      return {
+        hours: parseInt(match[1], 10),
+        minutes: parseInt(match[2], 10),
+        seconds: match[3] ? parseInt(match[3], 10) : 0,
+      };
+    })();
+
+    const applyClock = (year: number, monthIndex: number, day: number): Date => {
+      if (parsedTime) {
+        return new Date(year, monthIndex, day, parsedTime.hours, parsedTime.minutes, parsedTime.seconds, 0);
+      }
+      return new Date(
+        year,
+        monthIndex,
+        day,
+        now.getHours(),
+        now.getMinutes(),
+        now.getSeconds(),
+        now.getMilliseconds(),
+      );
+    };
+
+    if (dateInput === null || dateInput === undefined || dateInput === "") {
+      return applyClock(now.getFullYear(), now.getMonth(), now.getDate());
+    }
+
+    if (dateInput instanceof Date) {
+      if (!isValidFns(dateInput)) {
+        return applyClock(now.getFullYear(), now.getMonth(), now.getDate());
+      }
+      if (parsedTime) {
+        return applyClock(dateInput.getFullYear(), dateInput.getMonth(), dateInput.getDate());
+      }
+      return new Date(dateInput.getTime());
+    }
+
+    if (typeof dateInput === "number") {
+      const fromEpoch = new Date(dateInput);
+      if (!isValidFns(fromEpoch)) {
+        return applyClock(now.getFullYear(), now.getMonth(), now.getDate());
+      }
+      return parsedTime
+        ? applyClock(fromEpoch.getFullYear(), fromEpoch.getMonth(), fromEpoch.getDate())
+        : fromEpoch;
+    }
+
+    const trimmed = String(dateInput).trim();
+    const dateOnlyMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (dateOnlyMatch) {
+      const year = parseInt(dateOnlyMatch[1], 10);
+      const monthIndex = parseInt(dateOnlyMatch[2], 10) - 1;
+      const day = parseInt(dateOnlyMatch[3], 10);
+      const localDate = applyClock(year, monthIndex, day);
+      if (isValidFns(localDate)) return localDate;
+    }
+
+    const utcMidnightMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T00:00:00(?:\.000)?Z$/i);
+    if (utcMidnightMatch) {
+      const year = parseInt(utcMidnightMatch[1], 10);
+      const monthIndex = parseInt(utcMidnightMatch[2], 10) - 1;
+      const day = parseInt(utcMidnightMatch[3], 10);
+      const localDate = applyClock(year, monthIndex, day);
+      if (isValidFns(localDate)) return localDate;
+    }
+
+    const parsed = DateUtils.parse(trimmed);
+    if (parsed && isValidFns(parsed)) {
+      if (parsedTime) {
+        return applyClock(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+      }
+      return parsed;
+    }
+
+    return applyClock(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+
   static isValid(input: Date | string | number | null | undefined): boolean {
     return DateUtils.parse(input) !== null;
   }
@@ -136,3 +229,4 @@ export const parseDate = DateUtils.parse;
 export const isValidDate = DateUtils.isValid;
 export const toISOString = DateUtils.toISOString;
 export const fromDateInput = DateUtils.fromInput;
+export const parseTransactionDate = DateUtils.parseTransactionDate;

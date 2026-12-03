@@ -23,6 +23,10 @@ import {
   sanitizeMemoryCategory,
   type AiMemoryItem,
 } from "./aiMemoryService";
+import {
+  executeSafeAnalyticsSql,
+  FINANCY_SQL_SCHEMA_GUIDE,
+} from "./aiSqlAnalyticsService";
 
 const { VoicePlayerModule } = NativeModules;
 
@@ -141,6 +145,22 @@ const LIVE_FINANCIAL_TOOLS = [
         },
       },
       {
+        name: "runAnalyticsSql",
+        description:
+          "Think up and execute a safe READ-ONLY SQLite SELECT (or WITH ... SELECT) query directly on Financy's local database to answer any complex, custom, or multi-step analytical question (e.g., spending by hour of day or day of week, weekend vs weekday spending, merchant frequency/averages, multi-condition filters, top N items, joins across transactions/categories/wallets/budgets/debts). Deleted rows and Secret Vault privacy are already filtered automatically. NEVER speak SQL aloud.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            sql: {
+              type: "STRING",
+              description:
+                "Single read-only SQLite SELECT or WITH ... SELECT query using tables transactions, categories, wallets, budgets, debts, debt_payments (max 80 rows).",
+            },
+          },
+          required: ["sql"],
+        },
+      },
+      {
         name: "proposeAddTransaction",
         description:
           "Propose a new expense, income, or wallet transfer for the user to confirm with one tap on screen. Never claim it is already saved — tell the user a confirmation card is ready on screen.",
@@ -155,6 +175,7 @@ const LIVE_FINANCIAL_TOOLS = [
             walletName: { type: "STRING", description: "Source wallet name (e.g. Cash, Debit meza)" },
             toWalletName: { type: "STRING", description: "Destination wallet name (only for transfer)" },
             date: { type: "STRING", description: "YYYY-MM-DD (defaults to today)" },
+            time: { type: "STRING", description: "Optional HH:MM 24h local time ONLY if the user explicitly specified a time of day; otherwise omit so the app uses the real current time" },
             note: { type: "STRING", description: "Optional short note" },
           },
           required: ["amount", "type", "description"],
@@ -175,6 +196,7 @@ const LIVE_FINANCIAL_TOOLS = [
             budgetName: { type: "STRING", description: "Updated budget name" },
             walletName: { type: "STRING", description: "Updated wallet name" },
             date: { type: "STRING", description: "Updated YYYY-MM-DD" },
+            time: { type: "STRING", description: "Optional updated HH:MM 24h local time ONLY if the user explicitly asked to change the time" },
             note: { type: "STRING", description: "Updated note" },
           },
           required: ["transactionId"],
@@ -262,7 +284,11 @@ function buildLiveSystemInstruction(
   const recentTxLines = allActiveTx
     .slice(0, 25)
     .map((t) => {
-      const d = (t.date || "").slice(0, 10);
+      const parsedDate = t.date ? new Date(t.date) : null;
+      const d =
+        parsedDate && !Number.isNaN(parsedDate.getTime())
+          ? format(parsedDate, "yyyy-MM-dd HH:mm")
+          : (t.date || "").slice(0, 10);
       const cat = t.categoryId ? catNameById.get(t.categoryId) || "" : t.type === "transfer" ? "Transfer" : "";
       const wal = t.accountId ? walletNameById.get(t.accountId) || "" : "";
       const toWal = t.toAccountId ? walletNameById.get(t.toAccountId) || "" : "";
@@ -286,7 +312,8 @@ function buildLiveSystemInstruction(
     "NOISE & CLARITY: If background noise makes a spoken amount, wallet, or merchant genuinely unclear, ask one super short Egyptian Arabic confirmation question (e.g., 'قصدك 500 جنيه ولا 50؟') instead of guessing wrong.",
     "VOICE STYLE: Reply in warm, natural Egyptian Arabic (العامية المصرية) when the user speaks Arabic, or English when they speak English. Keep answers concise and conversational (1-3 crisp sentences) unless asked for a breakdown. NEVER speak internal transaction IDs, database keys, JSON, markdown asterisks, or code aloud.",
     `CURRENCY: ${currencyRule}`,
-    `FULL DATABASE ACCESS: The user has ${allActiveTx.length} total active transactions in Financy (the 25 most recent are listed below for instant reference). Whenever the user asks about totals, all transactions in a period, a specific category/wallet, or older records beyond those 25, ALWAYS call searchTransactions, getCategoryBreakdown, comparePeriods, getMonthlyTrend, or getBudgetAndDebtDetails first — NEVER guess or say you cannot see older transactions!`,
+    `FULL DATABASE ACCESS & DYNAMIC SQL ANALYTICS: The user has ${allActiveTx.length} total active transactions in Financy (the 25 most recent are listed below for instant reference). Whenever the user asks about totals, all transactions in a period, a specific category/wallet, or older records beyond those 25, ALWAYS call searchTransactions, getCategoryBreakdown, comparePeriods, getMonthlyTrend, getBudgetAndDebtDetails, OR runAnalyticsSql first — NEVER guess or say you cannot see older transactions! For ANY complex, custom, or open-ended analytical question (like spending by hour/day-of-week, weekend vs weekday, merchant frequency/averages, multi-condition filters, top N, or cross-table joins), think up a read-only SQLite SELECT query and call runAnalyticsSql! If runAnalyticsSql returns a SQL error, immediately fix the query and retry once. NEVER speak SQL, column names, or JSON aloud.`,
+    FINANCY_SQL_SCHEMA_GUIDE,
     "WRITE CAPABILITIES:",
     "- When the user asks to ADD, UPDATE, or DELETE a transaction (or transfer between wallets), call proposeAddTransaction, proposeUpdateTransaction, or proposeDeleteTransaction so a confirmation card appears on screen. Never claim it's saved until the user taps Confirm!",
     "- For UPDATE or DELETE, ALWAYS call searchTransactions first to find the exact transactionId (pick newest matching record if ambiguous, or ask to clarify). Never read the transactionId aloud!",
@@ -375,6 +402,13 @@ function resolveLiveProposal(
     return todayStr;
   };
 
+  const parseTimeStr = (val?: unknown): string | undefined => {
+    if (typeof val === "string" && /^([01]?\d|2[0-3]):([0-5]\d)$/.test(val.trim())) {
+      return val.trim();
+    }
+    return undefined;
+  };
+
   if (toolName === "proposeAddTransaction") {
     const rawAmount = typeof args.amount === "number" ? args.amount : parseFloat(String(args.amount || ""));
     if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
@@ -415,6 +449,7 @@ function resolveLiveProposal(
         toAccountId: toWallet?.id,
         toAccountName: toWallet?.name,
         date: parseDateStr(args.date),
+        ...(parseTimeStr(args.time) ? { time: parseTimeStr(args.time) } : {}),
         note: typeof args.note === "string" && args.note.trim() ? args.note.trim() : undefined,
       },
     };
@@ -432,7 +467,11 @@ function resolveLiveProposal(
     activeWallets.find((w) => w.id === existing.accountId) || defaultWallet;
   const existingCategory = activeCategories.find((c) => c.id === existing.categoryId);
   const existingBudget = activeBudgets.find((b) => b.id === existing.budgetId);
-  const existingDate = existing.date ? existing.date.slice(0, 10) : todayStr;
+  const existingDateObj = existing.date ? new Date(existing.date) : null;
+  const existingDate =
+    existingDateObj && !Number.isNaN(existingDateObj.getTime())
+      ? format(existingDateObj, "yyyy-MM-dd")
+      : todayStr;
 
   if (toolName === "proposeDeleteTransaction") {
     return {
@@ -488,6 +527,7 @@ function resolveLiveProposal(
       : existingWallet;
   const nextDate =
     args.date !== undefined ? parseDateStr(args.date) : existingDate;
+  const nextTime = parseTimeStr(args.time);
   const nextNote =
     typeof args.note === "string" ? args.note.trim() : existing.note;
 
@@ -508,6 +548,7 @@ function resolveLiveProposal(
       accountId: nextWallet.id,
       accountName: nextWallet.name,
       date: nextDate,
+      ...(nextTime ? { time: nextTime } : {}),
       note: nextNote,
     },
   };
@@ -754,6 +795,29 @@ export class AiLiveVoiceController {
             });
           }
         }
+        continue;
+      }
+
+      if (toolName === "runAnalyticsSql") {
+        const sqlText = typeof args.sql === "string" ? args.sql : "";
+        const sqlResult = await executeSafeAnalyticsSql(
+          sqlText,
+          this.dataset.includeSecretVaults,
+        );
+        functionResponses.push({
+          id: call.id,
+          name: call.name,
+          response: sqlResult.error
+            ? { error: sqlResult.error }
+            : {
+                result: {
+                  currency: this.dataset.currency,
+                  rowCount: sqlResult.rowCount,
+                  truncated: sqlResult.truncated,
+                  rows: sqlResult.rows,
+                },
+              },
+        });
         continue;
       }
 

@@ -191,8 +191,30 @@ const safeParseDate = (dateValue: any): string | null => {
 
     // Handle string dates
     if (typeof dateValue === "string") {
+      const trimmed = dateValue.trim();
+      // Preserve current local clock time for date-only "YYYY-MM-DD" strings instead of UTC midnight (00:00Z)
+      const dateOnlyMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (dateOnlyMatch) {
+        const now = new Date();
+        const year = parseInt(dateOnlyMatch[1], 10);
+        const month = parseInt(dateOnlyMatch[2], 10) - 1;
+        const day = parseInt(dateOnlyMatch[3], 10);
+        const localDate = new Date(
+          year,
+          month,
+          day,
+          now.getHours(),
+          now.getMinutes(),
+          now.getSeconds(),
+          now.getMilliseconds(),
+        );
+        if (!isNaN(localDate.getTime()) && localDate.getFullYear() > 1900 && localDate.getFullYear() < 2100) {
+          return localDate.toISOString();
+        }
+      }
+
       // First try native Date parsing (covers ISO and many formats)
-      const nativeDate = new Date(dateValue);
+      const nativeDate = new Date(trimmed);
       if (!isNaN(nativeDate.getTime()) && nativeDate.getFullYear() > 1900 && nativeDate.getFullYear() < 2100) {
         return nativeDate.toISOString();
       }

@@ -11,7 +11,7 @@ import { addTransaction, fetchTransactions, updateTransaction } from "../store/t
 import { fetchCategories, addCategory } from "../../categories/store/categoriesSlice";
 import { fetchBudgets } from "../../budgets/store/budgetsSlice";
 import { TransactionFormData, TransactionStackParamList, TransactionType, WalletAccount } from "../../../shared/types";
-import { formatMoneyInput } from "../../../shared/utils";
+import { formatMoneyInput, parseTransactionDate } from "../../../shared/utils";
 
 import { useToast } from "../../../shared/ui";
 
@@ -255,7 +255,7 @@ export function useAddTransactionScreen() {
       if (prefilledData.budgetId) setBudgetId(prefilledData.budgetId);
       if (prefilledData.description) setDescription(prefilledData.description);
       if (prefilledData.note) setNote(prefilledData.note);
-      if (prefilledData.date) setDate(new Date(prefilledData.date));
+      if (prefilledData.date) setDate(parseTransactionDate(prefilledData.date));
       if (prefilledData.accountId) {
         setAccountId(prefilledData.accountId);
       } else {

@@ -4,7 +4,12 @@ import { useNavigation, useRoute, RouteProp } from "@react-navigation/native";
 import { StackNavigationProp } from "@react-navigation/stack";
 import { TransactionStackParamList, ParsedTransaction } from "../../../shared/types";
 
-import { formatCurrency, subtractMoney, sumMoney } from "../../../shared/utils";
+import {
+  formatCurrency,
+  parseTransactionDate,
+  subtractMoney,
+  sumMoney,
+} from "../../../shared/utils";
 import { useToast } from "../../../shared/ui";
 import { useSelector, useDispatch } from "react-redux";
 import { RootState, AppDispatch } from "../../../app/store";
@@ -24,7 +29,7 @@ function restoreTransactionDates(
 ): ParsedTransaction[] {
   return transactions.map((transaction) => ({
     ...transaction,
-    date: transaction.date ? new Date(transaction.date) : undefined,
+    date: transaction.date ? parseTransactionDate(transaction.date) : undefined,
   }));
 }
 
@@ -39,7 +44,7 @@ export function useVoiceVerifyScreen() {
   const [summary, setSummary] = useState(() => ({
     ...route.params?.receiptSummary,
     date: route.params?.receiptSummary?.date
-      ? new Date(route.params.receiptSummary.date)
+      ? parseTransactionDate(route.params.receiptSummary.date)
       : undefined,
   }));
   const [rawText, setRawText] = useState(route.params?.rawText || "");
@@ -79,7 +84,7 @@ export function useVoiceVerifyScreen() {
       setSummary({
         ...route.params.receiptSummary,
         date: route.params.receiptSummary.date
-          ? new Date(route.params.receiptSummary.date)
+          ? parseTransactionDate(route.params.receiptSummary.date)
           : undefined,
       });
     }

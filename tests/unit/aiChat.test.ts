@@ -33,6 +33,11 @@ import {
   isSafeMemoryContent,
 } from "../../src/features/analysis/services/aiMemoryService";
 import { splitTextIntoSpeechChunks } from "../../src/features/analysis/services/aiVoiceService";
+import {
+  buildSandboxedAnalyticsSql,
+  validateSafeAnalyticsSql,
+} from "../../src/features/analysis/services/aiSqlAnalyticsService";
+import { parseTransactionDate } from "../../src/shared/utils/dateUtils";
 
 async function run() {
   console.log("Running aiChat unit tests...");
@@ -435,6 +440,81 @@ async function run() {
   await clearAllAiMemories();
   assert.equal((await getAiMemories()).length, 0);
   console.log("✓ Test 10: Persistent AI Memory CRUD, dedupe, injection block, and @@MEMORY parsing passed");
+
+  // Test 11: Safe Read-Only Custom SQLite Analytics Firewall & Sandboxed Privacy CTEs
+  const validSelect = validateSafeAnalyticsSql(
+    "SELECT strftime('%H', date, 'localtime') AS hr, SUM(amount) AS total FROM transactions WHERE type = 'expense' GROUP BY hr ORDER BY total DESC;",
+  );
+  assert.equal(validSelect.valid, true);
+  assert.equal(validSelect.sanitizedSql?.endsWith(";"), false);
+
+  const validWith = validateSafeAnalyticsSql(
+    "-- hourly breakdown\nWITH agg AS (SELECT category_id, SUM(amount) AS s FROM transactions WHERE description != 'delete test' GROUP BY category_id) SELECT * FROM agg",
+  );
+  assert.equal(validWith.valid, true);
+  assert.equal(validWith.sanitizedSql?.toLowerCase().startsWith("with "), true);
+
+  // Block dangerous operations, multi-statement, schema bypass, and system/non-analytics tables
+  for (const badSql of [
+    "DELETE FROM transactions",
+    "UPDATE transactions SET amount = 0",
+    "INSERT INTO wallets(id, name) VALUES ('x', 'y')",
+    "DROP TABLE transactions",
+    "PRAGMA table_info(transactions)",
+    "SELECT * FROM transactions; DROP TABLE transactions",
+    "SELECT * FROM main.transactions",
+    "SELECT * FROM sqlite_master",
+    "SELECT * FROM settings",
+    "SELECT * FROM sync_log",
+  ]) {
+    assert.equal(validateSafeAnalyticsSql(badSql).valid, false, `Expected blocked SQL: ${badSql}`);
+  }
+
+  const sandboxedNoSecret = buildSandboxedAnalyticsSql(validSelect.sanitizedSql!, false);
+  assert.equal(sandboxedNoSecret.includes("_financy_secret_wallets"), true);
+  assert.equal(sandboxedNoSecret.includes("deleted = 0"), true);
+  assert.equal(sandboxedNoSecret.includes("LIMIT 81"), true);
+
+  const sandboxedWithSecret = buildSandboxedAnalyticsSql(validWith.sanitizedSql!, true);
+  assert.equal(sandboxedWithSecret.includes("_financy_secret_wallets"), false);
+  assert.equal(sandboxedWithSecret.includes("is_secret = 0"), false);
+  assert.equal(sandboxedWithSecret.includes("deleted = 0"), true);
+
+  const sqlStreamParsed = parseStreamedChatOutput(
+    `@@QUERY{"tool":"runAnalyticsSql","args":{"sql":"SELECT COUNT(*) AS c FROM transactions WHERE type = 'expense'"}}@@`,
+  );
+  assert.equal(sqlStreamParsed.queryRequest?.tool, "runAnalyticsSql");
+  assert.equal(
+    sqlStreamParsed.queryRequest?.args?.sql,
+    "SELECT COUNT(*) AS c FROM transactions WHERE type = 'expense'",
+  );
+  console.log("✓ Test 11: Safe read-only SQLite analytics firewall & privacy sandbox passed");
+
+  // Test 12: Transaction date parsing never defaults to 00:00 midnight or hardcoded 12:00
+  const fixedNow = new Date(2026, 11, 3, 19, 42, 15, 0); // Dec 3, 2026 19:42:15 local
+  const fromDateOnly = parseTransactionDate("2026-12-03", undefined, fixedNow);
+  assert.equal(fromDateOnly.getFullYear(), 2026);
+  assert.equal(fromDateOnly.getMonth(), 11);
+  assert.equal(fromDateOnly.getDate(), 3);
+  assert.equal(fromDateOnly.getHours(), 19);
+  assert.equal(fromDateOnly.getMinutes(), 42);
+
+  const fromUtcMidnight = parseTransactionDate("2026-12-02T00:00:00.000Z", undefined, fixedNow);
+  assert.equal(fromUtcMidnight.getFullYear(), 2026);
+  assert.equal(fromUtcMidnight.getMonth(), 11);
+  assert.equal(fromUtcMidnight.getDate(), 2);
+  assert.equal(fromUtcMidnight.getHours(), 19);
+  assert.equal(fromUtcMidnight.getMinutes(), 42);
+
+  const withExplicitTime = parseTransactionDate("2026-12-03", "21:15", fixedNow);
+  assert.equal(withExplicitTime.getHours(), 21);
+  assert.equal(withExplicitTime.getMinutes(), 15);
+
+  const realTimestamp = new Date(2026, 11, 1, 14, 30, 0, 0);
+  const preservedReal = parseTransactionDate(realTimestamp.toISOString(), undefined, fixedNow);
+  assert.equal(preservedReal.getHours(), 14);
+  assert.equal(preservedReal.getMinutes(), 30);
+  console.log("✓ Test 12: Transaction date parsing preserves local time and never defaults to midnight");
 
   console.log("All aiChat unit tests passed successfully! 💬✨");
 }

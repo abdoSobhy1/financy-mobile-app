@@ -25,7 +25,7 @@ import type {
   Transaction,
   WalletAccount,
 } from "../../../shared/types";
-import { getActiveCurrency } from "../../../shared/utils";
+import { getActiveCurrency, parseTransactionDate } from "../../../shared/utils";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { useToast } from "../../../shared/ui";
 import {
@@ -130,22 +130,8 @@ async function requestMicPermission(): Promise<boolean> {
   }
 }
 
-function parseLocalDateForTx(dateStr?: string): Date {
-  const now = new Date();
-  if (dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) {
-    const [y, m, d] = dateStr.trim().split("-").map(Number);
-    const local = new Date(
-      y,
-      m - 1,
-      d,
-      now.getHours(),
-      now.getMinutes(),
-      now.getSeconds(),
-      now.getMilliseconds(),
-    );
-    if (!Number.isNaN(local.getTime())) return local;
-  }
-  return now;
+function parseLocalDateForTx(dateStr?: string, timeStr?: string): Date {
+  return parseTransactionDate(dateStr, timeStr);
 }
 
 export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -584,6 +570,15 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           if (!proposal.transactionId) {
             throw new Error("Missing transaction ID for update.");
           }
+          const existingTx = transactions.find((t) => t.id === proposal.transactionId);
+          const existingDateObj = existingTx ? new Date(existingTx.date) : null;
+          const existingDateKey =
+            existingDateObj && !Number.isNaN(existingDateObj.getTime())
+              ? `${existingDateObj.getFullYear()}-${String(existingDateObj.getMonth() + 1).padStart(2, "0")}-${String(existingDateObj.getDate()).padStart(2, "0")}`
+              : null;
+          const dateChanged = !existingDateKey || proposal.date !== existingDateKey;
+          const shouldUpdateDate = dateChanged || Boolean(proposal.time);
+
           await dispatch(
             updateTransaction({
               id: proposal.transactionId,
@@ -595,7 +590,9 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 accountId: proposal.accountId || "default_cash",
                 description: proposal.description,
                 note: proposal.note,
-                date: parseLocalDateForTx(proposal.date),
+                ...(shouldUpdateDate
+                  ? { date: parseLocalDateForTx(proposal.date, proposal.time) }
+                  : {}),
               },
             }),
           ).unwrap();
@@ -611,7 +608,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             {
               description: proposal.description,
               note: proposal.note,
-              date: parseLocalDateForTx(proposal.date),
+              date: parseLocalDateForTx(proposal.date, proposal.time),
             },
           );
           await dispatch(fetchTransactions()).unwrap();
@@ -629,7 +626,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               accountId: proposal.accountId || "default_cash",
               description: proposal.description,
               note: proposal.note,
-              date: parseLocalDateForTx(proposal.date),
+              date: parseLocalDateForTx(proposal.date, proposal.time),
             }),
           ).unwrap();
           showSuccess(`Saved "${proposal.description}"`);
@@ -651,6 +648,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       showError,
       showSuccess,
       touchActivity,
+      transactions,
     ],
   );
 
