@@ -21,6 +21,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -104,6 +105,8 @@ class LiveVoiceOverlayService : Service() {
 
   private var isOverlayVisible = false
   private var isDockOpen = false
+  private var isInForeground = false
+  private var wakeLock: PowerManager.WakeLock? = null
   private var currentStatus = "listening"
   private var currentMuted = false
   private var currentLevel = 0f
@@ -199,7 +202,33 @@ class LiveVoiceOverlayService : Service() {
       .build()
   }
 
+  private fun acquireWakeLock() {
+    try {
+      if (wakeLock?.isHeld == true) return
+      val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+      val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Financy:LiveVoiceWakeLock")
+      lock.setReferenceCounted(false)
+      lock.acquire(60 * 60 * 1000L) // max 60 min safety cap
+      wakeLock = lock
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun releaseWakeLock() {
+    try {
+      if (wakeLock?.isHeld == true) {
+        wakeLock?.release()
+      }
+    } catch (_: Exception) {
+    }
+    wakeLock = null
+  }
+
   private fun startInForeground() {
+    if (isInForeground) {
+      updateNotification()
+      return
+    }
     val notification = buildForegroundNotification()
     try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -207,9 +236,11 @@ class LiveVoiceOverlayService : Service() {
       } else {
         startForeground(NOTIF_ID, notification)
       }
+      isInForeground = true
     } catch (_: Exception) {
       try {
         startForeground(NOTIF_ID, notification)
+        isInForeground = true
       } catch (_: Exception) {
       }
     }
@@ -239,9 +270,15 @@ class LiveVoiceOverlayService : Service() {
     when (action) {
       ACTION_START_FOREGROUND -> {
         startInForeground()
+        acquireWakeLock()
       }
       ACTION_SHOW_OVERLAY -> {
-        startInForeground()
+        if (!isInForeground) {
+          startInForeground()
+        } else {
+          updateNotification()
+        }
+        acquireWakeLock()
         isOverlayVisible = true
         isDockOpen = false
         showOrbOverlay()
@@ -260,6 +297,8 @@ class LiveVoiceOverlayService : Service() {
       ACTION_STOP_ALL -> {
         isOverlayVisible = false
         isDockOpen = false
+        isInForeground = false
+        releaseWakeLock()
         removeAllOverlayViews()
         try {
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -434,10 +473,11 @@ class LiveVoiceOverlayService : Service() {
         bringAppToFrontAndExpand()
       },
       onCenterPillTap = {
-        when (currentStatus) {
-          "paused" -> emitOverlayAction("resume")
-          "speaking" -> emitOverlayAction("interrupt")
-          else -> emitOverlayAction("pause")
+        when {
+          currentStatus == "paused" -> emitOverlayAction("resume")
+          currentMuted -> emitOverlayAction("toggleMute")
+          currentStatus == "speaking" -> emitOverlayAction("interrupt")
+          else -> bringAppToFrontAndExpand()
         }
       },
       onMuteOrResumeTap = {
@@ -639,6 +679,8 @@ class LiveVoiceOverlayService : Service() {
   }
 
   override fun onDestroy() {
+    isInForeground = false
+    releaseWakeLock()
     removeAllOverlayViews()
     super.onDestroy()
   }

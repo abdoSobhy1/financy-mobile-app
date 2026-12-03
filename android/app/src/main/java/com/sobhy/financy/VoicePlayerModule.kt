@@ -1323,9 +1323,11 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
 
   @ReactMethod
   fun stop(promise: Promise) {
+    // Only stop standard chat MediaPlayer / TTS playback.
+    // Active Gemini Live Voice sessions manage their own lifecycle via
+    // stopLiveMicStream() / stopLiveAudioPlayback() so navigating away from
+    // AiChatScreen while minimized to the floating bubble NEVER kills the mic!
     stopPlaybackInternal()
-    stopLiveMicInternal()
-    stopLiveAudioPlaybackInternal()
     promise.resolve(true)
   }
 

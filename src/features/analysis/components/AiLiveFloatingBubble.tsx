@@ -353,10 +353,13 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
   const handleDockPillPress = () => {
     if (isPaused) {
       onResume();
+    } else if (isMuted) {
+      onToggleMute();
     } else if (isSpeaking) {
       onInterrupt();
     } else {
-      onPause();
+      setIsDockOpen(false);
+      onExpand();
     }
   };
 

@@ -124,6 +124,9 @@ class LiveOverlayModule(private val reactContext: ReactApplicationContext) :
     pendingCount: Int,
     theme: ReadableMap?
   ) {
+    // The microphone Foreground Service is already running from startForegroundSession()
+    // while the app was in foreground; use plain startService here so Android 14/15 never
+    // rejects a background startForegroundService(MICROPHONE) call.
     dispatchServiceAction(
       action = LiveVoiceOverlayService.ACTION_SHOW_OVERLAY,
       status = status,
@@ -131,7 +134,7 @@ class LiveOverlayModule(private val reactContext: ReactApplicationContext) :
       level = level,
       pendingCount = pendingCount,
       theme = theme,
-      startForegroundService = true
+      startForegroundService = false
     )
   }
 
