@@ -154,6 +154,17 @@ Module._load = function (request, parent, isMain) {
     }
     if (request.includes("expo-modules-core")) return { requireNativeModule: () => ({}), NativeModulesProxy: {}, EventEmitter: class {} };
     if (request.includes("expo-task-manager")) return mockTaskManager;
+    if (request === "@shopify/react-native-skia") {
+      return {
+        Canvas: () => null,
+        Circle: () => null,
+        RoundedRect: () => null,
+        RadialGradient: () => null,
+        Shader: () => null,
+        vec: (x, y) => ({ x, y }),
+        Skia: { RuntimeEffect: { Make: () => null } },
+      };
+    }
     if (request.includes("expo-crypto")) {
       return {
         randomUUID: () => "mock-uuid",

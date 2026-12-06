@@ -17,11 +17,13 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -691,19 +693,126 @@ private fun colorWithAlpha(color: Int, alpha: Int): Int {
   return Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
 }
 
+private const val SMOKE_AGSL_SHADER = """
+uniform float u_time;
+uniform float u_audio;
+uniform float u_saturation;
+uniform float2 u_resolution;
+uniform float2 u_origin;
+uniform float3 u_colDeep;
+uniform float3 u_colMid;
+uniform float3 u_colAccent;
+uniform float3 u_colWisp;
+
+float hash(float2 p) {
+  p = fract(p * float2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float noise(float2 p) {
+  float2 i = floor(p);
+  float2 f = fract(p);
+  float2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash(i);
+  float b = hash(i + float2(1.0, 0.0));
+  float c = hash(i + float2(0.0, 1.0));
+  float d = hash(i + float2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float fbm(float2 p) {
+  float value = 0.0;
+  float amp = 0.52;
+  float2x2 rot = float2x2(0.80, 0.60, -0.60, 0.80);
+  for (int i = 0; i < 5; i++) {
+    value += amp * noise(p);
+    p = rot * p * 2.02 + float2(1.7, 9.2);
+    amp *= 0.5;
+  }
+  return value;
+}
+
+half4 main(float2 fragCoord) {
+  float2 localCoord = fragCoord - u_origin;
+  float minDim = max(1.0, min(u_resolution.x, u_resolution.y));
+  float2 p = (localCoord - 0.5 * u_resolution) / minDim;
+  float2 normPos = (localCoord - 0.5 * u_resolution) / max(float2(1.0), 0.5 * u_resolution);
+  float radial = length(normPos);
+
+  float t = u_time;
+  float audio = clamp(u_audio, 0.0, 1.0);
+  float scale = 2.6 - audio * 0.38;
+  float2 st = p * scale;
+
+  float2 q = float2(
+    fbm(st + float2(t * 0.28, -t * 0.19)),
+    fbm(st + float2(5.2, 1.3) + float2(-t * 0.22, t * 0.26))
+  );
+
+  float warpAmp = 1.65 + audio * 0.88;
+  float2 r = float2(
+    fbm(st + warpAmp * q + float2(1.7, 9.2) + float2(t * 0.37, t * 0.16)),
+    fbm(st + warpAmp * q + float2(8.3, 2.8) + float2(-t * 0.31, -t * 0.24))
+  );
+
+  float density = fbm(st + (1.85 + audio * 0.68) * r);
+  float smoke = smoothstep(0.16, 0.88, density);
+  float curlStrength = smoothstep(0.28, 0.94, length(r));
+  float wisps = pow(clamp(density * 1.16, 0.001, 1.0), 2.55) * curlStrength;
+  float tendril = smoothstep(0.42, 0.88, abs(q.x - r.y) * 1.55) * (0.42 + audio * 0.58);
+
+  float3 obsidian = float3(0.03, 0.04, 0.09);
+  float3 col = mix(obsidian, u_colDeep, smoothstep(0.04, 0.60, smoke));
+  col = mix(col, u_colMid, smoothstep(0.30, 0.82, smoke * (0.64 + 0.54 * q.x)));
+  col = mix(col, u_colAccent, smoothstep(0.26, 0.84, r.y * smoke) * (0.66 + audio * 0.34));
+  col += u_colWisp * (wisps * (0.58 + audio * 0.52) + tendril * 0.30);
+
+  float fresnel = pow(clamp(radial, 0.001, 1.0), 3.1) * smoothstep(1.06, 0.72, radial);
+  float3 rimCol = mix(u_colMid, u_colWisp, 0.45);
+  col += rimCol * fresnel * (0.38 + audio * 0.36);
+
+  float vignette = smoothstep(1.08, 0.34, radial);
+  col *= mix(0.40, 1.0, vignette);
+  col *= 0.94 + audio * 0.26;
+
+  float luma = dot(col, float3(0.299, 0.587, 0.114));
+  col = mix(float3(luma), col, u_saturation);
+
+  col = clamp(col, 0.0, 1.0);
+  return half4(col, 1.0);
+}
+"""
+
+private fun mixRgbChannel(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
 /**
- * 60fps Material You Circular Luminous Orb (Video 1 & Video 2 aesthetic)
+ * 60fps Hardware AGSL Smoke Orb (API 33+ RuntimeShader, Canvas fallback on older Android)
  */
 private class MaterialYouOrbView(context: Context) : View(context) {
   private val density = context.resources.displayMetrics.density
   private var status = "listening"
   private var isMuted = false
   private var micLevel = 0f
-  private var smoothLevel = 0f
+  private var smoothLevel = 0.2f
   private var pendingCount = 0
   private var theme = OverlayThemeColors()
   private var phase = 0f
+  private var smokePhase = 0f
+  private var cadenceClock = 0f
+  private var currentSpeed = 0.55f
+  private var currentSaturation = 0.85f
+  private var lastFrameMs = SystemClock.uptimeMillis()
   private var isDismissHover = false
+  private val runtimeShader: RuntimeShader? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    try {
+      RuntimeShader(SMOKE_AGSL_SHADER)
+    } catch (_: Exception) {
+      null
+    }
+  } else {
+    null
+  }
 
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
   private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -716,7 +825,9 @@ private class MaterialYouOrbView(context: Context) : View(context) {
   private var animator: ValueAnimator? = null
 
   init {
-    setLayerType(LAYER_TYPE_SOFTWARE, null)
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+      setLayerType(LAYER_TYPE_SOFTWARE, null)
+    }
     startAnimation()
   }
 
@@ -744,20 +855,47 @@ private class MaterialYouOrbView(context: Context) : View(context) {
 
   private fun startAnimation() {
     animator?.cancel()
+    lastFrameMs = SystemClock.uptimeMillis()
     animator = ValueAnimator.ofFloat(0f, 360f).apply {
       duration = 3200L
       repeatCount = ValueAnimator.INFINITE
       interpolator = LinearInterpolator()
       addUpdateListener { anim ->
+        val nowMs = SystemClock.uptimeMillis()
+        val dtSec = ((nowMs - lastFrameMs).coerceIn(1L, 50L)) / 1000f
+        lastFrameMs = nowMs
         phase = anim.animatedValue as Float
+        cadenceClock += dtSec
+
+        val targetSpeed = when {
+          status == "paused" || status == "idle" -> 0.25f
+          status == "thinking" || status == "connecting" -> 1.10f
+          status == "speaking" -> 0.75f
+          status == "error" -> 0.45f
+          isMuted -> 0.30f
+          else -> 0.55f
+        }
+        val targetSat = when {
+          status == "paused" || status == "idle" -> 0.25f
+          status == "thinking" || status == "connecting" -> 1.15f
+          status == "speaking" -> 1.00f
+          status == "error" -> 0.95f
+          isMuted -> 0.36f
+          else -> 0.85f
+        }
+        val lerpStep = min(1f, dtSec * 4.5f)
+        currentSpeed += (targetSpeed - currentSpeed) * lerpStep
+        currentSaturation += (targetSat - currentSaturation) * lerpStep
+        smokePhase += dtSec * currentSpeed
+
         val targetLevel = when {
-          status == "paused" -> 0.04f
-          status == "speaking" -> 0.52f + 0.36f * abs(sin(Math.toRadians(phase * 2.4).toFloat()))
-          status == "thinking" -> 0.34f + 0.22f * abs(sin(Math.toRadians(phase * 1.4).toFloat()))
+          status == "paused" || status == "idle" -> 0.08f + 0.04f * sin(cadenceClock * 1.4f)
+          status == "speaking" -> (0.52f + 0.22f * sin(cadenceClock * 5.2f) + 0.14f * sin(cadenceClock * 8.7f + 1.3f)).coerceIn(0.18f, 1f)
+          status == "thinking" || status == "connecting" -> 0.54f
           isMuted -> 0.08f
           else -> max(0.16f, micLevel)
         }
-        smoothLevel += (targetLevel - smoothLevel) * 0.22f
+        smoothLevel += (targetLevel - smoothLevel) * min(1f, dtSec * 12f)
         invalidate()
       }
       start()
@@ -809,140 +947,100 @@ private class MaterialYouOrbView(context: Context) : View(context) {
     )
     canvas.drawCircle(cx, cy, auraRadius, paint)
 
-    // Clip to perfect sphere
+    // Clip to perfect circular orb
     canvas.save()
     clipPath.reset()
     clipPath.addCircle(cx, cy, r, Path.Direction.CW)
     canvas.clipPath(clipPath)
 
-    // 1. 3D Spherical Material You base illumination
-    paint.reset()
-    paint.isAntiAlias = true
-    val topBase = if (theme.isDark) theme.surface else theme.surfaceVariant
-    val bottomBase = if (theme.isDark) theme.background else theme.primaryContainer
-    paint.shader = RadialGradient(
-      cx - r * 0.28f,
-      cy - r * 0.34f,
-      max(1f, r * 1.45f),
-      intArrayOf(topBase, bottomBase),
-      floatArrayOf(0f, 1f),
-      Shader.TileMode.CLAMP
-    )
-    canvas.drawCircle(cx, cy, r, paint)
-
-    // 2. Multi-layer counter-orbiting iridescent fluid plasma lobes (WebGL shader-inspired)
-    val isPaused = status == "paused"
+    val isPaused = status == "paused" || status == "idle"
     val isError = status == "error"
-    val speedMult = when {
-      isPaused -> 0.35f
-      status == "thinking" -> 2.4f
-      status == "speaking" -> 1.8f
-      else -> 1.0f
-    }
-    val radA = Math.toRadians((phase * speedMult).toDouble())
-    val radB = Math.toRadians((-phase * speedMult * 0.73 + 120.0).toDouble())
-    val radC = Math.toRadians((phase * speedMult * 1.31 + 230.0).toDouble())
-    val orbitAmp = r * (0.28f + smoothLevel * 0.14f)
 
-    if (isPaused) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && runtimeShader != null) {
+      val pr = Color.red(theme.primary) / 255f
+      val pg = Color.green(theme.primary) / 255f
+      val pb = Color.blue(theme.primary) / 255f
+      val tr = Color.red(theme.tertiary) / 255f
+      val tg = Color.green(theme.tertiary) / 255f
+      val tb = Color.blue(theme.tertiary) / 255f
+      val er = Color.red(theme.error) / 255f
+      val eg = Color.green(theme.error) / 255f
+      val eb = Color.blue(theme.error) / 255f
+
+      val deep: FloatArray
+      val mid: FloatArray
+      val accent: FloatArray
+      val wisp: FloatArray
+      when {
+        isError -> {
+          deep = floatArrayOf(mixRgbChannel(0.22f, er, 0.35f), mixRgbChannel(0.05f, eg, 0.35f), mixRgbChannel(0.08f, eb, 0.35f))
+          mid = floatArrayOf(er, eg, eb)
+          accent = floatArrayOf(0.95f, 0.45f, 0.36f)
+          wisp = floatArrayOf(1.0f, 0.82f, 0.80f)
+        }
+        status == "thinking" || status == "connecting" -> {
+          deep = floatArrayOf(mixRgbChannel(0.14f, tr, 0.30f), mixRgbChannel(0.07f, tg, 0.30f), mixRgbChannel(0.34f, tb, 0.30f))
+          mid = floatArrayOf(mixRgbChannel(0.52f, tr, 0.35f), mixRgbChannel(0.22f, tg, 0.35f), mixRgbChannel(0.94f, tb, 0.35f))
+          accent = floatArrayOf(mixRgbChannel(0.16f, pr, 0.45f), mixRgbChannel(0.84f, pg, 0.45f), mixRgbChannel(0.96f, pb, 0.45f))
+          wisp = floatArrayOf(mixRgbChannel(0.92f, pr, 0.25f), mixRgbChannel(0.72f, pg, 0.25f), mixRgbChannel(1.0f, pb, 0.25f))
+        }
+        isPaused || isMuted -> {
+          deep = floatArrayOf(mixRgbChannel(0.08f, pr, 0.18f), mixRgbChannel(0.11f, pg, 0.18f), mixRgbChannel(0.24f, pb, 0.18f))
+          mid = floatArrayOf(mixRgbChannel(0.24f, pr, 0.30f), mixRgbChannel(0.36f, pg, 0.30f), mixRgbChannel(0.58f, pb, 0.30f))
+          accent = floatArrayOf(mixRgbChannel(0.34f, tr, 0.25f), mixRgbChannel(0.32f, tg, 0.25f), mixRgbChannel(0.56f, tb, 0.25f))
+          wisp = floatArrayOf(0.74f, 0.82f, 0.94f)
+        }
+        else -> {
+          deep = floatArrayOf(mixRgbChannel(0.07f, pr, 0.26f), mixRgbChannel(0.13f, pg, 0.26f), mixRgbChannel(0.32f, pb, 0.26f))
+          mid = floatArrayOf(mixRgbChannel(0.13f, pr, 0.55f), mixRgbChannel(0.74f, pg, 0.55f), mixRgbChannel(0.86f, pb, 0.55f))
+          accent = floatArrayOf(mixRgbChannel(0.45f, tr, 0.48f), mixRgbChannel(0.32f, tg, 0.48f), mixRgbChannel(0.92f, tb, 0.48f))
+          wisp = floatArrayOf(mixRgbChannel(0.80f, pr, 0.25f), mixRgbChannel(0.92f, pg, 0.25f), mixRgbChannel(1.0f, pb, 0.25f))
+        }
+      }
+
+      runtimeShader.setFloatUniform("u_time", smokePhase)
+      runtimeShader.setFloatUniform("u_audio", smoothLevel)
+      runtimeShader.setFloatUniform("u_saturation", currentSaturation)
+      runtimeShader.setFloatUniform("u_resolution", r * 2f, r * 2f)
+      runtimeShader.setFloatUniform("u_origin", cx - r, cy - r)
+      runtimeShader.setFloatUniform("u_colDeep", deep[0], deep[1], deep[2])
+      runtimeShader.setFloatUniform("u_colMid", mid[0], mid[1], mid[2])
+      runtimeShader.setFloatUniform("u_colAccent", accent[0], accent[1], accent[2])
+      runtimeShader.setFloatUniform("u_colWisp", wisp[0], wisp[1], wisp[2])
+
       paint.reset()
       paint.isAntiAlias = true
-      paint.shader = RadialGradient(
-        cx + cos(radA).toFloat() * orbitAmp * 0.5f,
-        cy + r * 0.45f,
-        max(1f, r * 1.15f),
-        intArrayOf(
-          colorWithAlpha(theme.onSurfaceVariant, 105),
-          colorWithAlpha(theme.onSurfaceVariant, 28),
-          Color.TRANSPARENT
-        ),
-        floatArrayOf(0f, 0.55f, 1f),
-        Shader.TileMode.CLAMP
-      )
-      canvas.drawCircle(cx, cy, r, paint)
-    } else if (isError) {
-      paint.reset()
-      paint.isAntiAlias = true
-      paint.shader = RadialGradient(
-        cx,
-        cy + r * 0.3f,
-        max(1f, r * 1.25f),
-        intArrayOf(theme.error, colorWithAlpha(theme.error, 95), Color.TRANSPARENT),
-        floatArrayOf(0f, 0.55f, 1f),
-        Shader.TileMode.CLAMP
-      )
+      paint.shader = runtimeShader
       canvas.drawCircle(cx, cy, r, paint)
     } else {
-      // Lobe 1 (CW primary plasma)
+      // Fallback for Android < 13 (deep obsidian + smoky radial layers, zero white glass shine)
+      paint.reset()
+      paint.isAntiAlias = true
+      paint.color = Color.rgb(8, 10, 23)
+      canvas.drawCircle(cx, cy, r, paint)
+
+      val radA = Math.toRadians((phase * currentSpeed * 1.5f).toDouble())
+      val radB = Math.toRadians((-phase * currentSpeed * 1.1f + 120.0).toDouble())
+      val orbitAmp = r * (0.28f + smoothLevel * 0.14f)
+
       val l1x = cx + cos(radA).toFloat() * orbitAmp
-      val l1y = cy + sin(radA).toFloat() * orbitAmp + r * 0.18f
-      paint.reset()
-      paint.isAntiAlias = true
+      val l1y = cy + sin(radA).toFloat() * orbitAmp
       paint.shader = RadialGradient(
-        l1x,
-        l1y,
-        max(1f, r * (0.85f + smoothLevel * 0.48f)),
-        intArrayOf(
-          colorWithAlpha(theme.primary, 235),
-          colorWithAlpha(theme.tertiary, 130),
-          Color.TRANSPARENT
-        ),
-        floatArrayOf(0f, 0.55f, 1f),
-        Shader.TileMode.CLAMP
+        l1x, l1y, max(1f, r * (0.9f + smoothLevel * 0.4f)),
+        intArrayOf(colorWithAlpha(if (isError) theme.error else theme.primary, 210), Color.TRANSPARENT),
+        floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
       )
       canvas.drawCircle(cx, cy, r, paint)
 
-      // Lobe 2 (CCW tertiary iridescent warp)
-      val l2x = cx + cos(radB).toFloat() * orbitAmp * 1.1f
-      val l2y = cy + sin(radB).toFloat() * orbitAmp * 0.9f
-      paint.reset()
-      paint.isAntiAlias = true
+      val l2x = cx + cos(radB).toFloat() * orbitAmp
+      val l2y = cy + sin(radB).toFloat() * orbitAmp
       paint.shader = RadialGradient(
-        l2x,
-        l2y,
-        max(1f, r * (0.78f + smoothLevel * 0.42f)),
-        intArrayOf(
-          colorWithAlpha(theme.tertiary, 215),
-          colorWithAlpha(theme.primaryContainer, 120),
-          Color.TRANSPARENT
-        ),
-        floatArrayOf(0f, 0.58f, 1f),
-        Shader.TileMode.CLAMP
-      )
-      canvas.drawCircle(cx, cy, r, paint)
-
-      // Lobe 3 (Bright luminous voice-reactive core sheen at bottom rim)
-      val l3x = cx + cos(radC).toFloat() * r * 0.25f
-      val l3y = cy + r * (0.78f - smoothLevel * 0.34f)
-      paint.reset()
-      paint.isAntiAlias = true
-      paint.shader = RadialGradient(
-        l3x,
-        l3y,
-        max(1f, r * (0.58f + smoothLevel * 0.45f)),
-        intArrayOf(
-          colorWithAlpha(if (theme.isDark) theme.onPrimary else theme.surface, 200),
-          colorWithAlpha(theme.primary, 175),
-          Color.TRANSPARENT
-        ),
-        floatArrayOf(0f, 0.45f, 1f),
-        Shader.TileMode.CLAMP
+        l2x, l2y, max(1f, r * (0.85f + smoothLevel * 0.35f)),
+        intArrayOf(colorWithAlpha(if (isError) theme.errorContainer else theme.tertiary, 185), Color.TRANSPARENT),
+        floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
       )
       canvas.drawCircle(cx, cy, r, paint)
     }
-
-    // 3. 3D Tactile Glass Specular Top-Left Dome Reflection
-    paint.reset()
-    paint.isAntiAlias = true
-    paint.shader = RadialGradient(
-      cx - r * 0.32f,
-      cy - r * 0.42f,
-      max(1f, r * 0.72f),
-      intArrayOf(colorWithAlpha(theme.onSurface, if (theme.isDark) 58 else 95), Color.TRANSPARENT),
-      floatArrayOf(0f, 1f),
-      Shader.TileMode.CLAMP
-    )
-    canvas.drawCircle(cx, cy, r, paint)
 
     // Minimal center badge ONLY when Paused or Muted
     if (isPaused || isMuted) {
