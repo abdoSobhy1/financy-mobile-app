@@ -111,7 +111,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
   }, [status, isMuted, colors]);
 
   const hasProposals = pendingProposals.length > 0;
-  const orbSize = hasProposals ? 94 : 144;
+  const orbSize = hasProposals ? 104 : 172;
 
   return (
     <Modal

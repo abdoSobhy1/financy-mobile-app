@@ -997,6 +997,18 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
+  private fun emitLiveOutputLevel(level: Double) {
+    try {
+      if (!reactContext.hasActiveReactInstance()) return
+      val map = Arguments.createMap()
+      map.putDouble("level", level)
+      reactContext
+        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+        .emit("onLiveOutputLevel", map)
+    } catch (_: Exception) {
+    }
+  }
+
   private fun computePcm16Level(buffer: ByteArray, bytesRead: Int): Double {
     if (bytesRead < 2) return 0.0
     var sumSquares = 0.0
@@ -1010,7 +1022,11 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
       i += 2
     }
     val rms = sqrt(sumSquares / sampleCount.coerceAtLeast(1))
-    return min(1.0, rms * 3.8)
+    if (rms <= 1e-6) return 0.0
+    val db = 20.0 * kotlin.math.log10(rms)
+    val minDb = -52.0
+    val maxDb = -8.0
+    return ((db - minDb) / (maxDb - minDb)).coerceIn(0.0, 1.0)
   }
 
   private fun stopLiveMicInternal() {
@@ -1403,6 +1419,8 @@ class VoicePlayerModule(private val reactContext: ReactApplicationContext) :
         if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
           track.play()
         }
+        val outLevel = computePcm16Level(pcmBytes, pcmBytes.size)
+        emitLiveOutputLevel(outLevel)
         track.write(pcmBytes, 0, pcmBytes.size)
       } catch (_: Exception) {
       }

@@ -612,6 +612,7 @@ export function isLiveVoiceSupported(): boolean {
 export class AiLiveVoiceController {
   private ws: WebSocket | null = null;
   private micSub: EmitterSubscription | null = null;
+  private outputLevelSub: EmitterSubscription | null = null;
   private status: LiveVoiceStatus = "idle";
   private isMuted = false;
   private isClosed = false;
@@ -982,12 +983,23 @@ export class AiLiveVoiceController {
 
         try {
           this.micSub?.remove();
+          this.outputLevelSub?.remove();
+          this.outputLevelSub = DeviceEventEmitter.addListener(
+            "onLiveOutputLevel",
+            (payload: { level?: number }) => {
+              if (this.isClosed || this.status !== "speaking") return;
+              const outLvl = typeof payload?.level === "number" ? payload.level : 0;
+              this.callbacks?.onMicLevel?.(outLvl);
+            },
+          );
           this.micSub = DeviceEventEmitter.addListener(
             "onLiveMicChunk",
             (payload: { data?: string; level?: number }) => {
               if (this.isClosed) return;
               const lvl = typeof payload?.level === "number" ? payload.level : 0;
-              this.callbacks?.onMicLevel?.(this.isMuted ? 0 : lvl);
+              if (this.status !== "speaking") {
+                this.callbacks?.onMicLevel?.(this.isMuted ? 0 : lvl);
+              }
 
               if (this.isMuted || !payload?.data) return;
               if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -1276,6 +1288,8 @@ export class AiLiveVoiceController {
 
     this.micSub?.remove();
     this.micSub = null;
+    this.outputLevelSub?.remove();
+    this.outputLevelSub = null;
 
     const socket = this.ws;
     this.ws = null;
@@ -1319,6 +1333,8 @@ export class AiLiveVoiceController {
 
     this.micSub?.remove();
     this.micSub = null;
+    this.outputLevelSub?.remove();
+    this.outputLevelSub = null;
 
     const socket = this.ws;
     this.ws = null;

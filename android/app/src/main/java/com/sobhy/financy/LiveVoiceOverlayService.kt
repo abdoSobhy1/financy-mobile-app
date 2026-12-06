@@ -699,82 +699,72 @@ uniform float u_audio;
 uniform float u_saturation;
 uniform float2 u_resolution;
 uniform float2 u_origin;
-uniform float3 u_colDeep;
-uniform float3 u_colMid;
-uniform float3 u_colAccent;
-uniform float3 u_colWisp;
 
 float hash(float2 p) {
-  p = fract(p * float2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
+  return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123);
 }
 
 float noise(float2 p) {
   float2 i = floor(p);
   float2 f = fract(p);
   float2 u = f * f * (3.0 - 2.0 * f);
-  float a = hash(i);
-  float b = hash(i + float2(1.0, 0.0));
-  float c = hash(i + float2(0.0, 1.0));
-  float d = hash(i + float2(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  return mix(
+    mix(hash(i + float2(0.0, 0.0)), hash(i + float2(1.0, 0.0)), u.x),
+    mix(hash(i + float2(0.0, 1.0)), hash(i + float2(1.0, 1.0)), u.x),
+    u.y
+  );
 }
 
 float fbm(float2 p) {
-  float value = 0.0;
-  float amp = 0.52;
+  float v = 0.0;
+  float amp = 0.5;
   float2x2 rot = float2x2(0.80, 0.60, -0.60, 0.80);
   for (int i = 0; i < 5; i++) {
-    value += amp * noise(p);
-    p = rot * p * 2.02 + float2(1.7, 9.2);
+    v += amp * noise(p);
+    p = rot * p * 2.02;
     amp *= 0.5;
   }
-  return value;
+  return v;
 }
 
 half4 main(float2 fragCoord) {
   float2 localCoord = fragCoord - u_origin;
-  float minDim = max(1.0, min(u_resolution.x, u_resolution.y));
-  float2 p = (localCoord - 0.5 * u_resolution) / minDim;
-  float2 normPos = (localCoord - 0.5 * u_resolution) / max(float2(1.0), 0.5 * u_resolution);
-  float radial = length(normPos);
-
+  float2 uv = (localCoord - 0.5 * u_resolution) / max(1.0, min(u_resolution.x, u_resolution.y));
+  float dist = length(uv);
   float t = u_time;
-  float audio = clamp(u_audio, 0.0, 1.0);
-  float scale = 2.6 - audio * 0.38;
-  float2 st = p * scale;
+  float a = clamp(u_audio, 0.0, 1.0);
+
+  float2 p = uv * (3.0 - a * 0.45);
+  p.y += t * 0.7;
 
   float2 q = float2(
-    fbm(st + float2(t * 0.28, -t * 0.19)),
-    fbm(st + float2(5.2, 1.3) + float2(-t * 0.22, t * 0.26))
+    fbm(p + float2(0.0, 0.0) + 0.15 * t + a * 0.22),
+    fbm(p + float2(5.2, 1.3) - 0.12 * t - a * 0.22)
   );
 
-  float warpAmp = 1.65 + audio * 0.88;
+  float qWarp = 3.8 + a * 0.95;
   float2 r = float2(
-    fbm(st + warpAmp * q + float2(1.7, 9.2) + float2(t * 0.37, t * 0.16)),
-    fbm(st + warpAmp * q + float2(8.3, 2.8) + float2(-t * 0.31, -t * 0.24))
+    fbm(p + qWarp * q + float2(1.7, 9.2) + 0.22 * t + a * 0.68),
+    fbm(p + qWarp * q + float2(8.3, 2.8) + 0.18 * t - a * 0.68)
   );
 
-  float density = fbm(st + (1.85 + audio * 0.68) * r);
-  float smoke = smoothstep(0.16, 0.88, density);
-  float curlStrength = smoothstep(0.28, 0.94, length(r));
-  float wisps = pow(clamp(density * 1.16, 0.001, 1.0), 2.55) * curlStrength;
-  float tendril = smoothstep(0.42, 0.88, abs(q.x - r.y) * 1.55) * (0.42 + audio * 0.58);
+  float density = fbm(p + (3.5 + a * 0.65) * r);
+  float wisp = smoothstep(0.32 - a * 0.07, 0.88, density);
+  float fineTendrils = smoothstep(0.45 - a * 0.09, 0.95, fbm(p * 1.8 + r * 2.5));
 
-  float3 obsidian = float3(0.03, 0.04, 0.09);
-  float3 col = mix(obsidian, u_colDeep, smoothstep(0.04, 0.60, smoke));
-  col = mix(col, u_colMid, smoothstep(0.30, 0.82, smoke * (0.64 + 0.54 * q.x)));
-  col = mix(col, u_colAccent, smoothstep(0.26, 0.84, r.y * smoke) * (0.66 + audio * 0.34));
-  col += u_colWisp * (wisps * (0.58 + audio * 0.52) + tendril * 0.30);
+  float3 bg        = float3(0.03, 0.04, 0.09);
+  float3 deepSmoke = float3(0.24, 0.14, 0.48);
+  float3 midSmoke  = float3(0.05, 0.62, 0.82);
+  float3 hotCore   = float3(0.85, 0.94, 1.00);
 
-  float fresnel = pow(clamp(radial, 0.001, 1.0), 3.1) * smoothstep(1.06, 0.72, radial);
-  float3 rimCol = mix(u_colMid, u_colWisp, 0.45);
-  col += rimCol * fresnel * (0.38 + audio * 0.36);
+  float3 col = mix(bg, deepSmoke, smoothstep(0.15, 0.65, length(q)));
+  col = mix(col, midSmoke, wisp * (0.85 + a * 0.15));
+  col = mix(col, hotCore, fineTendrils * wisp * (0.55 + a * 0.78));
 
-  float vignette = smoothstep(1.08, 0.34, radial);
-  col *= mix(0.40, 1.0, vignette);
-  col *= 0.94 + audio * 0.26;
+  float vignette = smoothstep(0.52, 0.25, dist);
+  float rim = smoothstep(0.38, 0.495, dist);
+  col *= 0.65 + 0.35 * vignette;
+  col += float3(0.22, 0.52, 0.88) * rim * (0.40 + a * 0.78);
 
   float luma = dot(col, float3(0.299, 0.587, 0.114));
   col = mix(float3(luma), col, u_saturation);
@@ -783,8 +773,6 @@ half4 main(float2 fragCoord) {
   return half4(col, 1.0);
 }
 """
-
-private fun mixRgbChannel(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
 /**
  * 60fps Hardware AGSL Smoke Orb (API 33+ RuntimeShader, Canvas fallback on older Android)
@@ -877,25 +865,30 @@ private class MaterialYouOrbView(context: Context) : View(context) {
         }
         val targetSat = when {
           status == "paused" || status == "idle" -> 0.25f
-          status == "thinking" || status == "connecting" -> 1.15f
+          status == "thinking" || status == "connecting" -> 1.20f
           status == "speaking" -> 1.00f
-          status == "error" -> 0.95f
-          isMuted -> 0.36f
+          status == "error" -> 0.45f
+          isMuted -> 0.35f
           else -> 0.85f
         }
         val lerpStep = min(1f, dtSec * 4.5f)
         currentSpeed += (targetSpeed - currentSpeed) * lerpStep
         currentSaturation += (targetSat - currentSaturation) * lerpStep
-        smokePhase += dtSec * currentSpeed
 
-        val targetLevel = when {
-          status == "paused" || status == "idle" -> 0.08f + 0.04f * sin(cadenceClock * 1.4f)
-          status == "speaking" -> (0.52f + 0.22f * sin(cadenceClock * 5.2f) + 0.14f * sin(cadenceClock * 8.7f + 1.3f)).coerceIn(0.18f, 1f)
-          status == "thinking" || status == "connecting" -> 0.54f
-          isMuted -> 0.08f
-          else -> max(0.16f, micLevel)
+        val boostedMic = if (isMuted || status == "paused" || status == "idle") {
+          0f
+        } else {
+          min(1f, Math.pow(micLevel.toDouble(), 0.72).toFloat() * 1.18f)
         }
-        smoothLevel += (targetLevel - smoothLevel) * min(1f, dtSec * 12f)
+        val targetLevel = when {
+          status == "paused" || status == "idle" -> 0f
+          status == "speaking" -> max(boostedMic, (0.38f + 0.24f * sin(cadenceClock * 6.0f) + 0.14f * sin(cadenceClock * 9.5f + 1.1f)).coerceIn(0.18f, 1f))
+          status == "thinking" || status == "connecting" -> max(boostedMic, 0.28f + 0.14f * sin(cadenceClock * 4.2f))
+          isMuted -> 0f
+          else -> boostedMic
+        }
+        smoothLevel += (targetLevel - smoothLevel) * min(1f, dtSec * 16f)
+        smokePhase += dtSec * (currentSpeed + smoothLevel * 0.72f)
         invalidate()
       }
       start()
@@ -920,29 +913,29 @@ private class MaterialYouOrbView(context: Context) : View(context) {
 
     val cx = w / 2f
     val cy = h / 2f
-    val baseRadius = 31f * density
-    val scaleFactor = if (isDismissHover) 0.84f else 1f + smoothLevel * 0.055f
+    val baseRadius = 30f * density
+    val scaleFactor = if (isDismissHover) 0.84f else 1f + smoothLevel * 0.16f
     val r = baseRadius * scaleFactor
 
-    // Soft unclipped 360° ambient Material You radial aura (fits cleanly inside 104dp window!)
-    val auraRadius = r * (1.46f + smoothLevel * 0.14f)
+    // Soft unclipped 360° cyan ambient glow (constant hue, scaled by saturation & voice)
+    val auraRadius = r * (1.38f + smoothLevel * 0.12f)
     paint.reset()
     paint.isAntiAlias = true
-    val auraColorPrimary = if (status == "error") theme.error else if (status == "paused") theme.onSurfaceVariant else theme.primary
-    val auraColorSecondary = if (status == "error") theme.errorContainer else if (status == "paused") theme.outlineVariant else theme.tertiary
-    val auraAlpha1 = if (status == "paused") 46 else (120 + (smoothLevel * 65).toInt()).coerceAtMost(185)
-    val auraAlpha2 = if (status == "paused") 18 else (52 + (smoothLevel * 30).toInt()).coerceAtMost(85)
+    val satFactor = (currentSaturation / 1.0f).coerceIn(0.2f, 1.2f)
+    val auraAlpha1 = ((42f + satFactor * 68f + smoothLevel * 85f).toInt()).coerceIn(28, 195)
+    val auraAlpha2 = ((16f + satFactor * 28f + smoothLevel * 38f).toInt()).coerceIn(10, 90)
+    val cyanHalo = Color.rgb(13, 208, 242)
+    val indigoHalo = Color.rgb(61, 36, 122)
     paint.shader = RadialGradient(
       cx,
       cy,
       max(1f, auraRadius),
       intArrayOf(
-        colorWithAlpha(auraColorPrimary, auraAlpha1),
-        colorWithAlpha(auraColorSecondary, auraAlpha2),
-        colorWithAlpha(auraColorPrimary, 14),
+        colorWithAlpha(cyanHalo, auraAlpha1),
+        colorWithAlpha(indigoHalo, auraAlpha2),
         Color.TRANSPARENT
       ),
-      floatArrayOf(0.42f, 0.70f, 0.88f, 1f),
+      floatArrayOf(0.45f, 0.74f, 1f),
       Shader.TileMode.CLAMP
     )
     canvas.drawCircle(cx, cy, auraRadius, paint)
@@ -957,56 +950,11 @@ private class MaterialYouOrbView(context: Context) : View(context) {
     val isError = status == "error"
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && runtimeShader != null) {
-      val pr = Color.red(theme.primary) / 255f
-      val pg = Color.green(theme.primary) / 255f
-      val pb = Color.blue(theme.primary) / 255f
-      val tr = Color.red(theme.tertiary) / 255f
-      val tg = Color.green(theme.tertiary) / 255f
-      val tb = Color.blue(theme.tertiary) / 255f
-      val er = Color.red(theme.error) / 255f
-      val eg = Color.green(theme.error) / 255f
-      val eb = Color.blue(theme.error) / 255f
-
-      val deep: FloatArray
-      val mid: FloatArray
-      val accent: FloatArray
-      val wisp: FloatArray
-      when {
-        isError -> {
-          deep = floatArrayOf(mixRgbChannel(0.22f, er, 0.35f), mixRgbChannel(0.05f, eg, 0.35f), mixRgbChannel(0.08f, eb, 0.35f))
-          mid = floatArrayOf(er, eg, eb)
-          accent = floatArrayOf(0.95f, 0.45f, 0.36f)
-          wisp = floatArrayOf(1.0f, 0.82f, 0.80f)
-        }
-        status == "thinking" || status == "connecting" -> {
-          deep = floatArrayOf(mixRgbChannel(0.14f, tr, 0.30f), mixRgbChannel(0.07f, tg, 0.30f), mixRgbChannel(0.34f, tb, 0.30f))
-          mid = floatArrayOf(mixRgbChannel(0.52f, tr, 0.35f), mixRgbChannel(0.22f, tg, 0.35f), mixRgbChannel(0.94f, tb, 0.35f))
-          accent = floatArrayOf(mixRgbChannel(0.16f, pr, 0.45f), mixRgbChannel(0.84f, pg, 0.45f), mixRgbChannel(0.96f, pb, 0.45f))
-          wisp = floatArrayOf(mixRgbChannel(0.92f, pr, 0.25f), mixRgbChannel(0.72f, pg, 0.25f), mixRgbChannel(1.0f, pb, 0.25f))
-        }
-        isPaused || isMuted -> {
-          deep = floatArrayOf(mixRgbChannel(0.08f, pr, 0.18f), mixRgbChannel(0.11f, pg, 0.18f), mixRgbChannel(0.24f, pb, 0.18f))
-          mid = floatArrayOf(mixRgbChannel(0.24f, pr, 0.30f), mixRgbChannel(0.36f, pg, 0.30f), mixRgbChannel(0.58f, pb, 0.30f))
-          accent = floatArrayOf(mixRgbChannel(0.34f, tr, 0.25f), mixRgbChannel(0.32f, tg, 0.25f), mixRgbChannel(0.56f, tb, 0.25f))
-          wisp = floatArrayOf(0.74f, 0.82f, 0.94f)
-        }
-        else -> {
-          deep = floatArrayOf(mixRgbChannel(0.07f, pr, 0.26f), mixRgbChannel(0.13f, pg, 0.26f), mixRgbChannel(0.32f, pb, 0.26f))
-          mid = floatArrayOf(mixRgbChannel(0.13f, pr, 0.55f), mixRgbChannel(0.74f, pg, 0.55f), mixRgbChannel(0.86f, pb, 0.55f))
-          accent = floatArrayOf(mixRgbChannel(0.45f, tr, 0.48f), mixRgbChannel(0.32f, tg, 0.48f), mixRgbChannel(0.92f, tb, 0.48f))
-          wisp = floatArrayOf(mixRgbChannel(0.80f, pr, 0.25f), mixRgbChannel(0.92f, pg, 0.25f), mixRgbChannel(1.0f, pb, 0.25f))
-        }
-      }
-
       runtimeShader.setFloatUniform("u_time", smokePhase)
       runtimeShader.setFloatUniform("u_audio", smoothLevel)
       runtimeShader.setFloatUniform("u_saturation", currentSaturation)
       runtimeShader.setFloatUniform("u_resolution", r * 2f, r * 2f)
       runtimeShader.setFloatUniform("u_origin", cx - r, cy - r)
-      runtimeShader.setFloatUniform("u_colDeep", deep[0], deep[1], deep[2])
-      runtimeShader.setFloatUniform("u_colMid", mid[0], mid[1], mid[2])
-      runtimeShader.setFloatUniform("u_colAccent", accent[0], accent[1], accent[2])
-      runtimeShader.setFloatUniform("u_colWisp", wisp[0], wisp[1], wisp[2])
 
       paint.reset()
       paint.isAntiAlias = true
