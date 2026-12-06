@@ -30,6 +30,8 @@ import {
   clearAllAiMemories,
   deleteAiMemory,
   getAiMemories,
+  inferBudgetFromMemories,
+  inferWalletFromMemories,
   isSafeMemoryContent,
 } from "../../src/features/analysis/services/aiMemoryService";
 import { splitTextIntoSpeechChunks } from "../../src/features/analysis/services/aiVoiceService";
@@ -515,6 +517,109 @@ async function run() {
   assert.equal(preservedReal.getHours(), 14);
   assert.equal(preservedReal.getMinutes(), 30);
   console.log("✓ Test 12: Transaction date parsing preserves local time and never defaults to midnight");
+
+  // Test 13: Deterministic memory-rule auto-linking for budgets & wallets (Live Voice & Chat)
+  const testBudgets = [
+    { id: "b_personal", name: "مصاريفي" },
+    { id: "b_home", name: "مصاريف البيت" },
+  ];
+  const testCategories = [
+    { id: "c_coffee", name: "قهوة" },
+    { id: "c_transport", name: "مواصلات" },
+    { id: "c_food", name: "أكل" },
+  ];
+  const testWallets = [
+    { id: "w_cash", name: "Cash" },
+    { id: "w_vfc", name: "فودافون كاش" },
+  ];
+  const sampleMemories = [
+    {
+      id: "m_1",
+      content: "المواصلات دايماً تتحط على ميزانية مصاريفي",
+      category: "budget_rule" as const,
+      source: "user" as const,
+      createdAt: "2026-12-01T10:00:00Z",
+      updatedAt: "2026-12-01T10:00:00Z",
+    },
+    {
+      id: "m_2",
+      content: "أي مصروف للأكل اربطه بميزانية مصاريف البيت",
+      category: "budget_rule" as const,
+      source: "ai" as const,
+      createdAt: "2026-12-01T10:00:00Z",
+      updatedAt: "2026-12-01T10:00:00Z",
+    },
+    {
+      id: "m_3",
+      content: "القهوة دايماً من فودافون كاش",
+      category: "wallet_rule" as const,
+      source: "user" as const,
+      createdAt: "2026-12-01T10:00:00Z",
+      updatedAt: "2026-12-01T10:00:00Z",
+    },
+  ];
+
+  const matchedTransport = inferBudgetFromMemories(sampleMemories, testBudgets, testCategories, {
+    description: "أوبر للشغل",
+    categoryName: "مواصلات",
+  });
+  assert.equal(matchedTransport?.id, "b_personal");
+
+  const matchedFood = inferBudgetFromMemories(sampleMemories, testBudgets, testCategories, {
+    description: "غداء",
+    categoryName: "أكل",
+  });
+  assert.equal(matchedFood?.id, "b_home");
+
+  // Coffee does NOT match transport or food rules -> should not mis-attach unrelated category rule
+  const unmatchedCoffee = inferBudgetFromMemories(sampleMemories, testBudgets, testCategories, {
+    description: "لاتيه",
+    categoryName: "قهوة",
+  });
+  assert.equal(unmatchedCoffee, undefined);
+
+  // Universal rule applies to any expense when saved
+  const universalMem = [
+    {
+      id: "m_all",
+      content: "كل مصاريفي تتربط تلقائياً بميزانية مصاريفي",
+      category: "budget_rule" as const,
+      source: "user" as const,
+      createdAt: "2026-12-01T10:00:00Z",
+      updatedAt: "2026-12-01T10:00:00Z",
+    },
+  ];
+  const matchedUniversal = inferBudgetFromMemories(universalMem, testBudgets, testCategories, {
+    description: "لاتيه",
+    categoryName: "قهوة",
+  });
+  assert.equal(matchedUniversal?.id, "b_personal");
+
+  const matchedCoffeeWallet = inferWalletFromMemories(sampleMemories, testWallets, testCategories, {
+    description: "قهوة تركي",
+    categoryName: "قهوة",
+  });
+  assert.equal(matchedCoffeeWallet?.id, "w_vfc");
+
+  // normalizeProposedActions also auto-attaches budget from memories when model omits budgetId/budgetName
+  const autoBudgetActions = normalizeProposedActions(
+    [{ kind: "add_transaction", type: "expense", amount: 60, description: "لاتيه", categoryName: "قهوة" }],
+    baseDataset,
+    "2026-12-06",
+    [
+      {
+        id: "m_b_food",
+        content: "كل مصاريفي تتحط على ميزانية Food Budget",
+        category: "budget_rule",
+        source: "user",
+        createdAt: "2026-12-01T10:00:00Z",
+        updatedAt: "2026-12-01T10:00:00Z",
+      },
+    ],
+  );
+  assert.equal(autoBudgetActions.length, 1);
+  assert.equal(autoBudgetActions[0].budgetId, "b_food");
+  console.log("✓ Test 13: Memory budget & wallet rule auto-linking passed");
 
   console.log("All aiChat unit tests passed successfully! 💬✨");
 }

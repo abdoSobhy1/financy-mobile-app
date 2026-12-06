@@ -18,6 +18,8 @@ import {
 } from "../model/financialQueryEngine";
 import type { AiAnalysisLanguage } from "./aiAnalysisService";
 import {
+  inferBudgetFromMemories,
+  inferWalletFromMemories,
   isSafeMemoryContent,
   sanitizeMemoryCategory,
   type AiMemoryCategory,
@@ -366,6 +368,7 @@ export function normalizeProposedActions(
   rawActions: unknown,
   dataset: FinancialQueryDataset,
   defaultDate: string,
+  memories: AiMemoryItem[] = [],
 ): AiProposedTransactionAction[] {
   if (!Array.isArray(rawActions)) return [];
   const normalized: AiProposedTransactionAction[] = [];
@@ -570,9 +573,30 @@ export function normalizeProposedActions(
       item.categoryId,
       item.categoryName,
     );
+    const activeBudgets = dataset.budgets.filter((b) => !b.deleted);
+    const activeCategories = dataset.categories.filter((c) => !c.deleted);
+    const activeWallets = dataset.wallets.filter(
+      (w) => !w.deleted && !w.archived && (dataset.includeSecretVaults || !w.isSecret),
+    );
+    const txMatchInfo = {
+      description: rawDesc || cat?.name || "",
+      categoryName: cat?.name || (typeof item.categoryName === "string" ? item.categoryName.trim() : undefined),
+      note,
+    };
+    const explicitWalletProvided = Boolean(
+      (typeof item.accountId === "string" && item.accountId.trim()) ||
+        (typeof item.accountName === "string" && item.accountName.trim()),
+    );
+    const effectiveWallet =
+      (!explicitWalletProvided && memories.length > 0
+        ? inferWalletFromMemories(memories, activeWallets, activeCategories, txMatchInfo)
+        : undefined) || sourceWallet;
     const budget =
       type === "expense"
-        ? resolveBudget(dataset, item.budgetId, item.budgetName)
+        ? resolveBudget(dataset, item.budgetId, item.budgetName) ||
+          (memories.length > 0
+            ? inferBudgetFromMemories(memories, activeBudgets, activeCategories, txMatchInfo)
+            : undefined)
         : undefined;
     normalized.push({
       id: `prop_${Date.now()}_${i}`,
@@ -584,8 +608,8 @@ export function normalizeProposedActions(
       categoryName: cat?.name || (typeof item.categoryName === "string" ? item.categoryName.trim() : undefined),
       budgetId: budget?.id,
       budgetName: budget?.name,
-      accountId: sourceWallet.id,
-      accountName: sourceWallet.name,
+      accountId: effectiveWallet.id,
+      accountName: effectiveWallet.name,
       date,
       ...(time ? { time } : {}),
       note,
@@ -1551,6 +1575,7 @@ export async function sendAiChatMessage({
           finalParsed.rawProposedActions,
           dataset,
           snapshot.generatedForDate,
+          memories,
         )
       : [];
 

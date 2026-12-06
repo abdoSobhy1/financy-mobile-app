@@ -194,3 +194,320 @@ export async function clearAllAiMemories(): Promise<void> {
   } catch {
   }
 }
+
+const RULE_STOP_WORDS = new Set([
+  "في",
+  "من",
+  "على",
+  "علي",
+  "عن",
+  "مع",
+  "الى",
+  "الي",
+  "ده",
+  "دي",
+  "دول",
+  "كل",
+  "اي",
+  "دايما",
+  "دايماً",
+  "دائما",
+  "تلقائي",
+  "تلقائيا",
+  "جنيه",
+  "مصروف",
+  "مصاريفي",
+  "مصاريف",
+  "معامله",
+  "معاملات",
+  "ميزانيه",
+  "بادجيت",
+  "محفظه",
+  "حساب",
+  "اربط",
+  "اربطها",
+  "تتحط",
+  "تتربط",
+  "يتحط",
+  "يتربط",
+  "بميزانيه",
+  "ببادجيت",
+  "للميزانيه",
+  "الميزانيه",
+  "البادجيت",
+  "budget",
+  "wallet",
+  "expense",
+  "expenses",
+  "transaction",
+  "always",
+  "every",
+  "all",
+  "default",
+  "automatically",
+  "for",
+  "the",
+  "and",
+  "with",
+  "from",
+  "to",
+  "on",
+  "in",
+  "of",
+  "link",
+  "put",
+  "use",
+]);
+
+function stripArabicDefiniteArticle(word: string): string {
+  if (word.length >= 4 && word.startsWith("ال")) {
+    return word.slice(2);
+  }
+  if (word.length >= 5 && (word.startsWith("وال") || word.startsWith("بال") || word.startsWith("لل"))) {
+    return word.slice(word.startsWith("لل") ? 2 : 3);
+  }
+  return word;
+}
+
+function tokenizeNormalized(text: string): string[] {
+  const norm = normalizeKey(text);
+  if (!norm) return [];
+  const rawTokens = norm.split(" ").filter((t) => t.length >= 2);
+  const out = new Set<string>();
+  for (const tok of rawTokens) {
+    out.add(tok);
+    const stem = stripArabicDefiniteArticle(tok);
+    if (stem.length >= 2) out.add(stem);
+  }
+  return Array.from(out);
+}
+
+function textMentionsName(normalizedText: string, textTokens: Set<string>, entityName: string): boolean {
+  const normName = normalizeKey(entityName);
+  if (!normName || normName.length < 2) return false;
+  if (normalizedText.includes(normName)) return true;
+  const strippedName = normName
+    .split(" ")
+    .map(stripArabicDefiniteArticle)
+    .join(" ");
+  if (strippedName.length >= 2 && normalizedText.includes(strippedName)) return true;
+
+  const nameTokens = normName
+    .split(" ")
+    .map(stripArabicDefiniteArticle)
+    .filter((t) => t.length >= 2);
+  if (nameTokens.length > 0 && nameTokens.every((t) => textTokens.has(t))) {
+    return true;
+  }
+  return false;
+}
+
+function hasUniversalRulePhrasing(normalizedMemory: string): boolean {
+  return (
+    /\b(?:كل|دايما|دائما|اي|الاساسيه|الافتراضيه|عامه|عموما|تلقائي|تلقائيا|always|every|all|default|automatically)\b/.test(
+      normalizedMemory,
+    ) ||
+    normalizedMemory.includes("اي مصروف") ||
+    normalizedMemory.includes("كل المصاريف") ||
+    normalizedMemory.includes("كل مصاريف") ||
+    normalizedMemory.includes("كل مصاريفي") ||
+    normalizedMemory.includes("any expense")
+  );
+}
+
+export interface MemoryRuleBudgetCandidate {
+  id: string;
+  name: string;
+}
+
+export interface MemoryRuleWalletCandidate {
+  id: string;
+  name: string;
+}
+
+export interface MemoryRuleCategoryCandidate {
+  id: string;
+  name: string;
+}
+
+/**
+ * Deterministically infers the right budget from saved AI Memories when the AI model
+ * forgets to include `budgetName` on an expense proposal (e.g. Live Voice or Chat).
+ */
+export function inferBudgetFromMemories<T extends MemoryRuleBudgetCandidate>(
+  memories: AiMemoryItem[],
+  activeBudgets: T[],
+  categories: MemoryRuleCategoryCandidate[],
+  txInfo: { description?: string; categoryName?: string; note?: string },
+): T | undefined {
+  if (!memories.length || !activeBudgets.length) return undefined;
+
+  const catTokens = new Set(
+    tokenizeNormalized(txInfo.categoryName || "").filter((t) => !RULE_STOP_WORDS.has(t)),
+  );
+  const descTokens = new Set(
+    tokenizeNormalized(`${txInfo.description || ""} ${txInfo.note || ""}`).filter(
+      (t) => !RULE_STOP_WORDS.has(t),
+    ),
+  );
+  const txAllTokens = new Set([...catTokens, ...descTokens]);
+
+  let bestBudget: T | undefined;
+  let bestScore = 0;
+
+  for (const mem of memories) {
+    if (!mem?.content) continue;
+    const normMem = normalizeKey(mem.content);
+    const memTokens = new Set(tokenizeNormalized(mem.content));
+    const isBudgetMemory =
+      mem.category === "budget_rule" ||
+      normMem.includes("ميزاني") ||
+      normMem.includes("بادجيت") ||
+      normMem.includes("budget");
+    if (!isBudgetMemory) continue;
+
+    // Identify which budget(s) this memory refers to
+    const matchedBudgets = activeBudgets.filter((b) =>
+      textMentionsName(normMem, memTokens, b.name),
+    );
+    const targetBudgets =
+      matchedBudgets.length > 0
+        ? matchedBudgets
+        : activeBudgets.length === 1
+          ? activeBudgets
+          : [];
+    if (targetBudgets.length === 0) continue;
+
+    for (const budget of targetBudgets) {
+      let score = 0;
+
+      // Remove this budget's own name when checking if the memory scopes to a different category
+      const normBudgetName = normalizeKey(budget.name);
+      const memWithoutBudgetName = normBudgetName
+        ? normMem.split(normBudgetName).join(" ").replace(/\s+/g, " ").trim()
+        : normMem;
+      const memRestTokens = new Set(tokenizeNormalized(memWithoutBudgetName));
+      const mentionedOtherCategory = categories.some((c) => {
+        if (!c?.name) return false;
+        const cTokens = tokenizeNormalized(c.name).filter((t) => !RULE_STOP_WORDS.has(t));
+        if (cTokens.length === 0) return false;
+        const memMentionsCat = textMentionsName(memWithoutBudgetName, memRestTokens, c.name);
+        if (!memMentionsCat) return false;
+        const txMatchesCat = cTokens.some((t) => txAllTokens.has(t));
+        return !txMatchesCat;
+      });
+
+      // 1. Direct keyword match between transaction category/description and memory content
+      const budgetNameTokens = new Set(tokenizeNormalized(budget.name));
+      for (const tok of catTokens) {
+        if (memRestTokens.has(tok) && !budgetNameTokens.has(tok)) {
+          score += 100;
+        }
+      }
+      for (const tok of descTokens) {
+        if (memRestTokens.has(tok) && !budgetNameTokens.has(tok)) {
+          score += 65;
+        }
+      }
+
+      // 2. Universal/default budget rule (only if not scoped to another unrelated category)
+      if (score === 0 && !mentionedOtherCategory) {
+        if (hasUniversalRulePhrasing(normMem)) {
+          score += 55;
+        } else if (mem.category === "budget_rule") {
+          score += 35;
+        }
+      }
+
+      if (score > 0 && mem.category === "budget_rule") {
+        score += 10;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestBudget = budget;
+      }
+    }
+  }
+
+  return bestBudget;
+}
+
+/**
+ * Deterministically infers the preferred wallet from saved AI Memories when the AI model
+ * omits `walletName` on a transaction proposal.
+ */
+export function inferWalletFromMemories<T extends MemoryRuleWalletCandidate>(
+  memories: AiMemoryItem[],
+  activeWallets: T[],
+  categories: MemoryRuleCategoryCandidate[],
+  txInfo: { description?: string; categoryName?: string; note?: string },
+): T | undefined {
+  if (!memories.length || !activeWallets.length) return undefined;
+
+  const txTokens = new Set(
+    tokenizeNormalized(
+      `${txInfo.categoryName || ""} ${txInfo.description || ""} ${txInfo.note || ""}`,
+    ).filter((t) => !RULE_STOP_WORDS.has(t)),
+  );
+
+  let bestWallet: T | undefined;
+  let bestScore = 0;
+
+  for (const mem of memories) {
+    if (!mem?.content) continue;
+    const normMem = normalizeKey(mem.content);
+    const memTokens = new Set(tokenizeNormalized(mem.content));
+    const isWalletMemory =
+      mem.category === "wallet_rule" ||
+      normMem.includes("محفظ") ||
+      normMem.includes("كاش") ||
+      normMem.includes("wallet") ||
+      normMem.includes("card") ||
+      normMem.includes("فيزا") ||
+      normMem.includes("فودافون") ||
+      normMem.includes("انستاباي");
+    if (!isWalletMemory) continue;
+
+    const matchedWallets = activeWallets.filter((w) =>
+      textMentionsName(normMem, memTokens, w.name),
+    );
+    if (matchedWallets.length === 0) continue;
+
+    for (const wallet of matchedWallets) {
+      let score = 0;
+      const normWalletName = normalizeKey(wallet.name);
+      const memWithoutWalletName = normWalletName
+        ? normMem.split(normWalletName).join(" ").replace(/\s+/g, " ").trim()
+        : normMem;
+      const memRestTokens = new Set(tokenizeNormalized(memWithoutWalletName));
+      const mentionedOtherCategory = categories.some((c) => {
+        if (!c?.name) return false;
+        const cTokens = tokenizeNormalized(c.name).filter((t) => !RULE_STOP_WORDS.has(t));
+        if (cTokens.length === 0) return false;
+        return (
+          textMentionsName(memWithoutWalletName, memRestTokens, c.name) &&
+          !cTokens.some((t) => txTokens.has(t))
+        );
+      });
+      const walletNameTokens = new Set(tokenizeNormalized(wallet.name));
+      for (const tok of txTokens) {
+        if (memRestTokens.has(tok) && !walletNameTokens.has(tok)) {
+          score += 90;
+        }
+      }
+      if (score === 0 && !mentionedOtherCategory && hasUniversalRulePhrasing(normMem)) {
+        score += 45;
+      }
+      if (score > 0 && mem.category === "wallet_rule") {
+        score += 10;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestWallet = wallet;
+      }
+    }
+  }
+
+  return bestWallet;
+}

@@ -367,8 +367,8 @@ class LiveVoiceOverlayService : Service() {
 
     val dm = resources.displayMetrics
     val density = dm.density
-    val winSize = (78 * density).toInt()
-    val edgeMargin = (10 * density).toInt()
+    val winSize = (104 * density).toInt()
+    val edgeMargin = (4 * density).toInt()
 
     val startX = if (hasSavedOrbPos) lastOrbX else dm.widthPixels - winSize - edgeMargin
     val startY = if (hasSavedOrbPos) lastOrbY else (dm.heightPixels * 0.44f).toInt()
@@ -786,17 +786,28 @@ private class MaterialYouOrbView(context: Context) : View(context) {
     val scaleFactor = if (isDismissHover) 0.84f else 1f + smoothLevel * 0.055f
     val r = baseRadius * scaleFactor
 
-    // Soft ambient Material You shadow
+    // Soft unclipped 360° ambient Material You radial aura (fits cleanly inside 104dp window!)
+    val auraRadius = r * (1.46f + smoothLevel * 0.14f)
     paint.reset()
     paint.isAntiAlias = true
-    paint.color = Color.TRANSPARENT
-    paint.setShadowLayer(
-      10f * density,
-      0f,
-      3f * density,
-      colorWithAlpha(theme.primary, if (status == "paused") 40 else 115)
+    val auraColorPrimary = if (status == "error") theme.error else if (status == "paused") theme.onSurfaceVariant else theme.primary
+    val auraColorSecondary = if (status == "error") theme.errorContainer else if (status == "paused") theme.outlineVariant else theme.tertiary
+    val auraAlpha1 = if (status == "paused") 46 else (120 + (smoothLevel * 65).toInt()).coerceAtMost(185)
+    val auraAlpha2 = if (status == "paused") 18 else (52 + (smoothLevel * 30).toInt()).coerceAtMost(85)
+    paint.shader = RadialGradient(
+      cx,
+      cy,
+      max(1f, auraRadius),
+      intArrayOf(
+        colorWithAlpha(auraColorPrimary, auraAlpha1),
+        colorWithAlpha(auraColorSecondary, auraAlpha2),
+        colorWithAlpha(auraColorPrimary, 14),
+        Color.TRANSPARENT
+      ),
+      floatArrayOf(0.42f, 0.70f, 0.88f, 1f),
+      Shader.TileMode.CLAMP
     )
-    canvas.drawCircle(cx, cy, r - 1f * density, paint)
+    canvas.drawCircle(cx, cy, auraRadius, paint)
 
     // Clip to perfect sphere
     canvas.save()

@@ -19,6 +19,8 @@ import {
 import type { AiProposedTransactionAction } from "./aiChatService";
 import {
   addAiMemory,
+  inferBudgetFromMemories,
+  inferWalletFromMemories,
   isSafeMemoryContent,
   sanitizeMemoryCategory,
   type AiMemoryItem,
@@ -171,8 +173,8 @@ const LIVE_FINANCIAL_TOOLS = [
             type: { type: "STRING", description: "expense, income, or transfer" },
             description: { type: "STRING", description: "Clear transaction description in user's language" },
             categoryName: { type: "STRING", description: "Exact category name from user's categories (omit for transfer)" },
-            budgetName: { type: "STRING", description: "Exact budget name from user's budgets if applicable" },
-            walletName: { type: "STRING", description: "Source wallet name (e.g. Cash, Debit meza)" },
+            budgetName: { type: "STRING", description: "Exact budget name from user's BUDGETS. REQUIRED whenever a matching budget OR a saved USER MEMORY budget_rule applies — check USER MEMORIES automatically without waiting for the user to remind you!" },
+            walletName: { type: "STRING", description: "Source wallet name (check USER MEMORIES wallet_rule automatically; e.g. Cash, Debit meza)" },
             toWalletName: { type: "STRING", description: "Destination wallet name (only for transfer)" },
             date: { type: "STRING", description: "YYYY-MM-DD (defaults to today)" },
             time: { type: "STRING", description: "Optional HH:MM 24h local time ONLY if the user explicitly specified a time of day; otherwise omit so the app uses the real current time" },
@@ -316,15 +318,18 @@ function buildLiveSystemInstruction(
     FINANCY_SQL_SCHEMA_GUIDE,
     "WRITE CAPABILITIES:",
     "- When the user asks to ADD, UPDATE, or DELETE a transaction (or transfer between wallets), call proposeAddTransaction, proposeUpdateTransaction, or proposeDeleteTransaction so a confirmation card appears on screen. Never claim it's saved until the user taps Confirm!",
+    "- MANDATORY MEMORY & BUDGET APPLICATION (CRITICAL): Before calling proposeAddTransaction, ALWAYS check MANDATORY USER MEMORY RULES and BUDGETS below! If ANY saved memory rule links expenses (or a specific category/item) to a budget or wallet, you MUST automatically pass that exact budgetName and walletName — NEVER omit budgetName or wait for the user to remind you!",
     "- For UPDATE or DELETE, ALWAYS call searchTransactions first to find the exact transactionId (pick newest matching record if ambiguous, or ask to clarify). Never read the transactionId aloud!",
     "- Use saveMemory when the user shares a lasting rule, wallet preference, or savings goal.",
+    memoryBlock
+      ? `MANDATORY USER MEMORY RULES (ALWAYS APPLY AUTOMATICALLY ON EVERY TRANSACTION PROPOSAL):\n${memoryBlock}`
+      : "",
     `TODAY: ${context.todaySummary.date} | Today spent: ${context.todaySummary.expenseTotal} (${context.todaySummary.transactionCount} tx) | Period (${context.period.label}): spent ${context.summary.totalExpenses}, income ${context.summary.totalIncome}, net ${context.summary.netCashFlow}, liquid balance ${context.wallets.totalLiquidBalance}.`,
     wallets ? `WALLETS: ${wallets}` : "",
     allCategories ? `CATEGORIES: ${allCategories}` : "",
     topCategories ? `TOP CATEGORIES: ${topCategories}` : "",
     budgets ? `BUDGETS: ${budgets}` : "",
     recentTxLines ? `RECENT TRANSACTIONS (newest 25 of ${allActiveTx.length}):\n${recentTxLines}` : "",
-    memoryBlock ? `USER MEMORIES:\n${memoryBlock}` : "",
     priorBlock
       ? `CONVERSATION HISTORY SO FAR (maintain full continuity with these turns without repeating yourself):\n${priorBlock}`
       : "",
@@ -348,6 +353,7 @@ function resolveLiveProposal(
   toolName: "proposeAddTransaction" | "proposeUpdateTransaction" | "proposeDeleteTransaction",
   args: Record<string, unknown>,
   dataset: FinancialQueryDataset,
+  memories: AiMemoryItem[] = [],
 ): { proposal?: AiProposedTransactionAction; error?: string } {
   const activeWallets = dataset.wallets.filter((w) => w && !w.deleted && !w.archived);
   const activeCategories = dataset.categories.filter((c) => c && !c.deleted);
@@ -381,13 +387,26 @@ function resolveLiveProposal(
     );
   };
 
-  const findBudget = (name?: unknown, categoryId?: string) => {
+  const findBudget = (
+    name?: unknown,
+    categoryId?: string,
+    txInfo?: { description?: string; categoryName?: string; note?: string },
+  ) => {
     const q = normalizeLookup(name);
     if (q) {
       const exact =
         activeBudgets.find((b) => normalizeLookup(b.name) === q) ||
         activeBudgets.find((b) => normalizeLookup(b.name).includes(q) || q.includes(normalizeLookup(b.name)));
       if (exact) return exact;
+    }
+    if (txInfo && memories.length > 0) {
+      const fromMemory = inferBudgetFromMemories(
+        memories,
+        activeBudgets,
+        activeCategories,
+        txInfo,
+      );
+      if (fromMemory) return fromMemory;
     }
     if (categoryId) {
       return findMatchingBudgetForCategory(activeBudgets, categoryId);
@@ -424,14 +443,30 @@ function resolveLiveProposal(
           ? "تحويل بين المحافظ"
           : "معاملة جديدة";
 
-    const wallet = findWallet(args.walletName) || defaultWallet;
+    const category = txType !== "transfer" ? findCategory(args.categoryName, txType) : undefined;
+    const noteText =
+      typeof args.note === "string" && args.note.trim() ? args.note.trim() : undefined;
+    const txMatchInfo = {
+      description,
+      categoryName: category?.name || (typeof args.categoryName === "string" ? args.categoryName.trim() : undefined),
+      note: noteText,
+    };
+
+    const wallet =
+      findWallet(args.walletName) ||
+      (txType !== "transfer"
+        ? inferWalletFromMemories(memories, activeWallets, activeCategories, txMatchInfo)
+        : undefined) ||
+      defaultWallet;
     const toWallet = txType === "transfer" ? findWallet(args.toWalletName) : undefined;
     if (txType === "transfer" && (!toWallet || toWallet.id === wallet.id)) {
       return { error: "Please specify two different wallets for a transfer." };
     }
 
-    const category = txType !== "transfer" ? findCategory(args.categoryName, txType) : undefined;
-    const budget = txType === "expense" ? findBudget(args.budgetName, category?.id) : undefined;
+    const budget =
+      txType === "expense"
+        ? findBudget(args.budgetName, category?.id, txMatchInfo)
+        : undefined;
 
     return {
       proposal: {
@@ -589,6 +624,7 @@ export class AiLiveVoiceController {
   private speakingTimeout: ReturnType<typeof setTimeout> | null = null;
   private callbacks: LiveVoiceCallbacks | null = null;
   private dataset: FinancialQueryDataset | null = null;
+  private memories: AiMemoryItem[] = [];
 
   private setStatus(next: LiveVoiceStatus) {
     if (this.status === next) return;
@@ -742,7 +778,7 @@ export class AiLiveVoiceController {
         toolName === "proposeUpdateTransaction" ||
         toolName === "proposeDeleteTransaction"
       ) {
-        const resolved = resolveLiveProposal(toolName, args, this.dataset);
+        const resolved = resolveLiveProposal(toolName, args, this.dataset, this.memories);
         if (resolved.error || !resolved.proposal) {
           functionResponses.push({
             id: call.id,
@@ -780,7 +816,8 @@ export class AiLiveVoiceController {
           });
         } else {
           try {
-            const { added } = await addAiMemory(content, category, "ai");
+            const { added, memories: updatedMemories } = await addAiMemory(content, category, "ai");
+            this.memories = updatedMemories;
             if (added) this.callbacks?.onMemorySaved?.(added);
             functionResponses.push({
               id: call.id,
@@ -888,6 +925,7 @@ export class AiLiveVoiceController {
     this.pendingUserBuffer = "";
     this.callbacks = options.callbacks;
     this.dataset = options.dataset;
+    this.memories = Array.isArray(options.memories) ? [...options.memories] : [];
     this.setStatus("connecting");
 
     const config = await getAIConfig();

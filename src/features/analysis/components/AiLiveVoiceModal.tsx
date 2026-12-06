@@ -202,8 +202,8 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
             style={[
               styles.orbWrapper,
               {
-                width: orbSize + 36,
-                height: orbSize + 36,
+                width: orbSize + (hasProposals ? 68 : 112),
+                height: orbSize + (hasProposals ? 68 : 112),
               },
               hasProposals && styles.orbWrapperCompact,
             ]}
@@ -668,18 +668,20 @@ const styles = StyleSheet.create({
   orbSection: {
     alignItems: "center",
     justifyContent: "center",
-    marginVertical: 6,
+    marginVertical: 4,
+    overflow: "visible",
   },
   orbSectionCompact: {
-    marginVertical: 2,
+    marginVertical: 0,
   },
   orbWrapper: {
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 12,
+    marginBottom: 4,
+    overflow: "visible",
   },
   orbWrapperCompact: {
-    marginBottom: 8,
+    marginBottom: 2,
   },
   outerRing: {
     position: "absolute",

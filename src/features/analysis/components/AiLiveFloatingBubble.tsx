@@ -529,6 +529,7 @@ const styles = StyleSheet.create({
     position: "absolute",
     width: ORB_SIZE,
     height: ORB_SIZE,
+    overflow: "visible",
   },
   orbSphere: {
     width: ORB_SIZE,

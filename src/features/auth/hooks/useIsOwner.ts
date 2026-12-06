@@ -9,37 +9,53 @@ import {
 
 /**
  * Custom hook to determine if the currently logged-in user is the owner / developer
- * using the identical validation and caching logic that unlocks infinite OCR scans.
- *
- * Checks:
- * 1. Firestore `users/{OCR_CONFIG_DOC_UID}` -> unlimitedUids & unlimitedEmails
- * 2. Firestore user doc -> role === 'owner' | 'admin' or unlimitedOcr === true
- * 3. Local quota cache in AsyncStorage & in-memory cache (`isUnlimited`)
- *
- * @returns boolean `true` if current user is verified as the owner/developer.
+ * using persistent local + in-memory caching so it resolves instantly (0ms) without
+ * re-querying Firestore on every screen mount or app launch.
  */
 export function useIsOwner(): boolean {
   const reduxUser = useSelector((state: RootState) => state.auth?.user);
+  const activeUid =
+    reduxUser && !reduxUser.isGuest && reduxUser.uid && reduxUser.uid !== "guest"
+      ? reduxUser.uid
+      : "guest";
 
   const [isOwner, setIsOwner] = useState<boolean>(() => {
-    return Boolean(getCachedOcrQuotaSync(reduxUser?.uid || "guest")?.isUnlimited);
+    if (activeUid === "guest") return false;
+    return Boolean(getCachedOcrQuotaSync(activeUid)?.isUnlimited);
   });
 
   useEffect(() => {
-    // 1. Subscribe to quota updates
+    let active = true;
+
+    if (activeUid === "guest") {
+      setIsOwner(false);
+      return;
+    }
+
+    const syncCached = getCachedOcrQuotaSync(activeUid);
+    if (syncCached?.isUnlimited) {
+      setIsOwner(true);
+    }
+
     const unsubscribe = subscribeOcrQuota((latest) => {
-      setIsOwner(Boolean(latest?.isUnlimited));
+      if (active) {
+        setIsOwner(Boolean(latest?.isUnlimited));
+      }
     });
 
-    // 2. Refresh status (memory/local cache first, then background cloud refresh)
     getOcrQuotaStatus({ fast: true })
       .then((status) => {
-        setIsOwner(Boolean(status?.isUnlimited));
+        if (active) {
+          setIsOwner(Boolean(status?.isUnlimited));
+        }
       })
       .catch(() => {});
 
-    return unsubscribe;
-  }, [reduxUser?.uid, reduxUser?.email]);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [activeUid, reduxUser?.email]);
 
   return isOwner;
 }
