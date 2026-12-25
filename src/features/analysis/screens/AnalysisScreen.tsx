@@ -5,12 +5,12 @@ import { BudgetHealth } from "../components/BudgetHealth";
 import { useAnalysisScreen } from "../hooks/useAnalysisScreen";
 
 import React from "react";
-import { RefreshControl, ScrollView, StatusBar, TouchableOpacity, View } from "react-native";
+import { RefreshControl, ScrollView, StatusBar, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { FilterChips, useTabBarHeight } from "../../../shared/ui";
+import { AnimatedPressable, FilterChips, useTabBarHeight } from "../../../shared/ui";
 import { AppHeader } from "../../../shared/ui/AppHeader";
 
 export const AnalysisScreen: React.FC = () => {
@@ -24,21 +24,22 @@ export const AnalysisScreen: React.FC = () => {
   const tabBarHeight = useTabBarHeight();
 
   return (
-    <View
-      style={{ flex: 1, backgroundColor: colors.background, paddingTop: insets.top }}>
+    <View style={{ flex: 1, backgroundColor: colors.background, paddingTop: insets.top }}>
       <StatusBar
         barStyle={isDark ? "light-content" : "dark-content"}
         backgroundColor="transparent"
         translucent
       />
+
       <AppHeader
         title="Analytics"
         rightAction={
           aiAnalysis.isAvailable ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <TouchableOpacity
+              <AnimatedPressable
+                scaleTo={0.96}
+                haptic="key"
                 onPress={handleOpenAiChat}
-                activeOpacity={0.75}
                 accessibilityLabel="Open Financy AI Chat"
                 style={{
                   width: 38,
@@ -47,48 +48,33 @@ export const AnalysisScreen: React.FC = () => {
                   alignItems: "center",
                   justifyContent: "center",
                   backgroundColor: colors.primaryContainer,
-                }}
-              >
+                }}>
                 <Ionicons
                   name="sparkles"
                   size={18}
                   color={colors.onPrimaryContainer}
                 />
-              </TouchableOpacity>
-              <TouchableOpacity
+              </AnimatedPressable>
+              <AnimatedPressable
+                scaleTo={0.96}
+                haptic="tick"
                 onPress={() => navigation.navigate("Settings")}
-                activeOpacity={0.7}
                 accessibilityLabel="Open Settings"
                 style={{
                   width: 42,
                   height: 42,
                   alignItems: "center",
                   justifyContent: "center",
-                }}
-              >
+                }}>
                 <Ionicons
                   name="settings-outline"
                   size={24}
                   color={colors.onBackground}
                 />
-              </TouchableOpacity>
+              </AnimatedPressable>
             </View>
           ) : undefined
         }
-      />
-      <FilterChips
-        options={["This Month", "Last Month", "3 Months"]}
-        selected={filter}
-        onSelect={(f) => {
-          setSelectedSliceIndex(null);
-          setFilter(f as any);
-        }}
-        style={{
-          marginBottom: spacing.md,
-        }}
-        contentContainerStyle={{
-          paddingHorizontal: spacing.lg,
-        }}
       />
 
       <ScrollView
@@ -100,10 +86,22 @@ export const AnalysisScreen: React.FC = () => {
           />
         }
         contentContainerStyle={{
+          paddingTop: spacing.xs,
           paddingHorizontal: spacing.lg,
           paddingBottom: tabBarHeight,
         }}
         showsVerticalScrollIndicator={false}>
+        <FilterChips
+          options={["This Month", "Last Month", "3 Months"]}
+          selected={filter}
+          onSelect={(f) => {
+            setSelectedSliceIndex(null);
+            setFilter(f as any);
+          }}
+          style={{
+            marginBottom: spacing.md,
+          }}
+        />
         <AiInsightsCard aiAnalysis={aiAnalysis} onOpenChat={handleOpenAiChat} />
         <SpendingBreakdown
           categoryBreakdown={categoryBreakdown}

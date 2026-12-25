@@ -30,6 +30,7 @@ export const VoiceVerifyScreen: React.FC = () => {
     showCreateCategoryModal,
     setShowCreateCategoryModal,
     isEnhancingAI,
+    isSaving,
     categoriesMap,
     categoryIds,
     budgetsMap,
@@ -83,32 +84,51 @@ export const VoiceVerifyScreen: React.FC = () => {
         {source === "ocr" && parsedTransactions.length > 1 ? (
           <View style={styles.ocrFooterActions}>
             <TouchableOpacity
-              style={[styles.singleCombinedBtn, { borderColor: colors.primary, backgroundColor: colors.surface }]}
+              style={[
+                styles.singleCombinedBtn,
+                {
+                  borderColor: colors.primary,
+                  backgroundColor: colors.surface,
+                  opacity: isSaving ? 0.6 : 1,
+                },
+              ]}
+              disabled={isSaving}
               onPress={handleSaveAsSingle}>
               <Ionicons name="receipt-outline" size={18} color={colors.primary} />
               <Text
                 style={[typography.bodyMedium, { color: colors.primary, fontWeight: "700", marginLeft: 6 }]}>
-                Save as 1 Total ({formatCurrency(totalAmount)})
+                {isSaving ? "Saving..." : `Save as 1 Total (${formatCurrency(totalAmount)})`}
               </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.confirmBtn, { backgroundColor: colors.primary }]}
+              style={[
+                styles.confirmBtn,
+                { backgroundColor: colors.primary, opacity: isSaving ? 0.6 : 1 },
+              ]}
+              disabled={isSaving}
               onPress={handleConfirmAll}>
               <Ionicons name="checkmark-done" size={20} color={colors.onPrimary} />
               <Text
                 style={[typography.bodyMedium, { color: colors.onPrimary, fontWeight: "700", marginLeft: 6 }]}>
-                Save {parsedTransactions.length} Items Separately
+                {isSaving ? "Saving..." : `Save ${parsedTransactions.length} Items Separately`}
               </Text>
             </TouchableOpacity>
           </View>
         ) : (
           <TouchableOpacity
-            style={[styles.confirmBtn, { backgroundColor: colors.primary }]}
+            style={[
+              styles.confirmBtn,
+              {
+                backgroundColor: colors.primary,
+                opacity: isSaving || parsedTransactions.length === 0 ? 0.6 : 1,
+              },
+            ]}
+            disabled={isSaving || parsedTransactions.length === 0}
             onPress={handleConfirmAll}>
             <Ionicons name="checkmark-circle-outline" size={20} color={colors.onPrimary} />
             <Text style={[typography.bodyLarge, { color: colors.onPrimary, fontWeight: "700", marginLeft: 8 }]}>
-              Confirm All ({formatCurrency(totalAmount)})
+              {isSaving ? "Saving..." : `Confirm All (${formatCurrency(totalAmount)})`}
             </Text>
           </TouchableOpacity>
         )}

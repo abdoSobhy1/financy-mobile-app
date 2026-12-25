@@ -1,6 +1,7 @@
 import React from "react";
-import { View, StyleSheet, ViewStyle, TouchableOpacity } from "react-native";
+import { View, StyleSheet, ViewStyle } from "react-native";
 import { useAppTheme } from "../theme/ThemeProvider";
+import { AnimatedPressable } from "./AnimatedPressable";
 
 interface CardProps {
   children: React.ReactNode;
@@ -59,9 +60,9 @@ const Card: React.FC<CardProps> = ({ children, style, onPress, variant = "defaul
 
   if (onPress) {
     return (
-      <TouchableOpacity style={cardStyle} onPress={onPress} activeOpacity={0.9}>
+      <AnimatedPressable scaleTo={0.975} haptic="tick" style={cardStyle} onPress={onPress}>
         {children}
-      </TouchableOpacity>
+      </AnimatedPressable>
     );
   }
 

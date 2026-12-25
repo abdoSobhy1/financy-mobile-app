@@ -1,8 +1,22 @@
 import { useEffect, useState } from "react";
 import { AppState, Platform } from "react-native";
 
+import * as Font from "expo-font";
 import * as Notifications from "expo-notifications";
 import * as SplashScreen from "expo-splash-screen";
+import {
+  PlusJakartaSans_400Regular,
+  PlusJakartaSans_500Medium,
+  PlusJakartaSans_600SemiBold,
+  PlusJakartaSans_700Bold,
+  PlusJakartaSans_800ExtraBold,
+} from "@expo-google-fonts/plus-jakarta-sans";
+import {
+  IBMPlexSansArabic_400Regular,
+  IBMPlexSansArabic_500Medium,
+  IBMPlexSansArabic_600SemiBold,
+  IBMPlexSansArabic_700Bold,
+} from "@expo-google-fonts/ibm-plex-sans-arabic";
 import { DatabaseManager } from "../../infrastructure/database";
 import { navigationRef } from "../navigation/AppNavigator";
 import { store } from "../store";
@@ -80,6 +94,23 @@ export function useAppBootstrap() {
     const initApp = async () => {
       try {
         setIsLoading(true);
+
+        // Load custom geometric + Arabic fonts in parallel with Firebase & DB init
+        try {
+          await Font.loadAsync({
+            PlusJakartaSans_400Regular,
+            PlusJakartaSans_500Medium,
+            PlusJakartaSans_600SemiBold,
+            PlusJakartaSans_700Bold,
+            PlusJakartaSans_800ExtraBold,
+            IBMPlexSansArabic_400Regular,
+            IBMPlexSansArabic_500Medium,
+            IBMPlexSansArabic_600SemiBold,
+            IBMPlexSansArabic_700Bold,
+          });
+        } catch (fontErr) {
+          console.warn("Could not preload custom fonts (falling back to system fonts):", fontErr);
+        }
 
         // Initialize Firebase
         initializeFirebase();

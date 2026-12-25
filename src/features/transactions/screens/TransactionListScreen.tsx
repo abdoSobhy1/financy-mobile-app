@@ -82,11 +82,9 @@ export const TransactionListScreen: React.FC = () => {
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   return (
-    <View
-      style={{ flex: 1, backgroundColor: colors.background, paddingTop: insets.top }}>
+    <View style={{ flex: 1, backgroundColor: colors.background, paddingTop: insets.top }}>
       <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
 
-      {/* Standard App Header */}
       {isSelectionMode ? (
         <AppHeader
           title={`${selectedTxIds.size} Selected`}
@@ -104,12 +102,13 @@ export const TransactionListScreen: React.FC = () => {
         <AppHeader title="Transactions" />
       )}
 
-      <TransactionListToolbar searchQuery={searchQuery} setSearchQuery={setSearchQuery} openFilterModal={openFilterModal} selectedCategoryIds={selectedCategoryIds} selectedBudgetIds={selectedBudgetIds} selectedWalletIds={selectedWalletIds} typeFilter={typeFilter} isSelectionMode={isSelectionMode} handleSelectAll={handleSelectAll} selectedTxIds={selectedTxIds} filteredTransactions={filteredTransactions} handleMassDelete={handleMassDelete} isDeletingBulk={isDeletingBulk} setTypeFilter={setTypeFilter} timeFilter={timeFilter} setTimeFilter={setTimeFilter} totalAmount={totalAmount} />
-
       {/* Transaction Groups List */}
       <SectionList
         sections={groupedTransactions}
         keyExtractor={(item) => item.id}
+        ListHeaderComponent={
+          <TransactionListToolbar searchQuery={searchQuery} setSearchQuery={setSearchQuery} openFilterModal={openFilterModal} selectedCategoryIds={selectedCategoryIds} selectedBudgetIds={selectedBudgetIds} selectedWalletIds={selectedWalletIds} typeFilter={typeFilter} isSelectionMode={isSelectionMode} handleSelectAll={handleSelectAll} selectedTxIds={selectedTxIds} filteredTransactions={filteredTransactions} handleMassDelete={handleMassDelete} isDeletingBulk={isDeletingBulk} setTypeFilter={setTypeFilter} timeFilter={timeFilter} setTimeFilter={setTimeFilter} totalAmount={totalAmount} />
+        }
         contentContainerStyle={{ paddingBottom: tabBarHeight + 20 }}
         showsVerticalScrollIndicator={false}
         renderSectionHeader={({ section }) => (

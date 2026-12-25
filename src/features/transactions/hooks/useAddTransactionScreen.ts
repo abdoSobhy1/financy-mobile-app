@@ -393,7 +393,7 @@ export function useAddTransactionScreen() {
       amount: formatMoneyInput(finalAmount),
       type,
       categoryId,
-      budgetId: budgetId || undefined,
+      budgetId: editTransaction ? budgetId : (budgetId || undefined),
       accountId: accountId || "default_cash",
       description: finalDescription,
       note,

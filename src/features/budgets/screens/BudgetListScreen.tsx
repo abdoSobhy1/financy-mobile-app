@@ -31,6 +31,7 @@ export const BudgetListScreen: React.FC = () => {
         backgroundColor="transparent"
         translucent
       />
+
       <AppHeader title="Budgets" />
 
       <FlatList

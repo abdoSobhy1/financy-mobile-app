@@ -11,6 +11,7 @@ import {
 import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../theme/ThemeProvider";
+import { BlurSurface } from "./BlurSurface";
 import { enqueueToast } from "./toastQueue";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -75,7 +76,7 @@ const TOAST_THEME: Record<
 };
 
 export const Toast: React.FC<ToastProps> = ({ toast, onDismiss, index, pendingCount = 0, inStack = false, stacked = false }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const styles = React.useMemo(() => getStyles(colors), [colors]);
   const isFront = !inStack || index === 0;
   const frontRef = useRef(isFront);
@@ -151,11 +152,24 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss, index, pendingCo
           transform: [{ translateY }, { translateX }, { scale }], opacity,
           top: inStack ? 0 : (Platform.OS === "android" ? (StatusBar.currentHeight || 24) : 50) + 12 },
       ]}>
-      <View style={[styles.frontCard, {
-        height: stacked || pendingCount > 0 ? 80 : 56,
-        backgroundColor: colors.surfaceVariant,
-        borderColor: isFront ? theme.border : colors.onSurfaceVariant,
-      }]}>
+      <BlurSurface
+        target="app"
+        intensity={68}
+        blurReductionFactor={2}
+        borderRadius={18}
+        borderWidth={1}
+        borderColor={isFront ? theme.border : colors.outlineVariant}
+        overlayColor={
+          isDark ? "rgba(12, 16, 18, 0.48)" : "rgba(255, 255, 255, 0.52)"
+        }
+        style={[
+          styles.frontCard,
+          {
+            height: stacked || pendingCount > 0 ? 80 : 56,
+            backgroundColor: "transparent",
+            borderColor: isFront ? theme.border : colors.outlineVariant,
+          },
+        ]}>
         <TouchableOpacity activeOpacity={0.95} onPress={handleDismiss} style={styles.content}
           disabled={!isFront} accessibilityLabel={toast.message}>
           <LinearGradient colors={theme.gradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.iconCircle}>
@@ -172,7 +186,7 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss, index, pendingCo
             {pendingCount + (pendingCount === 1 ? " more notification" : " more notifications")}
           </Text>
         )}
-      </View>
+      </BlurSurface>
     </Animated.View>
   );
 };
@@ -248,7 +262,7 @@ interface ToastContainerProps {
 }
 
 export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismiss }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
   const styles = React.useMemo(() => getStyles(colors), [colors]);
   if (toasts.length === 0) return null;

@@ -322,6 +322,15 @@ export function useAiChatScreen() {
   const [playbackPositionMs, setPlaybackPositionMs] = useState(0);
   const [playbackDurationMs, setPlaybackDurationMs] = useState(0);
 
+  const liveVoice = useLiveVoice();
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const activeSessionRef = useRef<AiChatSession>(activeSession);
   activeSessionRef.current = activeSession;
   const languageRef = useRef<AiAnalysisLanguage>(language);
@@ -1008,6 +1017,7 @@ export function useAiChatScreen() {
         messages: messagesWithUser,
       };
 
+      activeSessionRef.current = sessionWithUser;
       setActiveSession(sessionWithUser);
       if (!rawText && !hasAudio) {
         setInputText("");
@@ -1157,7 +1167,11 @@ export function useAiChatScreen() {
           ...(newlySavedMemoryTexts ? { memoriesSaved: newlySavedMemoryTexts } : {}),
         };
 
-        const currentMsgs = activeSessionRef.current.messages.map((m) =>
+        const baseMessagesForFinish =
+          activeSessionRef.current.id === currentSession.id
+            ? activeSessionRef.current.messages
+            : sessionWithUser.messages;
+        const currentMsgs = baseMessagesForFinish.map((m) =>
           m.id === userMsgId && finalTranscript
             ? { ...m, text: finalTranscript }
             : m,
@@ -1185,6 +1199,7 @@ export function useAiChatScreen() {
         };
 
         if (activeSessionRef.current.id === completedSession.id) {
+          activeSessionRef.current = completedSession;
           setActiveSession(completedSession);
         }
         setStreamingMessageId(null);
@@ -1211,7 +1226,11 @@ export function useAiChatScreen() {
           retryPrompt: textToSend || latestUserTranscript,
         };
 
-        const withoutDraft = activeSessionRef.current.messages.filter(
+        const baseMessagesForError =
+          activeSessionRef.current.id === currentSession.id
+            ? activeSessionRef.current.messages
+            : sessionWithUser.messages;
+        const withoutDraft = baseMessagesForError.filter(
           (m) => m.id !== draftAssistantId,
         );
         const failedSession: AiChatSession = {
@@ -1220,6 +1239,7 @@ export function useAiChatScreen() {
           messages: [...withoutDraft, errorMsg],
         };
         if (activeSessionRef.current.id === failedSession.id) {
+          activeSessionRef.current = failedSession;
           setActiveSession(failedSession);
         }
         saveAiChatSession(failedSession)
@@ -1330,10 +1350,14 @@ export function useAiChatScreen() {
   const handleNewChat = useCallback(() => {
     if (isSending) return;
     handleStopSpeaking().catch(() => {});
+    if (liveVoice.isActive) {
+      liveVoice.endLiveSession().catch(() => {});
+    }
     const fresh = createEmptyChatSession(periodFilter, language);
+    activeSessionRef.current = fresh;
     setActiveSession(fresh);
     setInputText("");
-  }, [isSending, handleStopSpeaking, periodFilter, language]);
+  }, [isSending, handleStopSpeaking, liveVoice, periodFilter, language]);
 
   const handleSelectSession = useCallback(
     (sessionId: string) => {
@@ -1341,6 +1365,7 @@ export function useAiChatScreen() {
       handleStopSpeaking().catch(() => {});
       const target = sessions.find((s) => s.id === sessionId);
       if (target) {
+        activeSessionRef.current = target;
         setActiveSession(target);
         setPeriodFilter(target.periodFilter);
       }
@@ -1357,9 +1382,10 @@ export function useAiChatScreen() {
       const remaining = await deleteAiChatSession(sessionId);
       setSessions(remaining);
       if (activeSessionRef.current.id === sessionId) {
-        setActiveSession(
-          remaining[0] ?? createEmptyChatSession(periodFilter, language),
-        );
+        const nextSession =
+          remaining[0] ?? createEmptyChatSession(periodFilter, language);
+        activeSessionRef.current = nextSession;
+        setActiveSession(nextSession);
       }
     },
     [isSending, handleStopSpeaking, periodFilter, language],
@@ -1370,7 +1396,9 @@ export function useAiChatScreen() {
     await handleStopSpeaking();
     await clearAllAiChatSessions();
     setSessions([]);
-    setActiveSession(createEmptyChatSession(periodFilter, language));
+    const fresh = createEmptyChatSession(periodFilter, language);
+    activeSessionRef.current = fresh;
+    setActiveSession(fresh);
     setShowDrawer(false);
   }, [isSending, handleStopSpeaking, periodFilter, language]);
 
@@ -1457,7 +1485,7 @@ export function useAiChatScreen() {
                   amount: String(action.amount),
                   type: action.type,
                   categoryId: action.categoryId || "",
-                  budgetId: action.budgetId,
+                  budgetId: action.budgetId ?? "",
                   accountId: action.accountId,
                   description: action.description,
                   ...(safeDate ? { date: safeDate } : {}),
@@ -1704,31 +1732,44 @@ export function useAiChatScreen() {
     }
   }, [historyLoaded, params.initialPrompt, sendMessage]);
 
-  const liveVoice = useLiveVoice();
-  const isMountedRef = useRef(true);
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
-
   const liveVoiceSupported = liveVoice.isSupported;
 
   const startLiveVoiceSession = useCallback(async () => {
+    const targetSession = activeSessionRef.current;
+
     if (liveVoice.isActive) {
-      liveVoice.expandLiveSession();
-      return;
+      if (liveVoice.activeChatSessionId === targetSession.id) {
+        liveVoice.expandLiveSession();
+        return;
+      }
+      // User switched to a different/new chat while an older voice call was minimized:
+      // finish the old call first so its transcript stays on its own chat and never leaks here.
+      await liveVoice.endLiveSession().catch(() => {});
     }
 
     await handleStopSpeaking().catch(() => {});
     await cancelVoiceRecording().catch(() => {});
+
+    // Carry ONLY the currently open chat's messages as context; a new (empty) chat starts with empty context.
+    const contextTurns: LiveTranscriptTurn[] = targetSession.messages
+      .filter((m) => !m.isError && typeof m.text === "string" && m.text.trim().length > 0)
+      .slice(-24)
+      .map((m) => ({
+        id: m.id,
+        role: m.role,
+        text: m.text.trim(),
+        createdAt: Date.parse(m.createdAt) || Date.now(),
+      }));
+
+    const targetSessionId = targetSession.id;
 
     await liveVoice.startLiveSession({
       voiceName: selectedVoiceName,
       language,
       periodFilter,
       includeSecretVaults,
+      chatSessionId: targetSessionId,
+      contextTurns,
       onMemorySaved: () => {
         if (!isMountedRef.current) return;
         getAiMemories()
@@ -1746,23 +1787,41 @@ export function useAiChatScreen() {
           createdAt: new Date(t.createdAt).toISOString(),
           modelUsed: t.role === "assistant" ? resolvedModel || "gemini-live" : undefined,
         }));
-        const current = activeSessionRef.current;
         const firstUserText = turns.find((t) => t.role === "user")?.text;
-        const updatedSession: AiChatSession = {
-          ...current,
+
+        const appendToSession = (base: AiChatSession): AiChatSession => ({
+          ...base,
           title:
-            current.messages.length === 0 && firstUserText
+            base.messages.length === 0 && firstUserText
               ? firstUserText.slice(0, 42)
-              : current.title,
+              : base.title,
           updatedAt: new Date().toISOString(),
-          messages: [...current.messages, ...converted],
-        };
-        if (isMountedRef.current) {
-          setActiveSession(updatedSession);
+          messages: [...base.messages, ...converted],
+        });
+
+        if (activeSessionRef.current.id === targetSessionId) {
+          const updatedSession = appendToSession(activeSessionRef.current);
+          if (isMountedRef.current) {
+            activeSessionRef.current = updatedSession;
+            setActiveSession(updatedSession);
+          }
+          saveAiChatSession(updatedSession)
+            .then((list) => {
+              if (isMountedRef.current) setSessions(list);
+            })
+            .catch(() => {});
+          return;
         }
-        saveAiChatSession(updatedSession)
-          .then((list) => {
-            if (isMountedRef.current) setSessions(list);
+
+        // If the user switched to another chat while the call was minimized, persist the
+        // transcript strictly to the chat that started this call without touching the open chat.
+        getAiChatSessions()
+          .then((all) => {
+            const base = all.find((s) => s.id === targetSessionId) || targetSession;
+            const updatedSession = appendToSession(base);
+            return saveAiChatSession(updatedSession).then((list) => {
+              if (isMountedRef.current) setSessions(list);
+            });
           })
           .catch(() => {});
       },

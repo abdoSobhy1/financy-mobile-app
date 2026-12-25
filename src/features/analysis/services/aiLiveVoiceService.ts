@@ -66,6 +66,9 @@ export interface StartLiveVoiceOptions {
   context: FinancialContextSnapshot;
   dataset: FinancialQueryDataset;
   memories?: AiMemoryItem[];
+  /** Prior messages from the currently open chat (read-only context, not duplicated in call turns) */
+  contextTurns?: LiveTranscriptTurn[];
+  /** Turns already spoken in this live call (preserved across pause/resume & reconnect) */
   previousTurns?: LiveTranscriptTurn[];
   callbacks: LiveVoiceCallbacks;
 }
@@ -195,7 +198,7 @@ const LIVE_FINANCIAL_TOOLS = [
             type: { type: "STRING", description: "expense or income" },
             description: { type: "STRING", description: "Updated description" },
             categoryName: { type: "STRING", description: "Updated category name" },
-            budgetName: { type: "STRING", description: "Updated budget name" },
+            budgetName: { type: "STRING", description: "Updated budget name (pass empty string \"\" or \"none\" to remove from budget)" },
             walletName: { type: "STRING", description: "Updated wallet name" },
             date: { type: "STRING", description: "Updated YYYY-MM-DD" },
             time: { type: "STRING", description: "Optional updated HH:MM 24h local time ONLY if the user explicitly asked to change the time" },
@@ -552,9 +555,25 @@ function resolveLiveProposal(
     args.categoryName !== undefined
       ? findCategory(args.categoryName, nextType) || existingCategory
       : existingCategory;
+  const isClearingBudgetValue = (val: unknown): boolean => {
+    if (val === null) return true;
+    if (typeof val !== "string") return false;
+    const norm = normalizeLookup(val);
+    return (
+      norm === "" ||
+      norm === "none" ||
+      norm === "null" ||
+      norm === "بدون" ||
+      norm === "بدون ميزانيه" ||
+      norm === "بلا ميزانيه" ||
+      norm === "لا يوجد"
+    );
+  };
   const nextBudget =
     args.budgetName !== undefined
-      ? findBudget(args.budgetName, nextCategory?.id) || existingBudget
+      ? isClearingBudgetValue(args.budgetName)
+        ? undefined
+        : findBudget(args.budgetName, nextCategory?.id) || existingBudget
       : existingBudget;
   const nextWallet =
     args.walletName !== undefined
@@ -616,6 +635,7 @@ export class AiLiveVoiceController {
   private status: LiveVoiceStatus = "idle";
   private isMuted = false;
   private isClosed = false;
+  private sessionSeq = 0;
   private suppressTrailingAudio = false;
   private usingDirectApi = false;
   private turns: LiveTranscriptTurn[] = [];
@@ -756,8 +776,18 @@ export class AiLiveVoiceController {
 
   private async handleToolCalls(
     functionCalls: Array<{ id?: string; name?: string; args?: Record<string, unknown> }>,
+    mySeq: number,
+    activeWs: WebSocket,
   ) {
-    if (!this.dataset || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (
+      this.isClosed ||
+      this.sessionSeq !== mySeq ||
+      this.ws !== activeWs ||
+      !this.dataset ||
+      activeWs.readyState !== WebSocket.OPEN
+    ) {
+      return;
+    }
     this.setStatus("thinking");
 
     const allowedReadTools = new Set<FinancialQueryToolName>([
@@ -891,11 +921,20 @@ export class AiLiveVoiceController {
       }
     }
 
+    if (
+      this.isClosed ||
+      this.sessionSeq !== mySeq ||
+      this.ws !== activeWs ||
+      activeWs.readyState !== WebSocket.OPEN
+    ) {
+      return;
+    }
+
     try {
       if (this.usingDirectApi) {
-        this.ws.send(JSON.stringify({ toolResponse: { functionResponses } }));
+        activeWs.send(JSON.stringify({ toolResponse: { functionResponses } }));
       } else {
-        this.ws.send(JSON.stringify({ type: "toolResponse", functionResponses }));
+        activeWs.send(JSON.stringify({ type: "toolResponse", functionResponses }));
       }
     } catch {
       // Ignore send error on closing socket
@@ -918,8 +957,10 @@ export class AiLiveVoiceController {
     }
 
     await this.stop(false);
+    const mySeq = ++this.sessionSeq;
     this.isClosed = false;
     this.isMuted = false;
+    this.suppressTrailingAudio = false;
     this.turns = Array.isArray(options.previousTurns) ? [...options.previousTurns] : [];
     this.activeUserTurnId = null;
     this.activeAssistantTurnId = null;
@@ -930,12 +971,17 @@ export class AiLiveVoiceController {
     this.setStatus("connecting");
 
     const config = await getAIConfig();
+    if (this.isClosed || this.sessionSeq !== mySeq) return;
     const customApiKey = config.provider === "gemini" ? config.apiKey?.trim() || "" : "";
+    const combinedPriorTurns = [
+      ...(Array.isArray(options.contextTurns) ? options.contextTurns : []),
+      ...(Array.isArray(options.previousTurns) ? options.previousTurns : []),
+    ];
     const systemInstruction = buildLiveSystemInstruction(
       options.context,
       options.dataset,
       options.memories,
-      options.previousTurns,
+      combinedPriorTurns,
     );
 
     let wsUrl = "";
@@ -954,14 +1000,22 @@ export class AiLiveVoiceController {
       if (!user) {
         user = await authService.ensureGuestFirebaseAuth();
       }
+      if (this.isClosed || this.sessionSeq !== mySeq) return;
       if (!user) {
         throw new Error("Sign in to use Financy AI Live Voice.");
       }
       firebaseToken = await user.getIdToken();
+      if (this.isClosed || this.sessionSeq !== mySeq) return;
       wsUrl = toWebSocketUrl(endpoint);
     }
 
     await VoicePlayerModule.startLiveAudioPlayback(24000);
+    if (this.isClosed || this.sessionSeq !== mySeq) {
+      try {
+        await VoicePlayerModule?.stopLiveAudioPlayback?.();
+      } catch {}
+      return;
+    }
 
     await new Promise<void>((resolve, reject) => {
       let readySettled = false;
@@ -975,8 +1029,10 @@ export class AiLiveVoiceController {
       const ws = new WebSocket(wsUrl);
       this.ws = ws;
 
+      const isStale = () => this.isClosed || this.sessionSeq !== mySeq || this.ws !== ws;
+
       const onSessionReady = async (resolvedModel: string) => {
-        if (readySettled || this.isClosed) return;
+        if (readySettled || isStale()) return;
         readySettled = true;
         clearTimeout(connectTimeout);
         this.callbacks?.onModelReady?.(resolvedModel);
@@ -987,7 +1043,7 @@ export class AiLiveVoiceController {
           this.outputLevelSub = DeviceEventEmitter.addListener(
             "onLiveOutputLevel",
             (payload: { level?: number }) => {
-              if (this.isClosed || this.status !== "speaking") return;
+              if (isStale() || this.status !== "speaking") return;
               const outLvl = typeof payload?.level === "number" ? payload.level : 0;
               this.callbacks?.onMicLevel?.(outLvl);
             },
@@ -995,17 +1051,17 @@ export class AiLiveVoiceController {
           this.micSub = DeviceEventEmitter.addListener(
             "onLiveMicChunk",
             (payload: { data?: string; level?: number }) => {
-              if (this.isClosed) return;
+              if (isStale()) return;
               const lvl = typeof payload?.level === "number" ? payload.level : 0;
               if (this.status !== "speaking") {
                 this.callbacks?.onMicLevel?.(this.isMuted ? 0 : lvl);
               }
 
               if (this.isMuted || !payload?.data) return;
-              if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+              if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
                 try {
                   if (this.usingDirectApi) {
-                    this.ws.send(
+                    ws.send(
                       JSON.stringify({
                         realtimeInput: {
                           audio: {
@@ -1016,7 +1072,7 @@ export class AiLiveVoiceController {
                       }),
                     );
                   } else {
-                    this.ws.send(
+                    ws.send(
                       JSON.stringify({
                         type: "audio",
                         data: payload.data,
@@ -1031,9 +1087,20 @@ export class AiLiveVoiceController {
             },
           );
           await VoicePlayerModule.startLiveMicStream(16000);
+          if (isStale()) {
+            try {
+              await VoicePlayerModule?.stopLiveMicStream?.();
+            } catch {}
+            resolve();
+            return;
+          }
           this.setStatus("listening");
           resolve();
         } catch (micErr: any) {
+          if (isStale()) {
+            resolve();
+            return;
+          }
           this.setStatus("error");
           const msg = micErr?.message || "Could not start microphone.";
           this.callbacks?.onError?.(msg);
@@ -1042,7 +1109,7 @@ export class AiLiveVoiceController {
       };
 
       ws.onopen = () => {
-        if (this.isClosed) return;
+        if (isStale()) return;
         if (this.usingDirectApi) {
           ws.send(
             JSON.stringify({
@@ -1085,7 +1152,7 @@ export class AiLiveVoiceController {
       };
 
       ws.onmessage = (event) => {
-        if (this.isClosed) return;
+        if (isStale()) return;
         try {
           const raw = typeof event.data === "string" ? event.data : "";
           if (!raw) return;
@@ -1101,7 +1168,7 @@ export class AiLiveVoiceController {
                 this.flushPendingUserTranscript();
                 this.pendingUserBuffer = "";
               }
-              void this.handleToolCalls(msg.toolCall.functionCalls);
+              void this.handleToolCalls(msg.toolCall.functionCalls, mySeq, ws);
             }
             const sc = msg.serverContent;
             if (sc) {
@@ -1186,7 +1253,7 @@ export class AiLiveVoiceController {
                 this.pendingUserBuffer = "";
               }
               if (Array.isArray(msg.functionCalls)) {
-                void this.handleToolCalls(msg.functionCalls);
+                void this.handleToolCalls(msg.functionCalls, mySeq, ws);
               }
               break;
             case "interrupted":
@@ -1212,7 +1279,7 @@ export class AiLiveVoiceController {
               break;
             }
             case "closed":
-              if (!this.isClosed) {
+              if (!isStale()) {
                 if (this.callbacks?.onUnexpectedClose) {
                   this.callbacks.onUnexpectedClose();
                 } else {
@@ -1227,7 +1294,7 @@ export class AiLiveVoiceController {
       };
 
       ws.onerror = () => {
-        if (this.isClosed) return;
+        if (isStale()) return;
         const errMsg = "Could not connect to Financy Live Voice. Check your internet connection.";
         if (!readySettled) {
           readySettled = true;
@@ -1240,7 +1307,7 @@ export class AiLiveVoiceController {
 
       ws.onclose = () => {
         clearTimeout(connectTimeout);
-        if (!readySettled && !this.isClosed) {
+        if (!readySettled && !isStale()) {
           readySettled = true;
           reject(new Error("Live voice session closed before connecting."));
         }
@@ -1280,6 +1347,7 @@ export class AiLiveVoiceController {
    * while preserving all transcript turns so the user can resume seamlessly.
    */
   public async pause(): Promise<void> {
+    this.sessionSeq += 1;
     this.isClosed = true;
     if (this.speakingTimeout) {
       clearTimeout(this.speakingTimeout);
@@ -1294,6 +1362,10 @@ export class AiLiveVoiceController {
     const socket = this.ws;
     this.ws = null;
     if (socket) {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
       try {
         if (!this.usingDirectApi && socket.readyState === WebSocket.OPEN) {
           socket.send(JSON.stringify({ type: "close" }));
@@ -1317,6 +1389,7 @@ export class AiLiveVoiceController {
   }
 
   public async stop(notifyEnded = true): Promise<LiveTranscriptTurn[]> {
+    this.sessionSeq += 1;
     if (this.pendingUserBuffer.trim()) {
       this.flushPendingUserTranscript();
       this.pendingUserBuffer = "";
@@ -1324,8 +1397,15 @@ export class AiLiveVoiceController {
     const finalTurns = this.turns
       .map((t) => ({ ...t, text: t.text.trim() }))
       .filter((t) => t.text.length > 0);
+    const activeCallbacks = this.callbacks;
 
     this.isClosed = true;
+    this.suppressTrailingAudio = false;
+    this.turns = [];
+    this.activeUserTurnId = null;
+    this.activeAssistantTurnId = null;
+    this.pendingUserBuffer = "";
+    this.callbacks = null;
     if (this.speakingTimeout) {
       clearTimeout(this.speakingTimeout);
       this.speakingTimeout = null;
@@ -1339,6 +1419,10 @@ export class AiLiveVoiceController {
     const socket = this.ws;
     this.ws = null;
     if (socket) {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
       try {
         if (!this.usingDirectApi && socket.readyState === WebSocket.OPEN) {
           socket.send(JSON.stringify({ type: "close" }));
@@ -1356,7 +1440,7 @@ export class AiLiveVoiceController {
 
     this.status = "idle";
     if (notifyEnded) {
-      this.callbacks?.onEnded?.(finalTurns);
+      activeCallbacks?.onEnded?.(finalTurns);
     }
     return finalTurns;
   }

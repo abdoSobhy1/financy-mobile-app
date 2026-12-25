@@ -927,6 +927,55 @@ export async function parseReceiptImageWithAI(
 
 // ── Spoken Voice Transcript Analyzer (Gemini AI) ─────────────────────────
 
+const EASTERN_ARABIC_DIGITS: Record<string, string> = {
+  "٠": "0",
+  "١": "1",
+  "٢": "2",
+  "٣": "3",
+  "٤": "4",
+  "٥": "5",
+  "٦": "6",
+  "٧": "7",
+  "٨": "8",
+  "٩": "9",
+};
+
+function parseLocalizedAmount(raw: unknown): number {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 ? normalizeMoney(raw) : 0;
+  }
+  if (typeof raw !== "string") return 0;
+  const normalized = raw
+    .replace(/[٠-٩]/g, (d) => EASTERN_ARABIC_DIGITS[d] ?? d)
+    .replace(/,/g, "")
+    .trim();
+  const match = normalized.match(/\d+(?:\.\d+)?/);
+  if (!match) return 0;
+  const parsed = parseFloat(match[0]);
+  return Number.isFinite(parsed) && parsed > 0 ? normalizeMoney(parsed) : 0;
+}
+
+function normalizeCategoryLookup(value: unknown): string {
+  return typeof value === "string"
+    ? value
+        .toLowerCase()
+        .replace(/[أإآ]/g, "ا")
+        .replace(/ة/g, "ه")
+        .replace(/ى/g, "ي")
+        .replace(/\s+/g, " ")
+        .trim()
+    : "";
+}
+
+function formatCategoriesForVoicePrompt(categories: Record<string, Category>): string {
+  const active = Object.values(categories || {})
+    .filter((c) => c && !c.deleted && c.id && c.name)
+    .slice(0, 40)
+    .map((c) => ({ id: c.id, name: c.name, type: c.type }));
+  if (active.length === 0) return "";
+  return `\n\nفئات المستخدم المتاحة (اختر "categoryId" منها فقط إذا كانت مناسبة، أو اتركه null):\n${JSON.stringify(active)}`;
+}
+
 const VOICE_ANALYSIS_SYSTEM_PROMPT = `أنت مساعد مالي ذكي متخصص في استخراج المعاملات المالية من النصوص الصوتية المسجلة (بالعربية أو الإنجليزية).
 مهمتك هي تحليل النص المنطوق واستخراج كل معاملة مالية مذكورة فيه بدقة.
 قد يحتوي التسجيل على معاملة واحدة أو عدة معاملات منفصلة (مثل: "صرفت 50 سوبرماركت و 20 مواصلات وكمان 100 بنزين").
@@ -937,10 +986,10 @@ const VOICE_ANALYSIS_SYSTEM_PROMPT = `أنت مساعد مالي ذكي متخص
    - "amount": رقم المبلغ كقيمة رقمية (مثل 50 أو 150.5). إذا لم يُذكر مبلغ ضع 0.
    - "type": "expense" أو "income" (المصروف هو الافتراضي، والدخل للمعاملات مثل: استلمت، راتب، قبضت، مكسب، تحويل لي).
    - "description": وصف واضح ونظيف للمعاملة (اسم المكان أو السلعة أو الغرض مثل: "سوبرماركت"، "بنزين"، "قهوة ومطعم")، احتفظ به بنفس لغة النص الأصلية بدون إضافة كلمات زائدة مثل "صرفت" أو "دفعت".
+   - "categoryId": معرف الفئة المطابقة من قائمة فئات المستخدم المرفقة (حسب نفس الـ type)، أو null إذا لم تتطابق أي فئة. لا تخترع معرفات غير موجودة!
    - "date": تاريخ المعاملة بصيغة "YYYY-MM-DD" إذا ذكر تاريخ معين، أو null إذا لم يذكر تاريخ محدد.
 
 تنبيه هام جداً:
-- لا تقم بتخمين أو وضع أي حقل للفئات (Categories). سيتم تحديد الفئات تلقائياً بواسطة نظام الحسابات الخاص بنا.
 - أعد النتيجة كـ JSON فقط (بدون أي علامات markdown أو شرح إضافي) بالشكل التالي:
 {
   "transactions": [
@@ -948,6 +997,7 @@ const VOICE_ANALYSIS_SYSTEM_PROMPT = `أنت مساعد مالي ذكي متخص
       "amount": 150,
       "type": "expense",
       "description": "سوبرماركت",
+      "categoryId": null,
       "date": null
     }
   ]
@@ -963,10 +1013,10 @@ const VOICE_AUDIO_ANALYSIS_SYSTEM_PROMPT = `أنت مساعد مالي ذكي م
    - "amount": رقم المبلغ كقيمة رقمية (مثل 50 أو 150.5). إذا لم يُذكر مبلغ ضع 0.
    - "type": "expense" أو "income" (المصروف هو الافتراضي، والدخل للمعاملات مثل: استلمت، راتب، قبضت، مكسب، تحويل لي).
    - "description": وصف واضح ونظيف للمعاملة (اسم المكان أو السلعة أو الغرض مثل: "سوبرماركت"، "بنزين"، "قهوة") بدون إضافة كلمات زائدة مثل "صرفت" أو "دفعت". إذا لم يذكر المتحدث وصفًا محددًا، اتركه "" (نص فارغ).
+   - "categoryId": معرف الفئة المطابقة من قائمة فئات المستخدم المرفقة (حسب نفس الـ type)، أو null إذا لم تتطابق أي فئة. لا تخترع معرفات غير موجودة!
    - "date": تاريخ المعاملة بصيغة "YYYY-MM-DD" إذا ذكر تاريخ معين فقط، أو null إذا لم يذكر تاريخ محدد.
 
 تنبيه هام جداً:
-- لا تقم بتخمين أو وضع أي حقل للفئات (Categories). سيتم تحديد الفئات تلقائياً بواسطة نظام الحسابات الخاص بنا.
 - أعد النتيجة كـ JSON فقط (بدون أي علامات markdown أو شرح إضافي) بالشكل التالي:
 {
   "transcript": "النص المنطوق في التسجيل",
@@ -975,12 +1025,13 @@ const VOICE_AUDIO_ANALYSIS_SYSTEM_PROMPT = `أنت مساعد مالي ذكي م
       "amount": 150,
       "type": "expense",
       "description": "سوبرماركت",
+      "categoryId": null,
       "date": null
     }
   ]
 }`;
 
-function buildParsedVoiceTransactions(
+export function buildParsedVoiceTransactions(
   cleanedJson: string,
   fallbackRawText: string,
   categories: Record<string, Category>,
@@ -991,6 +1042,8 @@ function buildParsedVoiceTransactions(
     amount?: number | string;
     type?: string;
     description?: string | null;
+    categoryId?: string | null;
+    categoryName?: string | null;
     date?: string | null;
   }> = [];
   let aiTranscript = "";
@@ -1018,30 +1071,100 @@ function buildParsedVoiceTransactions(
 
   const effectiveRawText = aiTranscript || fallbackRawText;
   const resultList: ParsedTransaction[] = [];
-  const budgetsList = Array.isArray(budgets) ? budgets : Object.values(budgets);
+  const activeCategoriesList = Object.values(categories || {}).filter(
+    (c): c is Category => Boolean(c && !c.deleted && c.id && c.name),
+  );
+  const activeCategoryById = new Map<string, Category>(
+    activeCategoriesList.map((c) => [c.id, c]),
+  );
+  const activeBudgetsList = (Array.isArray(budgets) ? budgets : Object.values(budgets || {})).filter(
+    (b: any) => Boolean(b && !b.deleted && b.id),
+  );
+  const activeBudgetIds = new Set<string>(activeBudgetsList.map((b: any) => b.id));
+
+  const findAiSuggestedCategory = (
+    rawCatId: unknown,
+    rawCatName: unknown,
+    txType: "income" | "expense",
+  ): string | undefined => {
+    const typedPool = activeCategoriesList.filter((c) => c.type === txType);
+    const pool = typedPool.length > 0 ? typedPool : activeCategoriesList;
+    if (typeof rawCatId === "string" && rawCatId.trim()) {
+      const exact = activeCategoryById.get(rawCatId.trim());
+      if (exact && (exact.type === txType || typedPool.length === 0)) {
+        return exact.id;
+      }
+    }
+    const needle = normalizeCategoryLookup(rawCatName || rawCatId);
+    if (!needle) return undefined;
+    const byName =
+      pool.find((c) => normalizeCategoryLookup(c.name) === needle) ||
+      pool.find((c) => {
+        const cn = normalizeCategoryLookup(c.name);
+        return cn.includes(needle) || needle.includes(cn);
+      });
+    return byName?.id;
+  };
+
+  const findFallbackOtherCategory = (txType: "income" | "expense"): string | undefined => {
+    const typedPool = activeCategoriesList.filter((c) => c.type === txType);
+    if (typedPool.length === 0) return undefined;
+    const otherMatch = typedPool.find((c) =>
+      /^(?:other|others|general|misc|miscellaneous|اخرى|أخرى|اخري|أخري|عام|متنوع|متفرقات)$/i.test(
+        normalizeCategoryLookup(c.name),
+      ),
+    );
+    return otherMatch?.id;
+  };
 
   for (const item of extractedItems) {
-    const rawAmt = typeof item.amount === "number" ? item.amount : parseFloat(String(item.amount || "0"));
-    const amount = isNaN(rawAmt) ? 0 : rawAmt;
-    const type: TransactionType = item.type === "income" ? "income" : "expense";
+    const amount = parseLocalizedAmount(item.amount);
+    const type: "income" | "expense" = item.type === "income" ? "income" : "expense";
     const explicitDescription = (item.description || "").trim();
 
-    // Category detection: strictly through local category algorithm, NOT the AI!
-    const categoryLookupText = explicitDescription || effectiveRawText;
-    const categoryId = detectCategory(categoryLookupText, categories, transactions);
-    const categoryName = categoryId ? categories[categoryId]?.name || "" : "";
-    const description = explicitDescription || categoryName;
+    const typedCategoriesMap: Record<string, Category> = {};
+    for (const c of activeCategoriesList) {
+      if (c.type === type) typedCategoriesMap[c.id] = c;
+    }
+    const detectionCategoriesMap =
+      Object.keys(typedCategoriesMap).length > 0
+        ? typedCategoriesMap
+        : Object.fromEntries(activeCategoriesList.map((c) => [c.id, c]));
 
-    // Budget matching based on detected category
+    const localFromDesc = explicitDescription
+      ? detectCategory(explicitDescription, detectionCategoriesMap, transactions)
+      : undefined;
+    const aiSuggestedCatId = findAiSuggestedCategory(
+      item.categoryId,
+      item.categoryName,
+      type,
+    );
+    const localFromFullText =
+      !localFromDesc && !aiSuggestedCatId && extractedItems.length === 1 && effectiveRawText
+        ? detectCategory(effectiveRawText, detectionCategoriesMap, transactions)
+        : undefined;
+
+    const rawCategoryId =
+      localFromDesc ||
+      aiSuggestedCatId ||
+      localFromFullText ||
+      findFallbackOtherCategory(type);
+    const categoryId =
+      rawCategoryId && activeCategoryById.has(rawCategoryId) ? rawCategoryId : undefined;
+    const categoryName = categoryId ? activeCategoryById.get(categoryId)?.name || "" : "";
+    const description =
+      explicitDescription || categoryName || (type === "income" ? "Income" : "Expense");
+
+    // Budget matching based on detected category (expenses only, active budgets only)
     let budgetId: string | undefined;
-    if (categoryId && budgetsList.length > 0) {
-      const directBudget = budgetsList.find((b: any) => b.categoryId === categoryId);
+    if (type === "expense" && categoryId && activeBudgetsList.length > 0) {
+      const directBudget = activeBudgetsList.find((b: any) => b.categoryId === categoryId);
       if (directBudget) {
         budgetId = directBudget.id;
       } else {
         const budgetScores: Record<string, number> = {};
         for (const tx of transactions) {
-          if (tx.categoryId === categoryId && tx.budgetId) {
+          if (tx.categoryId === categoryId && tx.budgetId && activeBudgetIds.has(tx.budgetId)) {
             budgetScores[tx.budgetId] = (budgetScores[tx.budgetId] || 0) + 1;
           }
         }
@@ -1086,7 +1209,8 @@ export async function parseVoiceWithAI(
     throw new Error("No internet connection for AI enhancement");
   }
 
-  const userPrompt = `حلل هذا النص الصوتي واستخرج المعاملات المالية منه:\n\n"${rawText}"`;
+  const categoriesBlock = formatCategoriesForVoicePrompt(categories);
+  const userPrompt = `حلل هذا النص الصوتي واستخرج المعاملات المالية منه:\n\n"${rawText}"${categoriesBlock}`;
   const content = await callChatModel(VOICE_ANALYSIS_SYSTEM_PROMPT, userPrompt);
   const cleaned = cleanJsonContent(content);
   return buildParsedVoiceTransactions(cleaned, rawText, categories, transactions, budgets).transactions;
@@ -1105,8 +1229,9 @@ export async function parseVoiceAudioWithAI(
   }
 
   const preparedAudio = await prepareVoiceAudio(audioUri);
+  const categoriesBlock = formatCategoriesForVoicePrompt(categories);
   const userPrompt =
-    "استمع للتسجيل الصوتي المرفق واستخرج النص المنطوق وكل المعاملات المالية المذكورة فيه بدقة.";
+    `استمع للتسجيل الصوتي المرفق واستخرج النص المنطوق وكل المعاملات المالية المذكورة فيه بدقة.${categoriesBlock}`;
   const content = await callChatModel(
     VOICE_AUDIO_ANALYSIS_SYSTEM_PROMPT,
     userPrompt,

@@ -2,6 +2,7 @@ import { styles } from "./DebtsSections.styles";
 import type { DebtsScreenController } from "../hooks/useDebtsScreen";
 
 import { View, Text, TouchableOpacity, ActivityIndicator } from "react-native";
+import Animated, { Easing, FadeIn, LinearTransition } from "react-native-reanimated";
 
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme, type AppTheme } from "../../../shared/theme/ThemeProvider";
@@ -98,8 +99,10 @@ export function DebtPortfolio({ colors, typography, filter, filteredDebts, navig
         }
 
         return (
-          <View
+          <Animated.View
             key={debt.id}
+            entering={FadeIn.delay(Math.min(index, 5) * 35).duration(200)}
+            layout={LinearTransition.duration(200).easing(Easing.out(Easing.cubic))}
             style={[
               styles.debtItemContainer,
               {
@@ -305,7 +308,7 @@ export function DebtPortfolio({ colors, typography, filter, filteredDebts, navig
                 </TouchableOpacity>
               </View>
             </View>
-          </View>
+          </Animated.View>
         );
       })
     )}

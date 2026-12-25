@@ -24,6 +24,8 @@ export { SectionHeading } from "./SectionHeading";
 export { AppHeader } from "./AppHeader";
 export { FilterChips } from "./FilterChips";
 export { IconChip } from "./IconChip";
+export { BlurSurface, AppBlurProvider, useAppBlurTarget } from "./BlurSurface";
+export { AnimatedPressable } from "./AnimatedPressable";
 export { resolveCategoryColor, useAppTheme } from "../theme/ThemeProvider";
 export { Shimmer } from "./Shimmer";
 export * from "./CustomKeypad";

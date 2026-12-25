@@ -1,28 +1,81 @@
+import React, { useEffect } from "react";
+import { Text, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
+import Animated, {
+  Easing,
+  FadeIn,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withTiming,
+} from "react-native-reanimated";
+
 import type { AnalysisScreenController } from "../hooks/useAnalysisScreen";
 import { styles } from "./AnalysisSection.styles";
-import { Ionicons } from "@expo/vector-icons";
-
-import { Text, View } from "react-native";
-
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-
 import { formatCurrency } from "../../../shared/utils";
+
+interface AnimatedBarProps {
+  targetHeight: number;
+  color: string;
+  opacity?: number;
+  delay: number;
+}
+
+const AnimatedBar: React.FC<AnimatedBarProps> = ({
+  targetHeight,
+  color,
+  opacity = 1,
+  delay,
+}) => {
+  const heightVal = useSharedValue(6);
+
+  useEffect(() => {
+    heightVal.value = withDelay(
+      delay,
+      withTiming(Math.max(targetHeight, 6), {
+        duration: 380,
+        easing: Easing.out(Easing.cubic),
+      }),
+    );
+  }, [targetHeight, delay, heightVal]);
+
+  const barStyle = useAnimatedStyle(() => ({
+    height: heightVal.value,
+  }));
+
+  return (
+    <Animated.View
+      style={[
+        {
+          width: 14,
+          backgroundColor: color,
+          opacity,
+          borderRadius: 6,
+        },
+        barStyle,
+      ]}
+    />
+  );
+};
 
 interface CashFlowTrendProps {
   monthlyTrends: AnalysisScreenController["monthlyTrends"];
   summary: AnalysisScreenController["summary"];
 }
+
 export function CashFlowTrend({ monthlyTrends, summary }: CashFlowTrendProps) {
   const { colors, typography } = useAppTheme();
 
   const data = monthlyTrends.slice(-4);
   const maxVal = Math.max(
     ...data.map((d) => Math.max(d.income, d.expenses)),
-    1
+    1,
   );
 
   return (
-    <View
+    <Animated.View
+      entering={FadeIn.delay(60).duration(220)}
       style={[
         styles.card,
         {
@@ -47,7 +100,6 @@ export function CashFlowTrend({ monthlyTrends, summary }: CashFlowTrendProps) {
           typography.bodyMedium,
           {
             color: summary.balance >= 0 ? colors.primary : colors.error,
-            fontWeight: "600",
             marginTop: 4,
             marginBottom: 28,
           },
@@ -56,7 +108,7 @@ export function CashFlowTrend({ monthlyTrends, summary }: CashFlowTrendProps) {
         {formatCurrency(summary.balance)} Net Cash Flow
       </Text>
 
-      {/* Bar Chart Area */}
+      {/* Animated Bar Chart Area */}
       <View
         style={{
           height: 150,
@@ -76,24 +128,16 @@ export function CashFlowTrend({ monthlyTrends, summary }: CashFlowTrendProps) {
                   alignItems: "flex-end",
                   gap: 6,
                 }}>
-                {/* Income Bar */}
-                <View
-                  style={{
-                    width: 14,
-                    height: Math.max(incomeHeight, 6),
-                    backgroundColor: colors.primary,
-                    borderRadius: 4,
-                  }}
+                <AnimatedBar
+                  targetHeight={incomeHeight}
+                  color={colors.primary}
+                  delay={i * 65}
                 />
-                {/* Expense Bar */}
-                <View
-                  style={{
-                    width: 14,
-                    height: Math.max(expenseHeight, 6),
-                    backgroundColor: colors.error,
-                    opacity: 0.75,
-                    borderRadius: 4,
-                  }}
+                <AnimatedBar
+                  targetHeight={expenseHeight}
+                  color={colors.error}
+                  opacity={0.75}
+                  delay={i * 65 + 40}
                 />
               </View>
               <Text
@@ -137,7 +181,6 @@ export function CashFlowTrend({ monthlyTrends, summary }: CashFlowTrendProps) {
           </Text>
         </View>
       </View>
-    </View>
+    </Animated.View>
   );
-
 }

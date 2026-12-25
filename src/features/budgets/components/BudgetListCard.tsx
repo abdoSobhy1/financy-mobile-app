@@ -2,11 +2,20 @@ import { BudgetSkeletonCard } from "./BudgetSkeletonCard";
 import { styles } from "./BudgetScreens.styles";
 import type { BudgetListScreenController } from "../hooks/useBudgetListScreen";
 
+import React, { useEffect } from "react";
 import { View, Text, TouchableOpacity } from "react-native";
+import Animated, {
+  Easing,
+  FadeIn,
+  LinearTransition,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 
 import { useAppTheme, type AppTheme } from "../../../shared/theme/ThemeProvider";
 import { Ionicons } from "@expo/vector-icons";
-import { IconChip } from "../../../shared/ui";
+import { AnimatedPressable, IconChip } from "../../../shared/ui";
 import { formatCurrency, percentage } from "../../../shared/utils";
 
 interface BudgetListCardProps {
@@ -19,14 +28,28 @@ interface BudgetListCardProps {
   typography: AppTheme["typography"];
 }
 export function BudgetListCard({ budgets, progressLoaded, colors, budgetProgressMap, categoriesMap, navigation, typography, item: id }: BudgetListCardProps & { item: string; }) {
-
   const budget = budgets[id];
+  const spent = budget ? (budgetProgressMap[id]?.spent || 0) : 0;
+  const progressPercentage = budget ? percentage(spent, budget.amount) : 0;
+  const clampedPct = Math.min(100, Math.max(0, progressPercentage));
+  const animatedPct = useSharedValue(0);
+
+  useEffect(() => {
+    if (!progressLoaded || !budget) return;
+    animatedPct.value = withTiming(clampedPct, {
+      duration: 520,
+      easing: Easing.out(Easing.cubic),
+    });
+  }, [clampedPct, progressLoaded, budget, animatedPct]);
+
+  const progressFillStyle = useAnimatedStyle(() => ({
+    width: `${animatedPct.value}%`,
+  }));
+
   if (!budget) return null;
   if (!progressLoaded) return <BudgetSkeletonCard colors={colors} />;
 
-  const spent = budgetProgressMap[id]?.spent || 0;
   const remaining = budget.amount - spent;
-  const progressPercentage = percentage(spent, budget.amount);
   const isOverBudget = spent > budget.amount;
 
   const category = budget.categoryId ? categoriesMap[budget.categoryId] : null;
@@ -37,20 +60,25 @@ export function BudgetListCard({ budgets, progressLoaded, colors, budgetProgress
   const progressBg = isOverBudget ? colors.errorContainer : colors.surfaceVariant;
 
   return (
-    <TouchableOpacity
-      style={[
-        styles.budgetCard,
-        {
-          backgroundColor: colors.surface,
-          borderColor: isOverBudget ? colors.error + "40" : colors.outlineVariant,
-          borderWidth: 1,
-        },
-      ]}
-      activeOpacity={0.8}
-      onPress={() => {
-        navigation.navigate("BudgetDetails", { budgetId: id });
-      }}
+    <Animated.View
+      entering={FadeIn.duration(220)}
+      layout={LinearTransition.duration(200).easing(Easing.out(Easing.cubic))}
     >
+      <AnimatedPressable
+        scaleTo={0.985}
+        haptic="tick"
+        style={[
+          styles.budgetCard,
+          {
+            backgroundColor: colors.surface,
+            borderColor: isOverBudget ? colors.error + "40" : colors.outlineVariant,
+            borderWidth: 1,
+          },
+        ]}
+        onPress={() => {
+          navigation.navigate("BudgetDetails", { budgetId: id });
+        }}
+      >
       <View style={styles.budgetRow}>
         <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
           <IconChip icon={iconName} color={iconColor} size="md" />
@@ -82,13 +110,13 @@ export function BudgetListCard({ budgets, progressLoaded, colors, budgetProgress
       </View>
 
       <View style={[styles.progressBarContainer, { backgroundColor: progressBg, marginTop: 16 }]}>
-        <View
+        <Animated.View
           style={[
             styles.progressBarFill,
             {
               backgroundColor: progressColor,
-              width: `${Math.min(100, Math.max(0, progressPercentage))}%`,
             },
+            progressFillStyle,
           ]}
         />
       </View>
@@ -99,7 +127,8 @@ export function BudgetListCard({ budgets, progressLoaded, colors, budgetProgress
           <Text style={[typography.label, { color: colors.error, marginLeft: 6 }]}>Over budget limit</Text>
         </View>
       )}
-    </TouchableOpacity>
+      </AnimatedPressable>
+    </Animated.View>
   );
 
 }

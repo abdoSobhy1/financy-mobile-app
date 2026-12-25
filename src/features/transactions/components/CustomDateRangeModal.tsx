@@ -1,4 +1,4 @@
-import { Dimensions, View, Text, TouchableOpacity, Modal, ScrollView } from "react-native";
+import { Dimensions, View, Text, TouchableOpacity } from "react-native";
 import { styles } from "./TransactionFilterModals.styles";
 
 import React from "react";
@@ -6,7 +6,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { CustomDatePicker } from "../../../shared/ui/CustomDatePicker";
 import { LinearGradient } from "expo-linear-gradient";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { ToastOverlay } from "../../../shared/ui";
+import { Modal } from "../../../shared/ui";
 import { WalletAccount } from "../../../shared/types";
 export type FilterPeriod =
   | "all"
@@ -69,134 +69,118 @@ export const CustomDateRangeModal: React.FC<CustomDateRangeModalProps> = ({
   return (
     <Modal
       visible={visible}
-      transparent
-      animationType="slide"
-      statusBarTranslucent
-      presentationStyle="overFullScreen"
-      onRequestClose={onClose}>
-      <View style={styles.overlay}>
+      onClose={onClose}
+      scrollable
+      scrollContentStyle={{ padding: 24, paddingBottom: 40 }}
+      keyboardAvoiding={false}
+      sheetStyle={{ height: SCREEN_H * 0.62 }}
+      contentStyle={{ flex: 1, paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0 }}
+      header={
         <View
           style={[
-            styles.sheet,
-            {
-              backgroundColor: colors.surface,
-              borderColor: colors.outlineVariant,
-              maxHeight: SCREEN_H * 0.6,
-            },
+            styles.header,
+            { borderBottomColor: colors.outlineVariant },
           ]}>
-          <View style={[styles.handle, { backgroundColor: colors.outline }]} />
-
-          {/* Header */}
           <View
-            style={[
-              styles.header,
-              { borderBottomColor: colors.outlineVariant },
-            ]}>
+            style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
             <View
-              style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <View
-                style={[
-                  styles.iconCircle,
-                  { backgroundColor: colors.primaryContainer },
-                ]}>
-                <Ionicons
-                  name="calendar-outline"
-                  size={18}
-                  color={colors.onPrimaryContainer}
-                />
-              </View>
-              <Text
-                style={[styles.headerTitle, { color: colors.onBackground }]}>
-                Custom Range
-              </Text>
-            </View>
-            <TouchableOpacity
-              onPress={onClose}
               style={[
-                styles.closeBtn,
-                { backgroundColor: colors.surfaceVariant },
-              ]}
-              activeOpacity={0.7}>
+                styles.iconCircle,
+                { backgroundColor: colors.primaryContainer },
+              ]}>
               <Ionicons
-                name="close"
+                name="calendar-outline"
                 size={18}
-                color={colors.onSurfaceVariant}
+                color={colors.onPrimaryContainer}
               />
-            </TouchableOpacity>
-          </View>
-
-          <ScrollView style={{ padding: 24 }} contentContainerStyle={{ paddingBottom: 40 }} showsVerticalScrollIndicator={false}>
-            <View style={{ gap: 24, marginBottom: 28 }}>
-              <View>
-                <Text
-                  style={[
-                    styles.sectionLabel,
-                    { color: colors.onSurfaceVariant, marginBottom: 8 },
-                  ]}>
-                  START DATE
-                </Text>
-                <CustomDatePicker
-                  value={startDate}
-                  onDateChange={onStartDateChange}
-                  label="Start"
-                  showLabel={false}
-                  maximumDate={endDate}
-                  inline
-                />
-              </View>
-              <View>
-                <Text
-                  style={[
-                    styles.sectionLabel,
-                    { color: colors.onSurfaceVariant, marginBottom: 8 },
-                  ]}>
-                  END DATE
-                </Text>
-                <CustomDatePicker
-                  value={endDate}
-                  onDateChange={onEndDateChange}
-                  label="End"
-                  showLabel={false}
-                  minimumDate={startDate}
-                  inline
-                />
-              </View>
             </View>
-
-            <TouchableOpacity
-              style={{ height: 54, borderRadius: 27, overflow: "hidden" }}
-              onPress={onApply}
-              activeOpacity={0.85}>
-              <LinearGradient
-                colors={[colors.primary, colors.primaryContainer]}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 0 }}
-                style={{
-                  flex: 1,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 8,
-                }}>
-                <Ionicons
-                  name="checkmark"
-                  size={20}
-                  color={colors.onPrimaryContainer}
-                />
-                <Text
-                  style={{
-                    fontSize: 16,
-                    fontWeight: "700",
-                    color: colors.onPrimaryContainer,
-                  }}>
-                  Apply
-                </Text>
-              </LinearGradient>
-            </TouchableOpacity>
-          </ScrollView>
+            <Text
+              style={[styles.headerTitle, { color: colors.onBackground }]}>
+              Custom Range
+            </Text>
+          </View>
+          <TouchableOpacity
+            onPress={onClose}
+            style={[
+              styles.closeBtn,
+              { backgroundColor: colors.surfaceVariant },
+            ]}
+            activeOpacity={0.7}>
+            <Ionicons
+              name="close"
+              size={18}
+              color={colors.onSurfaceVariant}
+            />
+          </TouchableOpacity>
+        </View>
+      }>
+      <View style={{ gap: 24, marginBottom: 28 }}>
+        <View>
+          <Text
+            style={[
+              styles.sectionLabel,
+              { color: colors.onSurfaceVariant, marginBottom: 8 },
+            ]}>
+            START DATE
+          </Text>
+          <CustomDatePicker
+            value={startDate}
+            onDateChange={onStartDateChange}
+            label="Start"
+            showLabel={false}
+            maximumDate={endDate}
+            inline
+          />
+        </View>
+        <View>
+          <Text
+            style={[
+              styles.sectionLabel,
+              { color: colors.onSurfaceVariant, marginBottom: 8 },
+            ]}>
+            END DATE
+          </Text>
+          <CustomDatePicker
+            value={endDate}
+            onDateChange={onEndDateChange}
+            label="End"
+            showLabel={false}
+            minimumDate={startDate}
+            inline
+          />
         </View>
       </View>
-      <ToastOverlay visible={visible} priority={1} />
+
+      <TouchableOpacity
+        style={{ height: 54, borderRadius: 27, overflow: "hidden" }}
+        onPress={onApply}
+        activeOpacity={0.85}>
+        <LinearGradient
+          colors={[colors.primary, colors.primaryContainer]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 0 }}
+          style={{
+            flex: 1,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 8,
+          }}>
+          <Ionicons
+            name="checkmark"
+            size={20}
+            color={colors.onPrimaryContainer}
+          />
+          <Text
+            style={{
+              fontSize: 16,
+              fontWeight: "700",
+              color: colors.onPrimaryContainer,
+            }}>
+            Apply
+          </Text>
+        </LinearGradient>
+      </TouchableOpacity>
     </Modal>
   );
 };

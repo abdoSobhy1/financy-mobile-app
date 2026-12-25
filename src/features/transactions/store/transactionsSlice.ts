@@ -73,7 +73,7 @@ export const addTransaction = createAsyncThunk(
       amount: parseMoneyInput(transactionData.amount),
       type: transactionData.type,
       categoryId: transactionData.categoryId,
-      budgetId: transactionData.budgetId,
+      budgetId: transactionData.budgetId || undefined,
       accountId: transactionData.accountId || "default_cash",
       receiptUri: transactionData.receiptUri,
       description: transactionData.description,
@@ -112,7 +112,7 @@ export const updateTransaction = createAsyncThunk(
       transactionUpdates.categoryId = updates.categoryId;
     }
     if (updates.budgetId !== undefined) {
-      transactionUpdates.budgetId = updates.budgetId;
+      transactionUpdates.budgetId = updates.budgetId || "";
     }
     if (updates.accountId !== undefined) {
       transactionUpdates.accountId = updates.accountId;

@@ -40,6 +40,7 @@ import {
   validateSafeAnalyticsSql,
 } from "../../src/features/analysis/services/aiSqlAnalyticsService";
 import { parseTransactionDate } from "../../src/shared/utils/dateUtils";
+import { transformTransaction } from "../../src/infrastructure/database/models";
 
 async function run() {
   console.log("Running aiChat unit tests...");
@@ -620,6 +621,40 @@ async function run() {
   assert.equal(autoBudgetActions.length, 1);
   assert.equal(autoBudgetActions[0].budgetId, "b_food");
   console.log("✓ Test 13: Memory budget & wallet rule auto-linking passed");
+
+  // Test 14: Clearing a transaction's budget via update_transaction and SQLite transform
+  const clearBudgetByEmpty = normalizeProposedActions(
+    [{ kind: "update_transaction", transactionId: "t3", budgetId: "" }],
+    baseDataset,
+    "2026-12-10",
+  );
+  assert.equal(clearBudgetByEmpty.length, 1);
+  assert.equal(clearBudgetByEmpty[0].budgetId, undefined);
+
+  const clearBudgetByArabic = normalizeProposedActions(
+    [{ kind: "update_transaction", transactionId: "t3", budgetName: "بدون ميزانية" }],
+    baseDataset,
+    "2026-12-10",
+  );
+  assert.equal(clearBudgetByArabic.length, 1);
+  assert.equal(clearBudgetByArabic[0].budgetId, undefined);
+
+  const transformedUnbudgeted = transformTransaction({
+    id: "t3",
+    amount: 600,
+    type: "expense",
+    category_id: "c_food",
+    budget_id: null as any,
+    account_id: "w_cash",
+    description: "Supermarket",
+    date: "2026-12-06T12:00:00.000Z",
+    created_at: "2026-12-06T12:00:00.000Z",
+    sync_updated_at: 1,
+    deleted: 0,
+    sync_status: "pending",
+  });
+  assert.equal(transformedUnbudgeted.budgetId, undefined);
+  console.log("✓ Test 14: Clearing transaction budget assignment works across updates and DB models");
 
   console.log("All aiChat unit tests passed successfully! 💬✨");
 }

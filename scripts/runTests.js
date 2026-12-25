@@ -154,6 +154,12 @@ Module._load = function (request, parent, isMain) {
     }
     if (request.includes("expo-modules-core")) return { requireNativeModule: () => ({}), NativeModulesProxy: {}, EventEmitter: class {} };
     if (request.includes("expo-task-manager")) return mockTaskManager;
+    if (request === "expo-blur") {
+      return {
+        BlurView: () => null,
+        BlurTargetView: ({ children }) => children || null,
+      };
+    }
     if (request === "@shopify/react-native-skia") {
       return {
         Canvas: () => null,
@@ -218,4 +224,5 @@ require("../tests/unit/voiceAndCategoryDetection.test.ts");
 require("../tests/unit/toastQueue.test.ts");
 require("../tests/unit/toastHosts.test.ts");
 require("../tests/unit/importExportDataAlignment.test.ts");
+require("../tests/unit/budgetAlertsDailyGate.test.ts");
 }

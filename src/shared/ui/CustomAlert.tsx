@@ -13,15 +13,16 @@ import {
   Text,
   StyleSheet,
   Modal,
-  TouchableOpacity,
   TouchableWithoutFeedback,
   Animated,
-  Dimensions,
+  BackHandler,
 } from "react-native";
 
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../theme/ThemeProvider";
 import { AlertService, AlertButton } from "../services/AlertService";
+import { BlurSurface } from "./BlurSurface";
+import { AnimatedPressable } from "./AnimatedPressable";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -40,6 +41,8 @@ interface CustomAlertProps {
   message?: string;
   buttons: CustomAlertButton[];
   onRequestClose?: () => void;
+  /** Render inside the main Activity window so Android live blur refracts the full screen behind it */
+  inWindow?: boolean;
 }
 
 // ─── Presentation component ───────────────────────────────────────────────────
@@ -50,10 +53,20 @@ export const CustomAlert: React.FC<CustomAlertProps> = ({
   message,
   buttons,
   onRequestClose,
+  inWindow = false,
 }) => {
-  const { colors, typography, spacing } = useAppTheme();
-  const scaleAnim = useRef(new Animated.Value(0.85)).current;
+  const { colors, isDark } = useAppTheme();
+  const scaleAnim = useRef(new Animated.Value(0.88)).current;
   const opacityAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!inWindow || !visible) return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      onRequestClose?.();
+      return true;
+    });
+    return () => sub.remove();
+  }, [inWindow, visible, onRequestClose]);
 
   useEffect(() => {
     if (visible) {
@@ -86,6 +99,126 @@ export const CustomAlert: React.FC<CustomAlertProps> = ({
   const iconBgColor = hasDestructive ? "#3A1A1A" : colors.primaryContainer;
   const iconFgColor = hasDestructive ? "#FFB3A7" : colors.primary;
 
+  const alertContent = (
+    <TouchableWithoutFeedback onPress={onRequestClose}>
+      <View style={styles.overlay}>
+        {inWindow && (
+          <BlurSurface
+            target="app"
+            intensity={66}
+            blurReductionFactor={2}
+            overlayColor={isDark ? "rgba(0,0,0,0.45)" : "rgba(15,23,42,0.28)"}
+            style={StyleSheet.absoluteFill}
+            pointerEvents="none"
+          />
+        )}
+        <TouchableWithoutFeedback>
+          <Animated.View
+            style={[
+              styles.card,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.outlineVariant,
+                transform: [{ scale: scaleAnim }],
+                opacity: opacityAnim,
+              },
+            ]}>
+            {/* Icon badge */}
+            <View
+              style={[styles.iconCircle, { backgroundColor: iconBgColor }]}>
+              <Ionicons name={iconName} size={28} color={iconFgColor} />
+            </View>
+
+            {/* Title */}
+            <Text style={[styles.title, { color: colors.onBackground }]}>
+              {title}
+            </Text>
+
+            {/* Message */}
+            {message ? (
+              <Text style={[styles.message, { color: colors.onSurfaceVariant }]}>
+                {message}
+              </Text>
+            ) : null}
+
+            {/* Buttons */}
+            <View
+              style={[
+                styles.buttonRow,
+                { flexDirection: buttons.length > 2 ? "column" : "row" },
+              ]}>
+              {buttons.map((button, index) => {
+                const isDestructive = button.style === "destructive";
+                const isCancel = button.style === "cancel";
+                const btnStyle = [
+                  styles.btn,
+                  buttons.length <= 2 && { flex: 1 },
+                ];
+
+                if (isDestructive) {
+                  return (
+                    <AnimatedPressable
+                      key={index}
+                      scaleTo={0.95}
+                      haptic="medium"
+                      style={[
+                        btnStyle,
+                        styles.destructiveBtn,
+                        { backgroundColor: "#FFB3A7" },
+                      ]}
+                      onPress={() => handleButtonPress(button)}>
+                      <Text style={[styles.destructiveBtnText, { color: "#7A1C1C" }]}>{button.text}</Text>
+                    </AnimatedPressable>
+                  );
+                }
+
+                if (isCancel) {
+                  return (
+                    <AnimatedPressable
+                      key={index}
+                      scaleTo={0.95}
+                      haptic="tick"
+                      style={btnStyle}
+                      onPress={() => handleButtonPress(button)}>
+                      <Text
+                        style={[
+                          styles.cancelBtnText,
+                          { color: "#80CAFF" },
+                        ]}>
+                        {button.text}
+                      </Text>
+                    </AnimatedPressable>
+                  );
+                }
+
+                // default / primary
+                return (
+                  <AnimatedPressable
+                    key={index}
+                    scaleTo={0.95}
+                    haptic="key"
+                    onPress={() => handleButtonPress(button)}
+                    style={[btnStyle, { backgroundColor: colors.primaryContainer }]}>
+                    <Text style={[styles.primaryBtnText, { color: colors.onPrimaryContainer }]}>{button.text}</Text>
+                  </AnimatedPressable>
+                );
+              })}
+            </View>
+          </Animated.View>
+        </TouchableWithoutFeedback>
+      </View>
+    </TouchableWithoutFeedback>
+  );
+
+  if (inWindow) {
+    if (!visible) return null;
+    return (
+      <View style={[StyleSheet.absoluteFill, { zIndex: 99990, elevation: 990 }]}>
+        {alertContent}
+      </View>
+    );
+  }
+
   return (
     <Modal
       visible={visible}
@@ -93,103 +226,7 @@ export const CustomAlert: React.FC<CustomAlertProps> = ({
       animationType="none"
       statusBarTranslucent
       onRequestClose={onRequestClose}>
-      <TouchableWithoutFeedback onPress={onRequestClose}>
-        <View style={styles.overlay}>
-          <TouchableWithoutFeedback>
-            <Animated.View
-              style={[
-                styles.card,
-                {
-                  backgroundColor: colors.surface,
-                  borderColor: colors.outlineVariant,
-                  transform: [{ scale: scaleAnim }],
-                  opacity: opacityAnim,
-                },
-              ]}>
-              {/* Icon badge */}
-              <View
-                style={[styles.iconCircle, { backgroundColor: iconBgColor }]}>
-                <Ionicons name={iconName} size={28} color={iconFgColor} />
-              </View>
-
-              {/* Title */}
-              <Text style={[styles.title, { color: colors.onBackground }]}>
-                {title}
-              </Text>
-
-              {/* Message */}
-              {message ? (
-                <Text style={[styles.message, { color: colors.onSurfaceVariant }]}>
-                  {message}
-                </Text>
-              ) : null}
-
-              {/* Buttons */}
-              <View
-                style={[
-                  styles.buttonRow,
-                  { flexDirection: buttons.length > 2 ? "column" : "row" },
-                ]}>
-                {buttons.map((button, index) => {
-                  const isDestructive = button.style === "destructive";
-                  const isCancel = button.style === "cancel";
-                  const btnStyle = [
-                    styles.btn,
-                    buttons.length <= 2 && { flex: 1 },
-                  ];
-
-                  if (isDestructive) {
-                    return (
-                      <TouchableOpacity
-                        key={index}
-                        style={[
-                          btnStyle,
-                          styles.destructiveBtn,
-                          { backgroundColor: "#FFB3A7" },
-                        ]}
-                        activeOpacity={0.75}
-                        onPress={() => handleButtonPress(button)}>
-                        <Text style={[styles.destructiveBtnText, { color: "#7A1C1C" }]}>{button.text}</Text>
-                      </TouchableOpacity>
-                    );
-                  }
-
-                  if (isCancel) {
-                    return (
-                      <TouchableOpacity
-                        key={index}
-                        style={[
-                          btnStyle,
-                        ]}
-                        activeOpacity={0.7}
-                        onPress={() => handleButtonPress(button)}>
-                        <Text
-                          style={[
-                            styles.cancelBtnText,
-                            { color: "#80CAFF" },
-                          ]}>
-                          {button.text}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  }
-
-                  // default / primary
-                  return (
-                    <TouchableOpacity
-                      key={index}
-                      activeOpacity={0.8}
-                      onPress={() => handleButtonPress(button)}
-                      style={[btnStyle, { backgroundColor: colors.primaryContainer }]}>
-                      <Text style={[styles.primaryBtnText, { color: colors.onPrimaryContainer }]}>{button.text}</Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </Animated.View>
-          </TouchableWithoutFeedback>
-        </View>
-      </TouchableWithoutFeedback>
+      {alertContent}
     </Modal>
   );
 };
@@ -234,6 +271,7 @@ export const GlobalAlertProvider: React.FC<{ children?: React.ReactNode }> = ({ 
         message={config.message}
         buttons={config.buttons}
         onRequestClose={hide}
+        inWindow
       />
     </>
   );
@@ -278,12 +316,10 @@ export const useCustomAlert = () => {
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
-const { width } = Dimensions.get("window");
-
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: "rgba(0,0,0,0.65)",
+    backgroundColor: "rgba(0,0,0,0.4)",
     justifyContent: "center",
     alignItems: "center",
     paddingHorizontal: 24,

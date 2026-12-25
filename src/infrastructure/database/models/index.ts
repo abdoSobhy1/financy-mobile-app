@@ -128,7 +128,7 @@ export const transformTransaction = (row: TransactionTable): Transaction => ({
   amount: normalizeMoney(row.amount),
   type: row.type as Transaction["type"],
   categoryId: row.category_id || undefined,
-  budgetId: row.budget_id,
+  budgetId: row.budget_id || undefined,
   accountId: row.account_id || undefined,
   toAccountId: row.to_account_id || undefined,
   receiptUri: row.receipt_uri || undefined,

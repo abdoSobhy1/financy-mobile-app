@@ -62,9 +62,13 @@ export const ToastOverlay: React.FC<{ visible?: boolean; priority?: number }> = 
 
 interface ToastProviderProps {
   children: ReactNode;
+  renderOverlay?: boolean;
 }
 
-export const ToastProvider: React.FC<ToastProviderProps> = ({ children }) => {
+export const ToastProvider: React.FC<ToastProviderProps> = ({
+  children,
+  renderOverlay = true,
+}) => {
   const {
     showToast,
     showSuccess,
@@ -100,7 +104,7 @@ export const ToastProvider: React.FC<ToastProviderProps> = ({ children }) => {
     <ToastContext.Provider value={contextValue}>
       <View style={styles.container} pointerEvents="box-none">
         {children}
-        <ToastOverlay />
+        {renderOverlay && <ToastOverlay />}
       </View>
     </ToastContext.Provider>
   );

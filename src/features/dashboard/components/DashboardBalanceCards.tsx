@@ -1,7 +1,13 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo } from "react";
 import { View, Text, ScrollView, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import Svg, { Path, Circle } from "react-native-svg";
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSequence,
+  withTiming,
+} from "react-native-reanimated";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { subtractMoney } from "../../../shared/utils";
@@ -136,6 +142,25 @@ export function DashboardBalanceCards({
   const pctSign = balanceChangePct > 0 ? "+" : "";
   const pctArrow = balanceChangePct >= 0 ? "↑" : "↓";
 
+  const amountOpacity = useSharedValue(1);
+  const amountScale = useSharedValue(1);
+
+  useEffect(() => {
+    amountOpacity.value = withSequence(
+      withTiming(0.35, { duration: 85 }),
+      withTiming(1, { duration: 180 }),
+    );
+    amountScale.value = withSequence(
+      withTiming(0.96, { duration: 85 }),
+      withTiming(1, { duration: 180 }),
+    );
+  }, [hideBalances, amountOpacity, amountScale]);
+
+  const balanceAnimStyle = useAnimatedStyle(() => ({
+    opacity: amountOpacity.value,
+    transform: [{ scale: amountScale.value }],
+  }));
+
   return (
     <ScrollView
       horizontal
@@ -230,7 +255,7 @@ export function DashboardBalanceCards({
               </TouchableOpacity>
             </View>
 
-            <Text
+            <Animated.Text
               style={[
                 typography.h1,
                 styles.heroAmountText,
@@ -238,11 +263,12 @@ export function DashboardBalanceCards({
                   color: colors.onPrimaryContainer,
                   marginBottom: spacing.sm,
                 },
+                balanceAnimStyle,
               ]}
               numberOfLines={1}
               adjustsFontSizeToFit>
               {maskCurrency(balance, balance >= 0 ? "+" : "")}
-            </Text>
+            </Animated.Text>
 
             <View style={styles.balanceHeaderRow}>
               <View

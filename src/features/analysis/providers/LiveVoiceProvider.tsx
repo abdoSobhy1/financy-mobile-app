@@ -45,7 +45,6 @@ import {
 import type { AiAnalysisLanguage } from "../services/aiAnalysisService";
 import {
   createEmptyChatSession,
-  getAiChatSessions,
   saveAiChatSession,
   type AiChatMessage,
   type AiProposedTransactionAction,
@@ -93,6 +92,10 @@ export interface StartLiveSessionParams {
   language: AiAnalysisLanguage;
   periodFilter: AnalysisPeriodFilter;
   includeSecretVaults: boolean;
+  /** ID of the open chat session that owns this Live Voice call */
+  chatSessionId?: string;
+  /** Prior messages from the currently open chat (empty for a new chat) */
+  contextTurns?: LiveTranscriptTurn[];
   onSessionEnded?: (turns: LiveTranscriptTurn[], modelName: string) => void;
   onMemorySaved?: (memory: AiMemoryItem) => void;
 }
@@ -102,6 +105,7 @@ interface LiveVoiceContextValue {
   isActive: boolean;
   isMinimized: boolean;
   status: LiveVoiceStatus;
+  activeChatSessionId: string | null;
   startLiveSession: (params: StartLiveSessionParams) => Promise<void>;
   minimizeLiveSession: () => void;
   expandLiveSession: () => void;
@@ -176,6 +180,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [isActive, setIsActive] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
   const [status, setStatus] = useState<LiveVoiceStatus>("idle");
+  const [activeChatSessionId, setActiveChatSessionId] = useState<string | null>(null);
   const [modelName, setModelName] = useState("");
   const [voiceName, setVoiceName] = useState("Kore");
   const [isMuted, setIsMuted] = useState(false);
@@ -207,6 +212,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const lastActivityAtRef = useRef<number>(Date.now());
   const lastOverlaySyncMsRef = useRef<number>(0);
   const autoReconnectTimestampsRef = useRef<number[]>([]);
+  const sessionSeqRef = useRef<number>(0);
 
   const currency = settingsData?.currency || getActiveCurrency();
   const billingPeriodStartDay = settingsData?.billingPeriodStartDay || 1;
@@ -276,7 +282,11 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const connectSession = useCallback(
     async (params: StartLiveSessionParams, previousTurns: LiveTranscriptTurn[] = []) => {
+      const mySeq = ++sessionSeqRef.current;
+      const isFreshSession = previousTurns.length === 0;
+
       const granted = await requestMicPermission();
+      if (sessionSeqRef.current !== mySeq) return;
       if (!granted) {
         showError("Microphone permission is needed for Gemini Live voice.");
         return;
@@ -284,21 +294,39 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       await stopAiSpeech().catch(() => {});
       await cancelVoiceRecording().catch(() => {});
+      if (sessionSeqRef.current !== mySeq) return;
 
       lastParamsRef.current = params;
       touchActivity();
       setVoiceName(params.voiceName || "Kore");
+      setActiveChatSessionId(params.chatSessionId || null);
       setIsActive(true);
+      isActiveRef.current = true;
       setErrorMessage(null);
       setIsMuted(false);
+      isMutedRef.current = false;
       setMicLevel(0);
-      if (previousTurns.length === 0) {
+      micLevelRef.current = 0;
+      if (isFreshSession) {
         setIsMinimized(false);
+        isMinimizedRef.current = false;
+        transcriptTurnsRef.current = [];
         setTranscriptTurns([]);
+        pendingCountRef.current = 0;
         setPendingProposals([]);
         setConfirmingProposalId(null);
+        autoReconnectTimestampsRef.current = [];
+        modelNameRef.current = "";
+        setModelName("");
+        const prevController = controllerRef.current;
+        controllerRef.current = null;
+        if (prevController) {
+          await prevController.stop(false).catch(() => {});
+          if (sessionSeqRef.current !== mySeq) return;
+        }
       }
       setStatus("connecting");
+      statusRef.current = "connecting";
 
       if (Platform.OS === "android") {
         LiveOverlayModule?.startForegroundSession?.(
@@ -313,6 +341,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         walletService.getWallets().catch(() => wallets),
         getAiMemories().catch(() => [] as AiMemoryItem[]),
       ]);
+      if (sessionSeqRef.current !== mySeq) return;
       setWallets(freshWallets);
 
       const dateRange = getBillingCycleRangeForFilter(
@@ -346,20 +375,25 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         includeSecretVaults: params.includeSecretVaults,
       };
 
-      if (!controllerRef.current) {
-        controllerRef.current = new AiLiveVoiceController();
-      }
+      const controller =
+        isFreshSession || !controllerRef.current
+          ? new AiLiveVoiceController()
+          : controllerRef.current;
+      controllerRef.current = controller;
 
       try {
-        await controllerRef.current.start({
+        await controller.start({
           voiceName: params.voiceName || "Kore",
           language: params.language,
           context: snapshot,
           dataset: sessionDataset,
           memories,
+          contextTurns: params.contextTurns,
           previousTurns,
           callbacks: {
             onStatusChange: (nextStatus) => {
+              if (sessionSeqRef.current !== mySeq) return;
+              statusRef.current = nextStatus;
               setStatus(nextStatus);
               if (
                 nextStatus === "speaking" ||
@@ -379,11 +413,14 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               }
             },
             onModelReady: (resolved) => {
+              if (sessionSeqRef.current !== mySeq) return;
               modelNameRef.current = resolved;
               setModelName(resolved);
               touchActivity();
             },
             onMicLevel: (lvl) => {
+              if (sessionSeqRef.current !== mySeq) return;
+              micLevelRef.current = lvl;
               setMicLevel(lvl);
               if (lvl >= VOICE_ACTIVITY_LEVEL_THRESHOLD && !isMutedRef.current) {
                 touchActivity();
@@ -403,13 +440,17 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               }
             },
             onTranscriptUpdate: (turns) => {
+              if (sessionSeqRef.current !== mySeq) return;
               touchActivity();
+              transcriptTurnsRef.current = turns;
               setTranscriptTurns(turns);
             },
             onProposalCreated: (proposal) => {
+              if (sessionSeqRef.current !== mySeq) return;
               touchActivity();
               setPendingProposals((prev) => {
                 const next = [...prev, proposal];
+                pendingCountRef.current = next.length;
                 if (Platform.OS === "android" && isActiveRef.current) {
                   LiveOverlayModule?.updateFloatingOverlay?.(
                     statusRef.current,
@@ -426,11 +467,13 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               }
             },
             onMemorySaved: (savedMemory) => {
+              if (sessionSeqRef.current !== mySeq) return;
               touchActivity();
               params.onMemorySaved?.(savedMemory);
               showSuccess("Saved to AI Memory");
             },
             onUnexpectedClose: () => {
+              if (sessionSeqRef.current !== mySeq) return;
               if (!isActiveRef.current || statusRef.current === "paused") return;
               const now = Date.now();
               autoReconnectTimestampsRef.current = autoReconnectTimestampsRef.current.filter(
@@ -444,10 +487,14 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 setErrorMessage("Live connection dropped. Tap Retry to resume with full context.");
               }
             },
-            onError: (msg) => setErrorMessage(msg),
+            onError: (msg) => {
+              if (sessionSeqRef.current !== mySeq) return;
+              setErrorMessage(msg);
+            },
           },
         });
       } catch (err: any) {
+        if (sessionSeqRef.current !== mySeq) return;
         setStatus("error");
         setErrorMessage(err?.message || "Could not start Gemini Live voice.");
       }
@@ -586,7 +633,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 amount: String(proposal.amount),
                 type: proposal.type,
                 categoryId: proposal.categoryId || "",
-                budgetId: proposal.budgetId || undefined,
+                budgetId: proposal.budgetId ?? "",
                 accountId: proposal.accountId || "default_cash",
                 description: proposal.description,
                 note: proposal.note,
@@ -653,37 +700,52 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const endLiveSession = useCallback(async () => {
+    sessionSeqRef.current += 1;
     const controller = controllerRef.current;
-    const controllerTurns = controller ? await controller.stop(false) : [];
-    const turns = controllerTurns.length > 0 ? controllerTurns : transcriptTurnsRef.current;
+    controllerRef.current = null;
+    const cachedTurns = transcriptTurnsRef.current;
     const resolvedModel = modelNameRef.current || "gemini-live";
     const activeParams = lastParamsRef.current;
 
-    if (Platform.OS === "android") {
-      LiveOverlayModule?.stopForegroundSession?.();
-    }
+    lastParamsRef.current = null;
+    modelNameRef.current = "";
+    transcriptTurnsRef.current = [];
+    pendingCountRef.current = 0;
+    autoReconnectTimestampsRef.current = [];
+    isActiveRef.current = false;
+    isMinimizedRef.current = false;
+    statusRef.current = "idle";
+    isMutedRef.current = false;
+    micLevelRef.current = 0;
 
     setIsActive(false);
     setIsMinimized(false);
     setStatus("idle");
+    setActiveChatSessionId(null);
+    setModelName("");
     setMicLevel(0);
     setIsMuted(false);
     setErrorMessage(null);
+    setTranscriptTurns([]);
     setPendingProposals([]);
     setConfirmingProposalId(null);
+
+    const controllerTurns = controller ? await controller.stop(false) : [];
+    const turns = controllerTurns.length > 0 ? controllerTurns : cachedTurns;
+
+    if (Platform.OS === "android") {
+      LiveOverlayModule?.stopForegroundSession?.();
+    }
 
     if (turns.length > 0) {
       if (activeParams?.onSessionEnded) {
         activeParams.onSessionEnded(turns, resolvedModel);
       } else {
         try {
-          const existing = await getAiChatSessions();
-          const target =
-            existing[0] ||
-            createEmptyChatSession(
-              activeParams?.periodFilter || "This Month",
-              activeParams?.language || "ar",
-            );
+          const target = createEmptyChatSession(
+            activeParams?.periodFilter || "This Month",
+            activeParams?.language || "ar",
+          );
           const converted: AiChatMessage[] = turns.map((t) => ({
             id: t.id,
             role: t.role,
@@ -694,12 +756,9 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           const firstUserText = turns.find((t) => t.role === "user")?.text;
           await saveAiChatSession({
             ...target,
-            title:
-              target.messages.length === 0 && firstUserText
-                ? firstUserText.slice(0, 42)
-                : target.title,
+            title: firstUserText ? firstUserText.slice(0, 42) : target.title,
             updatedAt: new Date().toISOString(),
-            messages: [...target.messages, ...converted],
+            messages: converted,
           });
         } catch {
           // Non-fatal
@@ -801,6 +860,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       isActive,
       isMinimized,
       status,
+      activeChatSessionId,
       startLiveSession,
       minimizeLiveSession,
       expandLiveSession,
@@ -809,6 +869,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       endLiveSession,
     }),
     [
+      activeChatSessionId,
       endLiveSession,
       expandLiveSession,
       isActive,
@@ -877,6 +938,7 @@ export function useLiveVoice(): LiveVoiceContextValue {
       isActive: false,
       isMinimized: false,
       status: "idle",
+      activeChatSessionId: null,
       startLiveSession: async () => {},
       minimizeLiveSession: () => {},
       expandLiveSession: () => {},

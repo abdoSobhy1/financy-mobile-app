@@ -105,16 +105,44 @@ export const resolveCategoryColor = (
   };
 };
 
+export const FONT_FAMILIES = {
+  regular: "PlusJakartaSans_400Regular",
+  medium: "PlusJakartaSans_500Medium",
+  semibold: "PlusJakartaSans_600SemiBold",
+  bold: "PlusJakartaSans_700Bold",
+  extrabold: "PlusJakartaSans_800ExtraBold",
+  arabicRegular: "IBMPlexSansArabic_400Regular",
+  arabicMedium: "IBMPlexSansArabic_500Medium",
+  arabicSemibold: "IBMPlexSansArabic_600SemiBold",
+  arabicBold: "IBMPlexSansArabic_700Bold",
+} as const;
+
+const ARABIC_REGEX = /[\u0600-\u06FF]/;
+
+export function resolveFontFamily(
+  text?: string | null,
+  weight: "regular" | "medium" | "semibold" | "bold" | "extrabold" = "regular"
+): string {
+  const isArabic = Boolean(text && ARABIC_REGEX.test(text));
+  if (isArabic) {
+    if (weight === "bold" || weight === "extrabold") return FONT_FAMILIES.arabicBold;
+    if (weight === "semibold") return FONT_FAMILIES.arabicSemibold;
+    if (weight === "medium") return FONT_FAMILIES.arabicMedium;
+    return FONT_FAMILIES.arabicRegular;
+  }
+  return FONT_FAMILIES[weight];
+}
+
 // Design tokens
 export const TYPOGRAPHY = {
-  h1: { fontSize: 32, fontWeight: "700" as const, lineHeight: 40 },
-  h2: { fontSize: 24, fontWeight: "700" as const, lineHeight: 32 },
-  h3: { fontSize: 20, fontWeight: "600" as const, lineHeight: 28 },
-  bodyLarge: { fontSize: 16, fontWeight: "400" as const, lineHeight: 24 },
-  bodyMedium: { fontSize: 14, fontWeight: "400" as const, lineHeight: 20 },
-  bodySmall: { fontSize: 12, fontWeight: "400" as const, lineHeight: 16 },
-  caption: { fontSize: 12, fontWeight: "400" as const, lineHeight: 16 },
-  label: { fontSize: 14, fontWeight: "600" as const, lineHeight: 20 },
+  h1: { fontSize: 32, fontFamily: FONT_FAMILIES.bold, lineHeight: 40, fontVariant: ["tabular-nums" as const] },
+  h2: { fontSize: 24, fontFamily: FONT_FAMILIES.bold, lineHeight: 32, fontVariant: ["tabular-nums" as const] },
+  h3: { fontSize: 20, fontFamily: FONT_FAMILIES.semibold, lineHeight: 28, fontVariant: ["tabular-nums" as const] },
+  bodyLarge: { fontSize: 16, fontFamily: FONT_FAMILIES.regular, lineHeight: 24, fontVariant: ["tabular-nums" as const] },
+  bodyMedium: { fontSize: 14, fontFamily: FONT_FAMILIES.regular, lineHeight: 20, fontVariant: ["tabular-nums" as const] },
+  bodySmall: { fontSize: 12, fontFamily: FONT_FAMILIES.regular, lineHeight: 16, fontVariant: ["tabular-nums" as const] },
+  caption: { fontSize: 12, fontFamily: FONT_FAMILIES.regular, lineHeight: 16, fontVariant: ["tabular-nums" as const] },
+  label: { fontSize: 14, fontFamily: FONT_FAMILIES.semibold, lineHeight: 20, fontVariant: ["tabular-nums" as const] },
 };
 
 export const SPACING = {
@@ -193,6 +221,7 @@ export type ThemeContextType = {
   currencyCode: string;
   currencySymbol: string;
   typography: typeof TYPOGRAPHY;
+  fonts: typeof FONT_FAMILIES;
   spacing: typeof SPACING;
   radius: typeof RADIUS;
   categoryPalette: typeof CATEGORY_PALETTE;
@@ -203,6 +232,7 @@ export type ThemeContextType = {
     bg: string;
     fg: string;
   };
+  resolveFontFamily: typeof resolveFontFamily;
   updateTheme?: (sourceColor: string) => void;
   resetTheme?: () => void;
 };
@@ -306,11 +336,13 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
       currencyCode: currency,
       currencySymbol: getCurrencySymbol(currency),
       typography: TYPOGRAPHY,
+      fonts: FONT_FAMILIES,
       spacing: SPACING,
       radius: RADIUS,
       categoryPalette: CATEGORY_PALETTE,
       resolveCategoryColor: (colorName?: string | null) =>
         resolveCategoryColor(colorName, isDark),
+      resolveFontFamily,
       updateTheme,
       resetTheme,
     }),

@@ -80,48 +80,48 @@ const DebtsScreen: React.FC = () => {
           paddingTop: spacing.xs,
           paddingBottom: tabBarHeight + spacing.xl,
         }}>
-        {/* Compact Side-by-Side Summary Cards */}
-        <DebtBalanceSummary colors={colors} typography={typography} totalOwedToYou={totalOwedToYou} owedToMeList={owedToMeList} totalYouOwe={totalYouOwe} overdueList={overdueList} iOweList={iOweList} />
+          {/* Compact Side-by-Side Summary Cards */}
+          <DebtBalanceSummary colors={colors} typography={typography} totalOwedToYou={totalOwedToYou} owedToMeList={owedToMeList} totalYouOwe={totalYouOwe} overdueList={overdueList} iOweList={iOweList} />
 
-        {/* Net Position Banner */}
-        <View
-          style={[
-            styles.netBanner,
-            {
-              backgroundColor: colors.surfaceVariant,
-              borderColor: colors.outlineVariant,
-              marginBottom: spacing.lg,
-            },
-          ]}>
-          <Text
-            style={[typography.bodyMedium, { color: colors.onSurfaceVariant }]}>
-            Net Debt Position
-          </Text>
-          <Text
+          {/* Net Position Banner */}
+          <View
             style={[
-              typography.bodyLarge,
+              styles.netBanner,
               {
-                fontWeight: "700",
-                color:
-                  netPosition >= 0 ? colors.primary : colors.error,
+                backgroundColor: colors.surfaceVariant,
+                borderColor: colors.outlineVariant,
+                marginBottom: spacing.lg,
               },
             ]}>
-            {netPosition >= 0 ? "+" : "-"}
-            {formatCurrency(Math.abs(netPosition))}
-          </Text>
-        </View>
+            <Text
+              style={[typography.bodyMedium, { color: colors.onSurfaceVariant }]}>
+              Net Debt Position
+            </Text>
+            <Text
+              style={[
+                typography.bodyLarge,
+                {
+                  fontWeight: "700",
+                  color:
+                    netPosition >= 0 ? colors.primary : colors.error,
+                },
+              ]}>
+              {netPosition >= 0 ? "+" : "-"}
+              {formatCurrency(Math.abs(netPosition))}
+            </Text>
+          </View>
 
-        {/* Filters */}
-        <FilterChips
-          options={["All Debts", "Owed to Me", "I Owe", "Overdue", "Paid Off"]}
-          selected={filter}
-          onSelect={(f) => setFilter(f as any)}
-          style={{ marginBottom: spacing.lg }}
-        />
+          {/* Filters */}
+          <FilterChips
+            options={["All Debts", "Owed to Me", "I Owe", "Overdue", "Paid Off"]}
+            selected={filter}
+            onSelect={(f) => setFilter(f as any)}
+            style={{ marginBottom: spacing.lg }}
+          />
 
-        {/* Active Debts List */}
-        <DebtPortfolio colors={colors} typography={typography} filter={filter} filteredDebts={filteredDebts} navigation={navigation} loading={loading} spacing={spacing} renderEmptyState={renderEmptyState} />
-      </ScrollView>
+          {/* Active Debts List */}
+          <DebtPortfolio colors={colors} typography={typography} filter={filter} filteredDebts={filteredDebts} navigation={navigation} loading={loading} spacing={spacing} renderEmptyState={renderEmptyState} />
+        </ScrollView>
     </View>
   );
 };

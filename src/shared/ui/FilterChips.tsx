@@ -1,6 +1,7 @@
 import React from "react";
-import { ScrollView, TouchableOpacity, Text, StyleSheet, ViewStyle, View } from "react-native";
+import { ScrollView, Text, StyleSheet, ViewStyle, View } from "react-native";
 import { useAppTheme } from "../theme/ThemeProvider";
+import { AnimatedPressable } from "./AnimatedPressable";
 
 interface FilterChipsProps {
   options: string[];
@@ -31,10 +32,11 @@ export const FilterChips: React.FC<FilterChipsProps> = ({
           const isSelected = selected === f;
           const isLast = index === options.length - 1;
           return (
-            <TouchableOpacity
+            <AnimatedPressable
               key={f}
+              scaleTo={0.94}
+              haptic="tick"
               onPress={() => onSelect(f)}
-              activeOpacity={0.75}
               style={[
                 styles.filterChip,
                 isLast && styles.lastChip,
@@ -49,14 +51,13 @@ export const FilterChips: React.FC<FilterChipsProps> = ({
                   typography.bodyMedium,
                   {
                     color: isSelected ? colors.onPrimaryContainer : colors.onSurfaceVariant,
-                    fontWeight: isSelected ? "700" : "500",
                     includeFontPadding: false,
                   },
                 ]}
               >
                 {f}
               </Text>
-            </TouchableOpacity>
+            </AnimatedPressable>
           );
         })}
       </ScrollView>

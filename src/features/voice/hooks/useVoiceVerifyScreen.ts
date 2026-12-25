@@ -101,6 +101,7 @@ export function useVoiceVerifyScreen() {
 
   const [showCreateCategoryModal, setShowCreateCategoryModal] = useState(false);
   const [isEnhancingAI, setIsEnhancingAI] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   const { items: categoriesMap, ids: categoryIds } = useSelector(
     (state: RootState) => state.categories
@@ -116,6 +117,37 @@ export function useVoiceVerifyScreen() {
     const trimmed = (description || "").trim();
     if (trimmed) return trimmed;
     return (categoryId ? categoriesMap[categoryId]?.name : "") || "";
+  };
+
+  const resolveValidCategoryId = (
+    preferredCategoryId: string | undefined,
+    txType: "income" | "expense",
+  ): string | undefined => {
+    if (preferredCategoryId) {
+      const existing = categoriesMap[preferredCategoryId];
+      if (existing && !existing.deleted) {
+        return existing.id;
+      }
+    }
+    const activeCategories = Object.values(categoriesMap).filter((c) => c && !c.deleted);
+    const typedPool = activeCategories.filter((c) => c.type === txType);
+    const pool = typedPool.length > 0 ? typedPool : activeCategories;
+    if (pool.length === 0) return undefined;
+    const otherCat = pool.find((c) =>
+      /^(?:other|others|general|misc|miscellaneous|اخرى|أخرى|اخري|أخري|عام|متنوع|متفرقات)$/i.test(
+        (c.name || "").trim(),
+      ),
+    );
+    return (otherCat || pool[0]).id;
+  };
+
+  const resolveValidBudgetId = (
+    preferredBudgetId: string | undefined,
+    txType: "income" | "expense",
+  ): string | undefined => {
+    if (txType !== "expense" || !preferredBudgetId) return undefined;
+    const existing = budgetsMap[preferredBudgetId];
+    return existing && !existing.deleted ? existing.id : undefined;
   };
 
   const itemsSum = useMemo(
@@ -157,35 +189,100 @@ export function useVoiceVerifyScreen() {
 
   // ── Confirm all individual transactions ──────────────────────────────
   const handleConfirmAll = async () => {
-    try {
-      const now = new Date();
-      const promises = parsedTransactions.map((t) =>
-        dispatch(
-          addTransaction({
-            amount: (t.amount || 0).toString(),
-            type: t.type || "expense",
-            description: resolveDescription(t.description, t.categoryId),
-            date: source === "ocr" ? now : (t.date || summary?.date || now),
-            categoryId: t.categoryId || "",
-            budgetId: t.budgetId,
-            note: t.note || (summary?.merchant ? `From: ${summary.merchant}` : ""),
-          })
-        ).unwrap()
+    if (isSaving || parsedTransactions.length === 0) return;
+
+    const invalidAmountIdx = parsedTransactions.findIndex(
+      (t) => !Number.isFinite(Number(t.amount)) || Number(t.amount) <= 0,
+    );
+    if (invalidAmountIdx >= 0) {
+      showError("Please enter a valid amount greater than 0 before saving.");
+      handleEdit(invalidAmountIdx);
+      return;
+    }
+
+    const preparedPayloads: Array<{
+      amount: string;
+      type: "income" | "expense";
+      description: string;
+      date: Date;
+      categoryId: string;
+      budgetId?: string;
+      note: string;
+    }> = [];
+    const now = new Date();
+
+    for (let i = 0; i < parsedTransactions.length; i += 1) {
+      const t = parsedTransactions[i];
+      const txType: "income" | "expense" = t.type === "income" ? "income" : "expense";
+      const resolvedCategoryId = resolveValidCategoryId(t.categoryId, txType);
+      if (!resolvedCategoryId) {
+        showError("Please select or create a category before saving.");
+        handleEdit(i);
+        return;
+      }
+      const resolvedDesc =
+        resolveDescription(t.description, resolvedCategoryId) ||
+        (txType === "income" ? "Income" : "Expense");
+      const safeDate = parseTransactionDate(
+        source === "ocr" ? now : (t.date || summary?.date || now),
+        undefined,
+        now,
       );
-      await Promise.all(promises);
-      showSuccess(`Saved ${parsedTransactions.length} transactions`);
+      preparedPayloads.push({
+        amount: Number(t.amount).toString(),
+        type: txType,
+        description: resolvedDesc,
+        date: safeDate,
+        categoryId: resolvedCategoryId,
+        budgetId: resolveValidBudgetId(t.budgetId, txType),
+        note: t.note || (summary?.merchant ? `From: ${summary.merchant}` : ""),
+      });
+    }
+
+    setIsSaving(true);
+    let savedCount = 0;
+    try {
+      for (const payload of preparedPayloads) {
+        await dispatch(addTransaction(payload)).unwrap();
+        savedCount += 1;
+      }
+      showSuccess(`Saved ${savedCount} transaction${savedCount !== 1 ? "s" : ""}`);
       navigation.replace("TransactionList");
     } catch (e: any) {
+      if (savedCount > 0) {
+        setParsedTransactions((prev) => prev.slice(savedCount));
+      }
       showError(e?.message || "Failed to save transactions");
+    } finally {
+      setIsSaving(false);
     }
   };
 
   // ── Save as 1 combined transaction ──────────────────────────────────
   const handleSaveAsSingle = async () => {
+    if (isSaving || parsedTransactions.length === 0) return;
+
+    const singleAmount = totalAmount;
+    if (!Number.isFinite(singleAmount) || singleAmount <= 0) {
+      showError("Please enter a valid amount greater than 0 before saving.");
+      return;
+    }
+
+    const txType: "income" | "expense" =
+      (summary?.type || parsedTransactions[0]?.type) === "income" ? "income" : "expense";
+    const firstCatId = resolveValidCategoryId(
+      parsedTransactions.find((t) => t.categoryId)?.categoryId,
+      txType,
+    );
+    if (!firstCatId) {
+      showError("Please select or create a category before saving.");
+      handleEdit(0);
+      return;
+    }
+
+    setIsSaving(true);
     try {
       const now = new Date();
-      const singleAmount = totalAmount;
-      const firstCatId = parsedTransactions.find((t) => t.categoryId)?.categoryId || "";
       const merchant =
         summary?.merchant?.trim() ||
         resolveDescription(parsedTransactions[0]?.description, firstCatId) ||
@@ -200,9 +297,13 @@ export function useVoiceVerifyScreen() {
       await dispatch(
         addTransaction({
           amount: singleAmount.toString(),
-          type: summary?.type || parsedTransactions[0]?.type || "expense",
+          type: txType,
           description: merchant,
-          date: source === "ocr" ? now : (summary?.date || parsedTransactions[0]?.date || now),
+          date: parseTransactionDate(
+            source === "ocr" ? now : (summary?.date || parsedTransactions[0]?.date || now),
+            undefined,
+            now,
+          ),
           categoryId: firstCatId,
           note: `Receipt items (${parsedTransactions.length}):\n${itemsListNote}`,
         })
@@ -212,6 +313,8 @@ export function useVoiceVerifyScreen() {
       navigation.replace("TransactionList");
     } catch (e: any) {
       showError(e?.message || "Failed to save transaction");
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -413,6 +516,7 @@ export function useVoiceVerifyScreen() {
     showCreateCategoryModal,
     setShowCreateCategoryModal,
     isEnhancingAI,
+    isSaving,
     categoriesMap,
     categoryIds,
     budgetsMap,

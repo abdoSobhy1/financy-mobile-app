@@ -1,7 +1,15 @@
 import { styles } from "./BudgetScreens.styles";
 import type { BudgetListScreenController } from "../hooks/useBudgetListScreen";
 
+import React, { useEffect } from "react";
 import { View, Text, TouchableOpacity } from "react-native";
+import Animated, {
+  Easing,
+  FadeIn,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 
 import { useAppTheme, type AppTheme } from "../../../shared/theme/ThemeProvider";
 import { Ionicons } from "@expo/vector-icons";
@@ -22,6 +30,20 @@ interface BudgetOverviewProps {
   navigation: BudgetListScreenController["navigation"];
 }
 export function BudgetOverview({ progressLoaded, spacing, colors, typography, totalBudget, isTotalOver, totalRemaining, totalProgressPercentage, totalSpent, ids, navigation }: BudgetOverviewProps) {
+  const clampedTotal = Math.min(100, Math.max(0, totalProgressPercentage));
+  const animatedTotal = useSharedValue(0);
+
+  useEffect(() => {
+    if (!progressLoaded) return;
+    animatedTotal.value = withTiming(clampedTotal, {
+      duration: 560,
+      easing: Easing.out(Easing.cubic),
+    });
+  }, [clampedTotal, progressLoaded, animatedTotal]);
+
+  const totalBarStyle = useAnimatedStyle(() => ({
+    width: `${animatedTotal.value}%`,
+  }));
 
   if (!progressLoaded) {
     return (
@@ -80,7 +102,10 @@ export function BudgetOverview({ progressLoaded, spacing, colors, typography, to
   }
 
   return (
-    <View style={{ marginBottom: spacing.lg }}>
+    <Animated.View
+      entering={FadeIn.duration(220)}
+      style={{ marginBottom: spacing.lg }}
+    >
       <View
         style={[
           styles.heroCard,
@@ -141,13 +166,13 @@ export function BudgetOverview({ progressLoaded, spacing, colors, typography, to
             { backgroundColor: colors.surfaceVariant, marginVertical: 16 },
           ]}
         >
-          <View
+          <Animated.View
             style={[
               styles.progressBarFill,
               {
                 backgroundColor: isTotalOver ? colors.error : colors.primary,
-                width: `${Math.min(100, Math.max(0, totalProgressPercentage))}%`,
               },
+              totalBarStyle,
             ]}
           />
         </View>
@@ -197,7 +222,7 @@ export function BudgetOverview({ progressLoaded, spacing, colors, typography, to
           </Text>
         </TouchableOpacity>
       </View>
-    </View>
+    </Animated.View>
   );
 
 }

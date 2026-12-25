@@ -476,13 +476,29 @@ export function normalizeProposedActions(
         item.categoryId || existing.categoryId,
         item.categoryName,
       );
+      const normalizedBudgetName =
+        typeof item.budgetName === "string" ? normalizeLookupText(item.budgetName) : "";
+      const explicitlyClearingBudget =
+        item.budgetId === null ||
+        item.budgetId === "" ||
+        item.budgetName === null ||
+        (item.budgetName !== undefined &&
+          (normalizedBudgetName === "" ||
+            normalizedBudgetName === "none" ||
+            normalizedBudgetName === "null" ||
+            normalizedBudgetName === "بدون" ||
+            normalizedBudgetName === "بدون ميزانيه" ||
+            normalizedBudgetName === "بلا ميزانيه" ||
+            normalizedBudgetName === "لا يوجد"));
       const budget =
         type === "expense"
-          ? resolveBudget(
-              dataset,
-              item.budgetId !== undefined ? item.budgetId : existing.budgetId,
-              item.budgetName,
-            )
+          ? explicitlyClearingBudget
+            ? undefined
+            : resolveBudget(
+                dataset,
+                item.budgetId !== undefined ? item.budgetId : existing.budgetId,
+                item.budgetName,
+              )
           : undefined;
       const desc =
         typeof item.description === "string" && item.description.trim()

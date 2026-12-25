@@ -1,20 +1,19 @@
-import React from "react";
+import React, { useCallback, useRef } from "react";
+import { View } from "react-native";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { getFocusedRouteNameFromRoute, RouteProp } from "@react-navigation/native";
+import { BlurTargetView } from "expo-blur";
 import { RootTabParamList } from "../../shared/types";
+import { useAppTheme } from "../../shared/theme/ThemeProvider";
 
-// Import stack navigators
 import TransactionStackNavigator from "../../features/transactions/navigation/TransactionStackNavigator";
 import BudgetStackNavigator from "../../features/budgets/navigation/BudgetStackNavigator";
 import DebtStackNavigator from "../../features/debts/navigation/DebtStackNavigator";
 import AnalysisStackNavigator from "../../features/analysis/navigation/AnalysisStackNavigator";
-
-// Import new TabBar
 import { TabBar } from "./components/TabBar";
 
 const Tab = createBottomTabNavigator<RootTabParamList>();
 
-// ── Screens that should hide the tab bar ─────────────────────────────
 const MODAL_SCREENS = [
   "AddTransaction",
   "EditTransaction",
@@ -30,7 +29,6 @@ const MODAL_SCREENS = [
   "Import",
 ];
 
-// ── Visibility helper ────────────────────────────────────────────────
 const getTabBarVisibility = (route: RouteProp<RootTabParamList>) => {
   const routeName = getFocusedRouteNameFromRoute(route);
   if (MODAL_SCREENS.includes(routeName || "")) {
@@ -39,11 +37,39 @@ const getTabBarVisibility = (route: RouteProp<RootTabParamList>) => {
   return {};
 };
 
-// ── Navigator ────────────────────────────────────────────────────────
 const TabNavigator: React.FC = () => {
+  const { colors } = useAppTheme();
+  const blurTargetsRef = useRef<Record<string, React.RefObject<View | null>>>({
+    Transactions: React.createRef<View | null>(),
+    Budgets: React.createRef<View | null>(),
+    Debts: React.createRef<View | null>(),
+    Analysis: React.createRef<View | null>(),
+  });
+
+  const getBlurTarget = useCallback((routeName: string) => {
+    if (!blurTargetsRef.current[routeName]) {
+      blurTargetsRef.current[routeName] = React.createRef<View | null>();
+    }
+    return blurTargetsRef.current[routeName];
+  }, []);
+
   return (
     <Tab.Navigator
-      tabBar={(props) => <TabBar {...props} />}
+      tabBar={(props) => (
+        <TabBar
+          {...props}
+          blurTarget={getBlurTarget(
+            props.state.routes[props.state.index]?.name || "Transactions",
+          )}
+        />
+      )}
+      screenLayout={({ route, children }) => (
+        <BlurTargetView
+          ref={getBlurTarget(route.name)}
+          style={{ flex: 1, backgroundColor: colors.background }}>
+          {children}
+        </BlurTargetView>
+      )}
       screenOptions={({ route }) => ({
         tabBarStyle: getTabBarVisibility(route),
         headerShown: false,

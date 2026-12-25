@@ -9,7 +9,7 @@ import { Provider } from "react-redux";
 import AppNavigator from "./src/app/navigation/AppNavigator";
 import { store } from "./src/app/store";
 
-import { ErrorBoundary, GlobalAlertProvider, ToastProvider } from "./src/shared/ui";
+import { AppBlurProvider, ErrorBoundary, GlobalAlertProvider, ToastOverlay, ToastProvider } from "./src/shared/ui";
 
 import { AuthProvider } from "./src/features/auth/providers/AuthContext";
 import { LiveVoiceProvider } from "./src/features/analysis/providers/LiveVoiceProvider";
@@ -69,14 +69,20 @@ export default function App() {
             <ThemeProvider>
               <ErrorBoundary>
                 <AuthProvider>
-                  <ToastProvider>
+                  <ToastProvider renderOverlay={false}>
                     <BottomSheetModalProvider>
                       <SyncProvider>
-                        <GlobalAlertProvider>
+                        <AppBlurProvider
+                          overlays={
+                            <>
+                              <GlobalAlertProvider />
+                              <ToastOverlay />
+                            </>
+                          }>
                           <LiveVoiceProvider>
                             {!isLoading && !dbError && <AppWithSyncRefresh />}
                           </LiveVoiceProvider>
-                        </GlobalAlertProvider>
+                        </AppBlurProvider>
                       </SyncProvider>
                     </BottomSheetModalProvider>
                   </ToastProvider>

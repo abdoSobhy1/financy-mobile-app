@@ -403,9 +403,12 @@ export function findCategory(
 ): { id: string | undefined; matchedText: string | undefined } {
   const normalizedText = text.toLowerCase();
 
-  const categoryList: { id: string; name: string }[] = Array.isArray(categories)
-    ? categories
-    : Object.values(categories).map((c: any) => ({ id: c.id, name: c.name }));
+  const categoryList: { id: string; name: string }[] = (
+    Array.isArray(categories) ? categories : Object.values(categories)
+  )
+    .filter((c: any) => c && !c.deleted && c.id && c.name)
+    .map((c: any) => ({ id: c.id, name: c.name }));
+  const validCategoryIds = new Set(categoryList.map((c) => c.id));
 
   // First pass: try full category name match
   for (const category of categoryList) {
@@ -423,7 +426,7 @@ export function findCategory(
     let hasHistoryMatch = false;
 
     for (const tx of transactions) {
-      if (!tx.description || !tx.categoryId) continue;
+      if (!tx.description || !tx.categoryId || !validCategoryIds.has(tx.categoryId)) continue;
       const txDesc = tx.description.toLowerCase();
 
       let matchCount = 0;
@@ -543,18 +546,21 @@ function parseSingleTransaction(
 
   const confidence = fieldsFound / totalFields;
 
-  // Find matching budget if available (ML History Scoring)
+  // Find matching budget if available (ML History Scoring, active budgets & expenses only)
+  const resolvedType = type ?? "expense";
   let budgetId: string | undefined;
-  if (categoryId) {
+  const activeBudgets = budgets.filter((b: any) => b && !b.deleted && b.id);
+  const activeBudgetIds = new Set(activeBudgets.map((b) => b.id));
+  if (resolvedType === "expense" && categoryId && activeBudgets.length > 0) {
     // 1. Direct link check
-    const directBudget = budgets.find(b => b.categoryId === categoryId);
+    const directBudget = activeBudgets.find((b) => b.categoryId === categoryId);
     if (directBudget) {
       budgetId = directBudget.id;
     } else {
       // 2. ML History check: what budget is most often used with this category?
       const budgetScores: Record<string, number> = {};
       for (const tx of transactions) {
-        if (tx.categoryId === categoryId && tx.budgetId) {
+        if (tx.categoryId === categoryId && tx.budgetId && activeBudgetIds.has(tx.budgetId)) {
           budgetScores[tx.budgetId] = (budgetScores[tx.budgetId] || 0) + 1;
         }
       }

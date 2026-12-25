@@ -307,6 +307,58 @@ class NotificationService {
   }
 
   private activeBudgetNotificationIds: Map<string, string> = new Map();
+  private sentBudgetAlertsDate: string | null = null;
+  private sentBudgetAlertKeysToday: Set<string> = new Set();
+
+  private static getLocalDateKey(now: Date = new Date()): string {
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  private async hasSentBudgetAlertToday(budgetKey: string, today: string): Promise<boolean> {
+    if (this.sentBudgetAlertsDate === today && this.sentBudgetAlertKeysToday.has(budgetKey)) {
+      return true;
+    }
+    try {
+      const stored = await AsyncStorage.getItem("budgetAlertNotificationsSentByDay");
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (parsed?.date === today && Array.isArray(parsed.ids)) {
+          this.sentBudgetAlertsDate = today;
+          this.sentBudgetAlertKeysToday = new Set(parsed.ids);
+          return this.sentBudgetAlertKeysToday.has(budgetKey);
+        }
+      }
+    } catch {
+      // Fall through cleanly if storage is unreadable
+    }
+    if (this.sentBudgetAlertsDate !== today) {
+      this.sentBudgetAlertsDate = today;
+      this.sentBudgetAlertKeysToday = new Set();
+    }
+    return false;
+  }
+
+  private async markBudgetAlertSentToday(budgetKey: string, today: string): Promise<void> {
+    if (this.sentBudgetAlertsDate !== today) {
+      this.sentBudgetAlertsDate = today;
+      this.sentBudgetAlertKeysToday = new Set();
+    }
+    this.sentBudgetAlertKeysToday.add(budgetKey);
+    try {
+      await AsyncStorage.setItem(
+        "budgetAlertNotificationsSentByDay",
+        JSON.stringify({
+          date: today,
+          ids: Array.from(this.sentBudgetAlertKeysToday),
+        }),
+      );
+    } catch {
+      // Non-fatal
+    }
+  }
 
   async sendBudgetAlertNotification(
     budgetName: string,
@@ -314,12 +366,22 @@ class NotificationService {
     limitFormatted: string,
     percentageUsed: number,
     budgetId?: string
-  ) {
+  ): Promise<boolean> {
     try {
+      const budgetKey = (budgetId || budgetName).replace(/[^a-zA-Z0-9_-]/g, "_");
+      const today = NotificationService.getLocalDateKey();
+
+      // Send each budget's alert at most once per calendar day
+      if (await this.hasSentBudgetAlertToday(budgetKey, today)) {
+        return false;
+      }
+
+      // Reserve immediately to prevent duplicate sends from concurrent transactions
+      await this.markBudgetAlertSentToday(budgetKey, today);
+
       if (!this.initialized) {
         await this.initialize();
       }
-      const budgetKey = (budgetId || budgetName).replace(/[^a-zA-Z0-9_-]/g, "_");
       const identifier = `budget-alert-${budgetKey}`;
 
       // Dismiss any existing presented notification for this budget so it updates/replaces cleanly
@@ -359,8 +421,10 @@ class NotificationService {
       if (scheduledId) {
         this.activeBudgetNotificationIds.set(budgetKey, scheduledId);
       }
+      return true;
     } catch (error) {
       console.error("Failed to send budget alert notification:", error);
+      return false;
     }
   }
 

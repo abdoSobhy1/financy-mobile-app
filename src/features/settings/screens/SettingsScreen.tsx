@@ -7,11 +7,11 @@ import { AiSettingsModal } from "../components/AiSettingsModal";
 import { useSettingsScreen } from "../hooks/useSettingsScreen";
 
 import React from "react";
-import { StatusBar } from "react-native";
+import { StatusBar, View } from "react-native";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppHeader } from "../../../shared/ui";
 
@@ -44,9 +44,10 @@ export const SettingsScreen: React.FC = () => {
     handleSelectCurrency,
   } = settings;
   const { colors, isDark } = useAppTheme();
+  const insets = useSafeAreaInsets();
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top"]}>
+    <View style={{ flex: 1, backgroundColor: colors.background, paddingTop: insets.top }}>
       <StatusBar barStyle={isDark ? "light-content" : "dark-content"} backgroundColor="transparent" translucent />
 
       <AppHeader title="Settings" showSettings={false} />
@@ -89,6 +90,6 @@ export const SettingsScreen: React.FC = () => {
       />
 
       <AlertComponent />
-    </SafeAreaView>
+    </View>
   );
 };

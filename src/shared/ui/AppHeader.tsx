@@ -1,8 +1,9 @@
 import React from "react";
-import { View, Text, StyleSheet, TouchableOpacity, ViewStyle } from "react-native";
+import { View, Text, StyleSheet, ViewStyle } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useNavigation } from "@react-navigation/native";
 import { useAppTheme } from "../theme/ThemeProvider";
+import { AnimatedPressable } from "./AnimatedPressable";
 
 export interface AppHeaderProps {
   title: string;
@@ -23,7 +24,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   rightAction,
   style,
 }) => {
-  const { colors, spacing } = useAppTheme();
+  const { colors, spacing, typography } = useAppTheme();
   const navigation = useNavigation<any>();
 
   const handleBack = () => {
@@ -46,19 +47,30 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     <View style={[styles.container, { paddingHorizontal: spacing.lg }, style]}>
       <View style={styles.leftContainer}>
         {showBack && (
-          <TouchableOpacity
+          <AnimatedPressable
+            scaleTo={0.96}
+            haptic="tick"
             style={styles.backButton}
-            onPress={handleBack}
-            activeOpacity={0.7}>
+            onPress={handleBack}>
             <Ionicons name="arrow-back" size={24} color={colors.onBackground} />
-          </TouchableOpacity>
+          </AnimatedPressable>
         )}
         <View>
-          <Text style={[styles.title, { color: colors.onBackground }]}>
+          <Text
+            style={[
+              typography.h2,
+              styles.title,
+              { color: colors.onBackground },
+            ]}>
             {title}
           </Text>
           {subtitle && (
-            <Text style={[styles.subtitle, { color: colors.onSurfaceVariant }]}>
+            <Text
+              style={[
+                typography.bodySmall,
+                styles.subtitle,
+                { color: colors.onSurfaceVariant },
+              ]}>
               {subtitle}
             </Text>
           )}
@@ -69,12 +81,17 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
         {rightAction ? (
           rightAction
         ) : showSettings ? (
-          <TouchableOpacity
+          <AnimatedPressable
+            scaleTo={0.96}
+            haptic="tick"
             style={styles.settingsButton}
-            onPress={handleSettingsPress}
-            activeOpacity={0.7}>
-            <Ionicons name="settings-outline" size={24} color={colors.onBackground} />
-          </TouchableOpacity>
+            onPress={handleSettingsPress}>
+            <Ionicons
+              name="settings-outline"
+              size={24}
+              color={colors.onBackground}
+            />
+          </AnimatedPressable>
         ) : null}
       </View>
     </View>
@@ -104,7 +121,6 @@ const styles = StyleSheet.create({
   },
   title: {
     fontSize: 26,
-    fontWeight: "800",
     letterSpacing: -0.5,
   },
   subtitle: {

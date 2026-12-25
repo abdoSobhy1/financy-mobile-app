@@ -45,6 +45,7 @@ loader._load = function(request: string, parent: any, isMain: boolean) {
   if (request === "expo-linear-gradient") return { LinearGradient: "LinearGradient" };
   if (request === "@expo/vector-icons") return { Ionicons: "Ionicons" };
   if (request === "react-native-safe-area-context") return { useSafeAreaInsets: () => ({ top: 24 }) };
+  if (request === "./BlurSurface") return { BlurSurface: "BlurSurface" };
   if (request.endsWith("/theme/ThemeProvider")) return { useAppTheme: () => ({ colors: {} }) };
   return originalLoad.call(this, request, parent, isMain);
 };

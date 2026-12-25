@@ -37,6 +37,13 @@ interface BillingRangeState {
   prevEnd: Date;
 }
 
+function getLocalDateKey(now: Date = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 function computeBillingRange(billingStartDay: number): BillingRangeState {
   const now = new Date();
   const current = getDateRangeForBillingPeriod(billingStartDay, now);
@@ -71,6 +78,8 @@ export function useDashboardScreen() {
     walletService.getCachedWallets(),
   );
   const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
+  const [alertsHydrated, setAlertsHydrated] = useState(false);
+  const persistedAlertIdsRef = useRef<Set<string>>(new Set());
   const [hideBalances, setHideBalances] = useState(false);
   const [activeCardIndex, setActiveCardIndex] = useState<number>(0);
 
@@ -161,20 +170,50 @@ export function useDashboardScreen() {
     const checkDismissedAlerts = async () => {
       try {
         const stored = await AsyncStorage.getItem("overspendingAlertDismissed");
-        const today = new Date().toDateString();
+        const todayKey = getLocalDateKey();
+        const legacyToday = new Date().toDateString();
         if (stored) {
           const parsed = JSON.parse(stored);
-          if (parsed?.date === today && Array.isArray(parsed.ids)) {
+          if (
+            (parsed?.date === todayKey || parsed?.date === legacyToday) &&
+            Array.isArray(parsed.ids)
+          ) {
+            persistedAlertIdsRef.current = new Set(parsed.ids);
             setDismissedAlertIds(parsed.ids);
           }
         }
       } catch (e) {
         console.error(e);
+      } finally {
+        setAlertsHydrated(true);
       }
     };
     checkDismissedAlerts();
     prefetchOcrQuota();
   }, []);
+
+  // Once shown for the first time today, persist those overspent budget IDs
+  // so reopening the app later today does not show them again until tomorrow.
+  useEffect(() => {
+    if (!alertsHydrated || metrics.overspentBudgets.length === 0) return;
+    const todayKey = getLocalDateKey();
+    let changed = false;
+    for (const ob of metrics.overspentBudgets) {
+      if (!persistedAlertIdsRef.current.has(ob.id)) {
+        persistedAlertIdsRef.current.add(ob.id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      AsyncStorage.setItem(
+        "overspendingAlertDismissed",
+        JSON.stringify({
+          date: todayKey,
+          ids: Array.from(persistedAlertIdsRef.current),
+        }),
+      ).catch(() => {});
+    }
+  }, [alertsHydrated, metrics.overspentBudgets]);
 
   useFocusEffect(
     useCallback(() => {
@@ -221,12 +260,15 @@ export function useDashboardScreen() {
 
   const handleDismissAlert = useCallback(async (budgetId: string) => {
     try {
+      persistedAlertIdsRef.current.add(budgetId);
       setDismissedAlertIds((prev) => {
         const nextIds = Array.from(new Set([...prev, budgetId]));
-        const today = new Date().toDateString();
         AsyncStorage.setItem(
           "overspendingAlertDismissed",
-          JSON.stringify({ date: today, ids: nextIds }),
+          JSON.stringify({
+            date: getLocalDateKey(),
+            ids: Array.from(persistedAlertIdsRef.current),
+          }),
         ).catch(() => {});
         return nextIds;
       });
@@ -234,6 +276,23 @@ export function useDashboardScreen() {
       console.error(e);
     }
   }, []);
+
+  const handleDismissAllAlerts = useCallback(async () => {
+    try {
+      const allIds = metrics.overspentBudgets.map((ob) => ob.id);
+      allIds.forEach((id) => persistedAlertIdsRef.current.add(id));
+      setDismissedAlertIds((prev) => Array.from(new Set([...prev, ...allIds])));
+      AsyncStorage.setItem(
+        "overspendingAlertDismissed",
+        JSON.stringify({
+          date: getLocalDateKey(),
+          ids: Array.from(persistedAlertIdsRef.current),
+        }),
+      ).catch(() => {});
+    } catch (e) {
+      console.error(e);
+    }
+  }, [metrics.overspentBudgets]);
 
   const handleScanComplete = useCallback(
     (ocrResult: OcrReceiptResult, assetUri: string) => {
@@ -403,6 +462,7 @@ export function useDashboardScreen() {
     recentTransactions: metrics.recentTransactions,
     overspentBudgets: metrics.overspentBudgets,
     dismissedAlertIds,
+    alertsHydrated,
     hideBalances,
     activeCardIndex,
     setActiveCardIndex,
@@ -420,6 +480,7 @@ export function useDashboardScreen() {
     toggleHideBalances,
     maskCurrency,
     handleDismissAlert,
+    handleDismissAllAlerts,
     handleScanComplete,
     handleQuickAddPress,
     handleMorePress,

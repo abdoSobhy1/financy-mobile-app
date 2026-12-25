@@ -8,7 +8,7 @@ import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { useWalletManagementScreen } from "../hooks/useWalletManagementScreen";
 import React from "react";
 import { View, Text, ScrollView, TouchableOpacity, StatusBar, Dimensions } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 
 import { AppHeader } from "../../../shared/ui/AppHeader";
@@ -22,6 +22,7 @@ const CARD_WIDTH = (width - 40 - CARD_MARGIN * 2) / 2;
 
 export const WalletManagementScreen: React.FC = () => {
   const { colors, typography, spacing, isDark } = useAppTheme();
+  const insets = useSafeAreaInsets();
 
   const {
     handleUnarchiveWallet,
@@ -56,19 +57,23 @@ export const WalletManagementScreen: React.FC = () => {
 
   // ── Render ──────────────────────────────────────────────────────────
   return (
-    <SafeAreaView
-      style={{ flex: 1, backgroundColor: colors.background }}
-      edges={["top"]}>
+    <View style={{ flex: 1, backgroundColor: colors.background, paddingTop: insets.top }}>
       <StatusBar
         barStyle={isDark ? "light-content" : "dark-content"}
         backgroundColor="transparent"
         translucent
       />
-      <AppHeader title="Wallets & Accounts" showBack={true} showSettings={false} />
+
+      <AppHeader
+        title="Wallets & Accounts"
+        showBack={true}
+        showSettings={false}
+      />
 
       <ScrollView
         contentContainerStyle={{
           padding: spacing.lg,
+          paddingTop: spacing.sm,
           paddingBottom: 100,
         }}
         showsVerticalScrollIndicator={false}>
@@ -153,7 +158,7 @@ export const WalletManagementScreen: React.FC = () => {
 
       {/* Move Transactions & Delete Modal */}
       <MoveWalletModal showMoveModal={showMoveModal} setShowMoveModal={setShowMoveModal} walletToMove={walletToMove} wallets={wallets} destinationWalletId={destinationWalletId} setDestinationWalletId={setDestinationWalletId} handleMoveAndDeleteWallet={handleMoveAndDeleteWallet} />
-    </SafeAreaView>
+    </View>
   );
 };
 

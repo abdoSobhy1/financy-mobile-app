@@ -1,7 +1,8 @@
 import React from "react";
-import { TouchableOpacity, Text, StyleSheet, ActivityIndicator, ViewStyle, TextStyle, View } from "react-native";
+import { Text, StyleSheet, ActivityIndicator, ViewStyle, TextStyle, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../theme/ThemeProvider";
+import { AnimatedPressable } from "./AnimatedPressable";
 
 interface ButtonProps {
   title: string;
@@ -85,7 +86,9 @@ const Button: React.FC<ButtonProps> = ({
   }
 
   return (
-    <TouchableOpacity
+    <AnimatedPressable
+      scaleTo={0.96}
+      haptic={variant === "danger" ? "medium" : "key"}
       style={[
         styles.button,
         {
@@ -103,7 +106,6 @@ const Button: React.FC<ButtonProps> = ({
         style,
       ]}
       onPress={handlePress}
-      activeOpacity={0.8}
       disabled={disabled || loading}>
       {loading ? (
         <ActivityIndicator size="small" color={textColor} />
@@ -112,7 +114,7 @@ const Button: React.FC<ButtonProps> = ({
           {icon && iconPosition === "left" && (
             <Ionicons name={icon} size={16} color={textColor} style={{ marginRight: 8 }} />
           )}
-          <Text style={[textSize, { color: textColor, fontWeight: "600", textAlign: "center" }, textStyle]}>
+          <Text style={[textSize, { color: textColor, textAlign: "center" }, textStyle]}>
             {title}
           </Text>
           {icon && iconPosition === "right" && (
@@ -120,7 +122,7 @@ const Button: React.FC<ButtonProps> = ({
           )}
         </View>
       )}
-    </TouchableOpacity>
+    </AnimatedPressable>
   );
 };
 
