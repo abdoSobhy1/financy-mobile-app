@@ -1,9 +1,11 @@
 import { styles } from "./CategoryCreationModal.styles";
 import React, { useState, useEffect, useRef, useMemo } from "react";
-import { View, Text, Modal, TouchableOpacity, TextInput, ScrollView, TouchableWithoutFeedback, KeyboardAvoidingView, Platform, Keyboard } from "react-native";
+import { View, Text, TouchableOpacity, TextInput, ScrollView, Keyboard } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { DEFAULT_ICONS } from "../../../shared/ui/IconPicker";
+import { FilterChips, Input, Modal } from "../../../shared/ui";
+import { getContrastText } from "../../../shared/utils/colors";
 import { useUnsavedChanges } from "../../../shared/hooks";
 
 // ─── Data ─────────────────────────────────────────────────────────────────────
@@ -62,7 +64,7 @@ export const CategoryCreationModal: React.FC<CategoryCreationModalProps> = ({
   type,
   title,
 }) => {
-  const { colors, typography } = useAppTheme();
+  const { colors, glass, typography } = useAppTheme();
 
   const [name, setName] = useState("");
   const [color, setColor] = useState(PREDEFINED_COLORS[0]);
@@ -133,165 +135,114 @@ export const CategoryCreationModal: React.FC<CategoryCreationModalProps> = ({
   return (
     <Modal
       visible={visible}
-      animationType="fade"
-      transparent
-      onRequestClose={() => confirmExit(onClose)}
-      statusBarTranslucent
-    >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        style={styles.overlay}
-      >
-        <TouchableWithoutFeedback onPress={() => confirmExit(onClose)}>
-          <View style={styles.backdrop} />
-        </TouchableWithoutFeedback>
-
-        <View style={[styles.card, { backgroundColor: "#18181B" }]}>
-          <Text style={[styles.title, { color: colors.onBackground }]}>
-            {modalTitle}
-          </Text>
-
-          {/* ── Type Toggle (Only if type not forced) ── */}
-          {!type && (
-            <View style={styles.typeRow}>
-              {(["expense", "income"] as const).map((t) => (
-                <TouchableOpacity
-                  key={t}
-                  style={[
-                    styles.typePill,
-                    {
-                      backgroundColor:
-                        catType === t ? color : colors.surfaceVariant,
-                    },
-                  ]}
-                  onPress={() => setCatType(t)}
-                  activeOpacity={0.7}
-                >
-                  <Text
-                    style={[
-                      styles.typeText,
-                      { color: catType === t ? "#111" : colors.onSurfaceVariant },
-                    ]}
-                  >
-                    {t === "expense" ? "Expense" : "Income"}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          )}
-
-          {/* ── Name Input ── */}
-          <Text style={styles.label}>Category Name</Text>
-          <TextInput
-            ref={nameInputRef}
-            value={name}
-            onChangeText={(t) => {
-              setName(t);
-              if (nameError) setNameError("");
-            }}
-            placeholder="e.g. Subscriptions"
-            placeholderTextColor="#666"
-            style={[
-              styles.input,
-              {
-                backgroundColor: "#27272A",
-                color: "#FFF",
-                borderWidth: 1,
-                borderColor: nameError ? colors.error : "transparent",
-              },
-            ]}
-            maxLength={50}
-            returnKeyType="done"
-            onSubmitEditing={() => Keyboard.dismiss()}
+      onClose={() => confirmExit(onClose)}
+      title={modalTitle}
+      autoHeight>
+      {/* ── Type Toggle (Only if type not forced) ── */}
+      {!type && (
+        <View style={{ marginBottom: 18 }}>
+          <FilterChips
+            variant="segmented"
+            options={["Expense", "Income"]}
+            selected={catType === "income" ? "Income" : "Expense"}
+            onSelect={(val) => setCatType(val === "Income" ? "income" : "expense")}
           />
-          {nameError ? (
-            <Text
-              style={{
-                color: colors.error,
-                fontSize: 12,
-                fontWeight: "600",
-                marginTop: 4,
-                marginBottom: 8,
-              }}>
-              {nameError}
-            </Text>
-          ) : null}
-
-          {/* ── Icon Picker ── */}
-          <Text style={styles.label}>Select Icon</Text>
-          <View style={styles.scrollWrapper}>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.iconScrollContent}
-            >
-              {CATEGORY_ICONS.map((ic) => {
-                const isSelected = icon === ic;
-                return (
-                  <TouchableOpacity
-                    key={ic}
-                    style={[
-                      styles.iconCircle,
-                      { backgroundColor: isSelected ? color : "#27272A" },
-                    ]}
-                    onPress={() => setIcon(ic)}
-                    activeOpacity={0.7}
-                  >
-                    <Ionicons
-                      name={ic as any}
-                      size={24}
-                      color={isSelected ? "#111" : "#A1A1AA"}
-                    />
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-
-          {/* ── Color Picker ── */}
-          <Text style={styles.label}>Select Color</Text>
-          <View style={styles.scrollWrapper}>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.scrollContent}
-            >
-              {PREDEFINED_COLORS.map((c) => {
-                const isSelected = color === c;
-                return (
-                  <TouchableOpacity
-                    key={c}
-                    style={[
-                      styles.colorOuter,
-                      { borderColor: isSelected ? c : "transparent" },
-                    ]}
-                    onPress={() => setColor(c)}
-                    activeOpacity={0.7}
-                  >
-                    <View style={[styles.colorInner, { backgroundColor: c }]} />
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-
-          {/* ── Add/Save Button ── */}
-          <TouchableOpacity
-            style={[
-              styles.saveBtn,
-              { backgroundColor: color, opacity: name.trim() ? 1 : 0.5 },
-            ]}
-            onPress={handleSave}
-            disabled={!name.trim()}
-            activeOpacity={0.8}
-          >
-            <Ionicons name={isEdit ? "checkmark" : "add"} size={22} color="#111" />
-            <Text style={styles.saveBtnText}>
-              {isEdit ? "Save Category" : "Add New Category"}
-            </Text>
-          </TouchableOpacity>
         </View>
-      </KeyboardAvoidingView>
+      )}
+
+      {/* ── Name Input ── */}
+      <Input
+        ref={nameInputRef}
+        label="Category Name"
+        value={name}
+        onChangeText={(t) => {
+          setName(t);
+          if (nameError) setNameError("");
+        }}
+        error={nameError || undefined}
+        placeholder="e.g. Subscriptions"
+        maxLength={50}
+        returnKeyType="done"
+        onSubmitEditing={() => Keyboard.dismiss()}
+      />
+
+      {/* ── Icon Picker ── */}
+      <Text style={[styles.label, { color: colors.onSurfaceVariant }]}>Select Icon</Text>
+      <View style={styles.scrollWrapper}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.iconScrollContent}>
+          {CATEGORY_ICONS.map((ic) => {
+            const isSelected = icon === ic;
+            const onSelectedColor = getContrastText(color);
+            return (
+              <TouchableOpacity
+                key={ic}
+                style={[
+                  styles.iconCircle,
+                  {
+                    backgroundColor: isSelected ? color : glass.contentSurfaceElevated,
+                    borderWidth: 1,
+                    borderColor: isSelected ? color : glass.contentBorder,
+                  },
+                ]}
+                onPress={() => setIcon(ic)}
+                activeOpacity={0.7}>
+                <Ionicons
+                  name={ic as any}
+                  size={22}
+                  color={isSelected ? onSelectedColor : colors.onSurfaceVariant}
+                />
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      </View>
+
+      {/* ── Color Picker ── */}
+      <Text style={[styles.label, { color: colors.onSurfaceVariant }]}>Select Color</Text>
+      <View style={styles.scrollWrapper}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.scrollContent}>
+          {PREDEFINED_COLORS.map((c) => {
+            const isSelected = color === c;
+            return (
+              <TouchableOpacity
+                key={c}
+                style={[
+                  styles.colorOuter,
+                  { borderColor: isSelected ? c : "transparent" },
+                ]}
+                onPress={() => setColor(c)}
+                activeOpacity={0.7}>
+                <View style={[styles.colorInner, { backgroundColor: c }]} />
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      </View>
+
+      {/* ── Add/Save Capsule Button ── */}
+      <TouchableOpacity
+        style={[
+          styles.saveBtn,
+          {
+            backgroundColor: color,
+            borderRadius: 999,
+            opacity: name.trim() ? 1 : 0.5,
+          },
+        ]}
+        onPress={handleSave}
+        disabled={!name.trim()}
+        activeOpacity={0.85}>
+        <Ionicons name={isEdit ? "checkmark" : "add"} size={21} color={getContrastText(color)} />
+        <Text style={[styles.saveBtnText, { color: getContrastText(color) }]}>
+          {isEdit ? "Save Category" : "Add New Category"}
+        </Text>
+      </TouchableOpacity>
     </Modal>
   );
 };

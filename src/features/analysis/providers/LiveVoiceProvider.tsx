@@ -141,19 +141,19 @@ function parseLocalDateForTx(dateStr?: string, timeStr?: string): Date {
 export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const dispatch = useDispatch<AppDispatch>();
   const { showSuccess, showError } = useToast();
-  const { colors, isDark } = useAppTheme();
+  const { colors, glow, isDark } = useAppTheme();
 
   const overlayThemePayload = useMemo(
     () => ({
-      primary: colors.primary,
-      onPrimary: colors.onPrimary,
+      primary: glow.accentVibrant,
+      onPrimary: glow.onAccentVibrant,
       primaryContainer: colors.primaryContainer,
-      tertiary: colors.tertiary || colors.secondary || colors.primary,
+      tertiary: glow.accentVibrantEnd,
       surface: colors.surface,
       surfaceVariant: colors.surfaceVariant,
       onSurface: colors.onSurface,
       onSurfaceVariant: colors.onSurfaceVariant,
-      background: colors.background,
+      background: glow.canvasBase,
       outlineVariant: colors.outlineVariant,
       error: colors.error,
       onError: colors.onError,
@@ -161,7 +161,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       onErrorContainer: colors.onErrorContainer,
       isDark,
     }),
-    [colors, isDark],
+    [colors, glow, isDark],
   );
   const overlayThemeRef = useRef(overlayThemePayload);
   overlayThemeRef.current = overlayThemePayload;

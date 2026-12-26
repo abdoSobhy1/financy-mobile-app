@@ -8,6 +8,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { Card } from "../../../shared/ui";
 import { formatRelativeTime } from "../../../shared/utils";
 import type { AiAnalysisController } from "../hooks/useAiAnalysis";
 import type {
@@ -22,7 +23,7 @@ interface AiInsightsCardProps {
 }
 
 export function AiInsightsCard({ aiAnalysis, onOpenChat }: AiInsightsCardProps) {
-  const { colors, typography, isDark, categoryPalette } = useAppTheme();
+  const { colors, glass, glow, typography, isDark, categoryPalette } = useAppTheme();
 
   if (!aiAnalysis.isAvailable) {
     return null;
@@ -114,15 +115,7 @@ export function AiInsightsCard({ aiAnalysis, onOpenChat }: AiInsightsCardProps) 
     : null;
 
   return (
-    <View
-      style={[
-        localStyles.card,
-        {
-          backgroundColor: colors.surface,
-          borderColor: colors.outlineVariant,
-        },
-      ]}
-    >
+    <Card variant="glass" padding="large" borderRadius={24} style={{ marginBottom: 20 }}>
       {/* Header Row (Always English UI) */}
       <View style={localStyles.headerRow}>
         <View style={localStyles.titleGroup}>
@@ -133,14 +126,14 @@ export function AiInsightsCard({ aiAnalysis, onOpenChat }: AiInsightsCardProps) 
             ]}
           >
             <Ionicons
-              name="sparkles"
+              name="analytics-outline"
               size={17}
               color={colors.onPrimaryContainer}
             />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={[typography.h3, { color: colors.onBackground }]}>
-              AI Smart Insights
+              Financial insights
             </Text>
             <Text
               style={[
@@ -149,7 +142,7 @@ export function AiInsightsCard({ aiAnalysis, onOpenChat }: AiInsightsCardProps) 
               ]}
               numberOfLines={1}
             >
-              {periodLabel} • {periodRangeText}
+              {periodLabel}, {periodRangeText}
             </Text>
           </View>
         </View>
@@ -166,6 +159,10 @@ export function AiInsightsCard({ aiAnalysis, onOpenChat }: AiInsightsCardProps) 
             ]}
           >
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Arabic insights"
+              accessibilityState={{ selected: language === "ar" }}
+              hitSlop={{ top: 8, bottom: 8, left: 4, right: 2 }}
               onPress={() => setLanguage("ar")}
               style={[
                 localStyles.langBtn,
@@ -187,6 +184,10 @@ export function AiInsightsCard({ aiAnalysis, onOpenChat }: AiInsightsCardProps) 
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="English insights"
+              accessibilityState={{ selected: language === "en" }}
+              hitSlop={{ top: 8, bottom: 8, left: 2, right: 4 }}
               onPress={() => setLanguage("en")}
               style={[
                 localStyles.langBtn,
@@ -292,6 +293,8 @@ export function AiInsightsCard({ aiAnalysis, onOpenChat }: AiInsightsCardProps) 
             in {isArabicContent ? "Arabic" : "English"}).
           </Text>
           <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={`Analyze ${periodLabel}`}
             onPress={generate}
             activeOpacity={0.85}
             style={[
@@ -299,7 +302,7 @@ export function AiInsightsCard({ aiAnalysis, onOpenChat }: AiInsightsCardProps) 
               { backgroundColor: colors.primary },
             ]}
           >
-            <Ionicons name="sparkles" size={17} color={colors.onPrimary} />
+            <Ionicons name="analytics-outline" size={17} color={colors.onPrimary} />
             <Text
               style={[
                 localStyles.primaryButtonText,
@@ -680,7 +683,7 @@ export function AiInsightsCard({ aiAnalysis, onOpenChat }: AiInsightsCardProps) 
           </Text>
         ) : null}
       </View>
-    </View>
+    </Card>
   );
 }
 

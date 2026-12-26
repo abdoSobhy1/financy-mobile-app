@@ -1,11 +1,9 @@
 import React from "react";
 import { useAppTheme, resolveCategoryColor } from "../../../shared/theme/ThemeProvider";
 import type { Budget, Category, WalletAccount } from "../../../shared/types";
-import { styles } from "./VoiceVerifySection.styles";
+import { Button, FilterChips, GlassChip, Input, Modal } from "../../../shared/ui";
 
-import { View, Text, TouchableOpacity, ScrollView, Modal, TextInput, TouchableWithoutFeedback, KeyboardAvoidingView, Platform } from "react-native";
-
-import { Ionicons } from "@expo/vector-icons";
+import { View, Text, ScrollView } from "react-native";
 
 export interface VoiceEntryEditData {
   amount: string;
@@ -45,231 +43,160 @@ export function VoiceEntryEditorModal<T extends VoiceEntryEditData = VoiceEntryE
   wallets,
   saveEdit,
 }: VoiceEntryEditorModalProps<T>) {
-  const { colors, typography, isDark } = useAppTheme();
+  const { colors, typography, spacing, isDark } = useAppTheme();
 
-  return (<Modal
-    visible={editingIndex !== null}
-    transparent
-    animationType="fade"
-    onRequestClose={() => setEditingIndex(null)}>
-    <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      style={styles.modalOverlay}>
-      <TouchableWithoutFeedback onPress={() => setEditingIndex(null)}>
-        <View style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: 0 }} />
-      </TouchableWithoutFeedback>
-      <View style={[styles.modalCard, { backgroundColor: colors.surface }]}>
-        <Text style={[typography.h3, { color: colors.onBackground, marginBottom: 16 }]}>
-          {editingIndex !== null && editingIndex >= parsedTransactions.length
-            ? "Add Item"
-            : "Quick Edit"}
-        </Text>
-
-        <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
-          Description
-        </Text>
-        <TextInput
-          style={[styles.input, { backgroundColor: colors.surfaceVariant, color: colors.onBackground }]}
-          value={editData.description}
-          onChangeText={(t) => setEditData((prev) => ({ ...prev, description: t }))}
-          placeholder="Optional — defaults to category name"
-          placeholderTextColor={colors.onSurfaceVariant + "88"}
-        />
-
-        <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
-          Amount
-        </Text>
-        <TextInput
-          style={[styles.input, { backgroundColor: colors.surfaceVariant, color: colors.onBackground }]}
-          value={editData.amount}
-          onChangeText={(t) => setEditData((prev) => ({ ...prev, amount: t }))}
-          placeholder="0.00"
-          keyboardType="numeric"
-          placeholderTextColor={colors.onSurfaceVariant + "88"}
-        />
-
-        <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
-          Transaction type
-        </Text>
-        <View style={{ flexDirection: "row", gap: 8, marginBottom: 16 }}>
-          {(["expense", "income"] as const).map((type) => {
-            const selected = editData.type === type;
-            const label = type === "income" ? "Income" : "Expense";
-            const selectedBackground = type === "income" ? colors.primary : colors.error;
-            return (
-              <TouchableOpacity
-                key={type}
-                accessibilityRole="button"
-                accessibilityState={{ selected }}
-                onPress={() => setEditData((prev) => ({
-                  ...prev,
-                  type,
-                  categoryId: "",
-                  budgetId: undefined,
-                }))}
-                style={{
-                  flex: 1,
-                  alignItems: "center",
-                  paddingVertical: 10,
-                  borderRadius: 18,
-                  backgroundColor: selected ? selectedBackground : colors.surfaceVariant,
-                  borderWidth: 1,
-                  borderColor: selected ? selectedBackground : colors.outlineVariant,
-                }}>
-                <Text style={[typography.label, {
-                  color: selected ? colors.onPrimary : colors.onSurfaceVariant,
-                  fontWeight: "700",
-                }]}>
-                  {label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
+  return (
+    <Modal
+      visible={editingIndex !== null}
+      onClose={() => setEditingIndex(null)}
+      title={
+        editingIndex !== null && editingIndex >= parsedTransactions.length
+          ? "Add Item"
+          : "Quick Edit"
+      }
+      scrollable
+      sheetStyle={{ maxHeight: "86%" }}
+      footer={
+        <View
+          style={{
+            flexDirection: "row",
+            gap: 10,
+            paddingHorizontal: spacing.lg,
+            paddingTop: spacing.sm,
+            paddingBottom: spacing.xs,
+          }}>
+          <Button
+            title="Cancel"
+            variant="secondary"
+            onPress={() => setEditingIndex(null)}
+            style={{ flex: 1 }}
+          />
+          <Button
+            title="Save Changes"
+            variant="primary"
+            onPress={saveEdit}
+            style={{ flex: 1.4 }}
+          />
         </View>
+      }>
+      <Input
+        label="Description"
+        value={editData.description}
+        onChangeText={(t) => setEditData((prev) => ({ ...prev, description: t }))}
+        placeholder="Optional — defaults to category name"
+      />
 
-        <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
-          Category
-        </Text>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={{ marginBottom: 16, paddingBottom: 8 }}>
-          {categoryIds.map((id) => {
-            const c = categoriesMap[id];
-            if (!c || c.deleted || c.type !== editData.type) return null;
-            const isSelected = editData.categoryId === id;
-            const resolved = resolveCategoryColor(c.color, isDark);
-            return (
-              <TouchableOpacity
-                key={id}
-                onPress={() => setEditData((prev) => ({ ...prev, categoryId: id }))}
-                style={[
-                  styles.modalCatPill,
-                  { backgroundColor: isSelected ? resolved.fg : colors.surfaceVariant },
-                ]}>
-                <Ionicons
-                  name={(c.icon || "pricetag") as React.ComponentProps<typeof Ionicons>["name"]}
-                  size={14}
-                  color={isSelected ? "#0C0E12" : resolved.fg}
-                  style={{ marginRight: 4 }}
-                />
-                <Text style={[typography.label, { color: isSelected ? "#0C0E12" : colors.onSurfaceVariant }]}>
-                  {c.name}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
+      <Input
+        label="Amount"
+        value={editData.amount}
+        onChangeText={(t) => setEditData((prev) => ({ ...prev, amount: t }))}
+        placeholder="0.00"
+        keyboardType="numeric"
+      />
 
-          {/* Quick "+ New Category" Pill */}
-          <TouchableOpacity
-            onPress={() => setShowCreateCategoryModal(true)}
-            style={[
-              styles.modalCatPill,
-              {
-                backgroundColor: colors.surface,
-                borderWidth: 1,
-                borderStyle: "dashed",
-                borderColor: colors.primary,
-              },
-            ]}>
-            <Ionicons
-              name="add-circle-outline"
-              size={15}
-              color={colors.primary}
-              style={{ marginRight: 4 }}
+      <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
+        Transaction Type
+      </Text>
+      <FilterChips
+        variant="segmented"
+        options={["Expense", "Income"]}
+        selected={editData.type === "income" ? "Income" : "Expense"}
+        onSelect={(val) =>
+          setEditData((prev) => ({
+            ...prev,
+            type: val === "Income" ? "income" : "expense",
+            categoryId: "",
+            budgetId: undefined,
+          }))
+        }
+        style={{ marginBottom: 18 }}
+      />
+
+      <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
+        Category
+      </Text>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={{ gap: 8, paddingBottom: 8 }}
+        style={{ marginBottom: 14 }}>
+        {categoryIds.map((id) => {
+          const c = categoriesMap[id];
+          if (!c || c.deleted || c.type !== editData.type) return null;
+          const isSelected = editData.categoryId === id;
+          const resolved = resolveCategoryColor(c.color, isDark);
+          return (
+            <GlassChip
+              key={id}
+              label={c.name}
+              icon={c.icon || "pricetag"}
+              selected={isSelected}
+              selectedColor={resolved.fg}
+              iconColor={resolved.fg}
+              iconBgColor={resolved.bg}
+              onPress={() => setEditData((prev) => ({ ...prev, categoryId: id }))}
             />
-            <Text style={[typography.label, { color: colors.primary, fontWeight: "700" }]}>
-              New Category
-            </Text>
-          </TouchableOpacity>
-        </ScrollView>
+          );
+        })}
 
-        <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
-          Budget (Optional)
-        </Text>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={{ marginBottom: 24, paddingBottom: 8 }}>
-          <TouchableOpacity
-            onPress={() => setEditData((prev) => ({ ...prev, budgetId: undefined }))}
-            style={[
-              styles.modalCatPill,
-              { backgroundColor: !editData.budgetId ? colors.primary : colors.surfaceVariant },
-            ]}>
-            <Text style={[typography.label, { color: !editData.budgetId ? colors.onPrimary : colors.onSurfaceVariant }]}>
-              None
-            </Text>
-          </TouchableOpacity>
-          {budgetIds.map((id) => {
-            const b = budgetsMap[id];
-            if (!b || b.deleted) return null;
-            const isSelected = editData.budgetId === id;
-            return (
-              <TouchableOpacity
-                key={id}
-                onPress={() => setEditData((prev) => ({ ...prev, budgetId: id }))}
-                style={[
-                  styles.modalCatPill,
-                  { backgroundColor: isSelected ? colors.primary : colors.surfaceVariant },
-                ]}>
-                <Ionicons
-                  name="wallet-outline"
-                  size={14}
-                  color={isSelected ? colors.onPrimary : colors.onSurfaceVariant}
-                  style={{ marginRight: 4 }}
-                />
-                <Text style={[typography.label, { color: isSelected ? colors.onPrimary : colors.onSurfaceVariant }]}>
-                  {b.name}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+        <GlassChip
+          label="New Category"
+          icon="add-circle-outline"
+          dashed
+          onPress={() => setShowCreateCategoryModal(true)}
+        />
+      </ScrollView>
 
-        {wallets && wallets.length > 0 ? (
-          <>
-            <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
-              Wallet
-            </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={{ marginBottom: 20, paddingBottom: 8 }}>
-              {wallets.map((w) => {
-                const isSelected = editData.accountId === w.id;
-                return (
-                  <TouchableOpacity
-                    key={w.id}
-                    onPress={() => setEditData((prev) => ({ ...prev, accountId: w.id }))}
-                    style={[
-                      styles.modalCatPill,
-                      { backgroundColor: isSelected ? colors.primary : colors.surfaceVariant },
-                    ]}>
-                    <Ionicons
-                      name={(w.icon || "wallet-outline") as React.ComponentProps<typeof Ionicons>["name"]}
-                      size={14}
-                      color={isSelected ? colors.onPrimary : colors.onSurfaceVariant}
-                      style={{ marginRight: 4 }}
-                    />
-                    <Text style={[typography.label, { color: isSelected ? colors.onPrimary : colors.onSurfaceVariant }]}>
-                      {w.name}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </>
-        ) : null}
+      <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
+        Budget (Optional)
+      </Text>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={{ gap: 8, paddingBottom: 8 }}
+        style={{ marginBottom: 16 }}>
+        <GlassChip
+          label="None"
+          selected={!editData.budgetId}
+          onPress={() => setEditData((prev) => ({ ...prev, budgetId: undefined }))}
+        />
+        {budgetIds.map((id) => {
+          const b = budgetsMap[id];
+          if (!b || b.deleted) return null;
+          return (
+            <GlassChip
+              key={id}
+              label={b.name}
+              icon="wallet-outline"
+              selected={editData.budgetId === id}
+              onPress={() => setEditData((prev) => ({ ...prev, budgetId: id }))}
+            />
+          );
+        })}
+      </ScrollView>
 
-        <TouchableOpacity
-          style={[styles.saveBtn, { backgroundColor: colors.primary }]}
-          onPress={saveEdit}>
-          <Text style={[typography.bodyLarge, { color: colors.onPrimary, fontWeight: "700" }]}>
-            Save Changes
+      {wallets && wallets.length > 0 ? (
+        <>
+          <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
+            Wallet
           </Text>
-        </TouchableOpacity>
-      </View>
-    </KeyboardAvoidingView>
-  </Modal>);
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 8, paddingBottom: 8 }}
+            style={{ marginBottom: 12 }}>
+            {wallets.map((w) => (
+              <GlassChip
+                key={w.id}
+                label={w.name}
+                icon={w.icon || "wallet-outline"}
+                selected={editData.accountId === w.id}
+                onPress={() => setEditData((prev) => ({ ...prev, accountId: w.id }))}
+              />
+            ))}
+          </ScrollView>
+        </>
+      ) : null}
+    </Modal>
+  );
 }

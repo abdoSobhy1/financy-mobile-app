@@ -10,7 +10,7 @@ import { View, Text, TouchableOpacity, Dimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { Modal } from "../../../shared/ui";
+import { Button, Modal } from "../../../shared/ui";
 import { WalletAccount } from "../../../shared/types";
 
 export type FilterPeriod =
@@ -110,39 +110,21 @@ export const TransactionFilterModal: React.FC<TransactionFilterModalProps> = ({
       footer={
         <View
           style={[styles.footer, { borderTopColor: colors.outlineVariant }]}>
-          <TouchableOpacity
-            style={[
-              styles.footerBtn,
-              {
-                backgroundColor: colors.surfaceVariant,
-                borderColor: colors.outlineVariant,
-                borderWidth: 1,
-              },
-            ]}
-            onPress={onReset}
-            activeOpacity={0.7}>
-            <Text style={[styles.footerBtnText, { color: colors.onSurface }]}>
-              Reset
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[
-              styles.footerBtn,
-              { backgroundColor: colors.primaryContainer },
-            ]}
+          <Button
+            title="Reset"
+            variant="secondary"
+            onPress={() => onReset?.()}
+            style={{ flex: 1 }}
+          />
+          <Button
+            title="Apply Filters"
+            variant="primary"
             onPress={() => {
               if (onApply) onApply();
               else onClose();
             }}
-            activeOpacity={0.8}>
-            <Text
-              style={[
-                styles.footerBtnText,
-                { color: colors.onPrimaryContainer },
-              ]}>
-              Apply Filters
-            </Text>
-          </TouchableOpacity>
+            style={{ flex: 1.4 }}
+          />
         </View>
       }>
       {/* DATE RANGE */}

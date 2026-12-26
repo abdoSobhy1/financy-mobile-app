@@ -12,7 +12,7 @@ export const styles = StyleSheet.create({
     alignItems: "center",
   },
   dot: {
-    width: 10,
+    width: 10, // unslop-anything-ignore status-dot -- spending breakdown chart swatch
     height: 10,
     borderRadius: 5,
     marginRight: 12,

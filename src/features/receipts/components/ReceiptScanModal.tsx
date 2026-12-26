@@ -5,7 +5,7 @@ import React from "react";
 import { View, Text, TouchableOpacity, ActivityIndicator } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { Modal } from "../../../shared/ui";
+import { Button, Modal } from "../../../shared/ui";
 import type { OcrReceiptResult } from "../services/ocrService";
 
 import { Category } from "../../../shared/types";
@@ -168,24 +168,13 @@ export const ReceiptScanModal: React.FC<ReceiptScanModalProps> = ({
 
       {/* Cancel Button */}
       {!isProcessing && (
-        <TouchableOpacity
-          activeOpacity={0.7}
-          style={[
-            styles.cancelBtn,
-            {
-              borderColor: colors.outlineVariant,
-              backgroundColor: colors.surfaceVariant,
-            },
-          ]}
-          onPress={onClose}>
-          <Text
-            style={[
-              typography.bodyMedium,
-              { color: colors.onSurfaceVariant, fontWeight: "600" },
-            ]}>
-            Cancel
-          </Text>
-        </TouchableOpacity>
+        <Button
+          title="Cancel"
+          variant="secondary"
+          onPress={onClose}
+          fullWidth
+          style={{ marginTop: 10 }}
+        />
       )}
     </Modal>
   );

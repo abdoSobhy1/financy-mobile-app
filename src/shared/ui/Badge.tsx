@@ -17,10 +17,11 @@ export const Badge: React.FC<BadgeProps> = ({
   size = 'small',
   style 
 }) => {
-  const { colors, typography, radius, spacing } = useAppTheme();
+  const { colors, glass, typography, fonts, radius, spacing } = useAppTheme();
 
-  let bgColor = colors.primary;
-  let textColor = colors.onPrimary;
+  let bgColor = colors.primaryContainer;
+  let textColor = colors.onPrimaryContainer;
+  let borderColor = glass.contentBorder;
 
   switch (role) {
     case 'primary':
@@ -28,21 +29,29 @@ export const Badge: React.FC<BadgeProps> = ({
       textColor = colors.onPrimaryContainer;
       break;
     case 'secondary':
-      bgColor = colors.secondaryContainer;
+      bgColor = glass.contentSurfaceElevated;
       textColor = colors.onSecondaryContainer;
+      borderColor = glass.contentBorder;
       break;
     case 'error':
-      bgColor = colors.errorContainer;
-      textColor = colors.onErrorContainer;
+      bgColor = glass.negativeBg;
+      textColor = glass.negativeText;
+      borderColor = 'transparent';
       break;
     case 'success':
-      // Map success to tertiary since M3 doesn't have a default success role
-      bgColor = colors.tertiaryContainer;
-      textColor = colors.onTertiaryContainer;
+      bgColor = glass.positiveBg;
+      textColor = glass.positiveText;
+      borderColor = 'transparent';
+      break;
+    case 'warning':
+      bgColor = 'rgba(245, 158, 11, 0.16)';
+      textColor = '#F59E0B';
+      borderColor = 'transparent';
       break;
     case 'surfaceVariant':
-      bgColor = colors.surfaceVariant;
+      bgColor = glass.contentSurfaceElevated;
       textColor = colors.onSurfaceVariant;
+      borderColor = glass.contentBorder;
       break;
     default:
       bgColor = colors.primaryContainer;
@@ -50,8 +59,8 @@ export const Badge: React.FC<BadgeProps> = ({
   }
 
   let textStyle: TextStyle = typography.bodySmall;
-  let paddingHorizontal = spacing.sm;
-  let paddingVertical = 2;
+  let paddingHorizontal = spacing.sm + 2;
+  let paddingVertical = 3;
 
   if (size === 'medium') {
     textStyle = typography.bodyMedium;
@@ -69,6 +78,8 @@ export const Badge: React.FC<BadgeProps> = ({
         styles.container, 
         { 
           backgroundColor: bgColor, 
+          borderColor,
+          borderWidth: borderColor === "transparent" ? 0 : 1,
           borderRadius: radius.pill,
           paddingHorizontal,
           paddingVertical,
@@ -76,7 +87,7 @@ export const Badge: React.FC<BadgeProps> = ({
         style
       ]}
     >
-      <Text style={[textStyle, { color: textColor }]}>
+      <Text style={[textStyle, { color: textColor, fontFamily: fonts.semibold }]}>
         {label}
       </Text>
     </View>

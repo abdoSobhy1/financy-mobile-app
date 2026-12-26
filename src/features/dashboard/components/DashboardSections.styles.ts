@@ -54,16 +54,14 @@ export const styles = StyleSheet.create({
     gap: 6,
   },
   headerSectionLabel: {
-    textTransform: "uppercase",
-    letterSpacing: 1,
-    opacity: 0.75,
+    opacity: 0.8,
   },
   eyeToggleButton: {
-    opacity: 0.75,
+    opacity: 0.85,
   },
   heroAmountText: {
-    fontSize: 38,
-    fontWeight: "900",
+    fontSize: 36,
+    fontWeight: "700",
   },
   periodBadge: {
     paddingHorizontal: 6,

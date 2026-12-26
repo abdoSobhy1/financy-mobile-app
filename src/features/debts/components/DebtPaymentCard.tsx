@@ -29,6 +29,9 @@ const DebtPaymentCard: React.FC<DebtPaymentCardProps> = ({
     <Card variant="outlined" style={{ marginBottom: spacing.md }}>
       {/* Main row — always visible */}
       <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel={`Payment of ${formatCurrency(payment.amount)} on ${formatDate(payment.paymentDate)}`}
+        accessibilityState={{ expanded: isExpanded }}
         style={styles.mainRow}
         onPress={() => setIsExpanded(!isExpanded)}
         activeOpacity={0.7}>
@@ -54,7 +57,7 @@ const DebtPaymentCard: React.FC<DebtPaymentCardProps> = ({
           {payment.principal > 0 && (
             <Badge label={formatCurrency(payment.principal)} role="success" />
           )}
-          <View style={styles.chevronCircle}>
+          <View style={[styles.chevronCircle, { backgroundColor: colors.surfaceVariant, borderColor: colors.outlineVariant }]}>
             <Ionicons
               name={isExpanded ? "chevron-up" : "chevron-down"}
               size={14}
@@ -66,19 +69,16 @@ const DebtPaymentCard: React.FC<DebtPaymentCardProps> = ({
 
       {/* Expanded content */}
       {isExpanded && (
-        <View style={styles.expandedContent}>
+        <View style={[styles.expandedContent, { borderTopColor: colors.outlineVariant }]}>
           {/* Breakdown bars */}
-          <View style={[styles.breakdownSection, { borderTopColor: colors.surfaceVariant }]}>
-            <Text style={[styles.breakdownTitle, { color: colors.onSurface }]}>Payment Breakdown</Text>
+          <View style={styles.breakdownSection}>
+            <Text style={[styles.breakdownTitle, { color: colors.onSurfaceVariant }]}>Payment breakdown</Text>
 
             {/* Principal */}
             <View style={styles.breakdownItem}>
               <View style={styles.breakdownLabelRow}>
-                <View
-                  style={[styles.breakdownDot, { backgroundColor: colors.tertiary }]}
-                />
                 <Text style={[styles.breakdownLabel, { color: colors.onSurfaceVariant }]}>Principal</Text>
-                <Text style={[styles.breakdownValue, { color: colors.tertiary }]}>
+                <Text style={[styles.breakdownValue, { color: colors.primary }]}>
                   {formatCurrency(payment.principal)}
                 </Text>
               </View>
@@ -88,7 +88,7 @@ const DebtPaymentCard: React.FC<DebtPaymentCardProps> = ({
                     styles.breakdownBarFill,
                     {
                       width: `${Math.max(100 - interestRatio * 100, 2)}%`,
-                      backgroundColor: colors.tertiary,
+                      backgroundColor: colors.primary,
                     },
                   ]}
                 />
@@ -98,9 +98,6 @@ const DebtPaymentCard: React.FC<DebtPaymentCardProps> = ({
             {/* Interest */}
             <View style={styles.breakdownItem}>
               <View style={styles.breakdownLabelRow}>
-                <View
-                  style={[styles.breakdownDot, { backgroundColor: colors.tertiary }]}
-                />
                 <Text style={[styles.breakdownLabel, { color: colors.onSurfaceVariant }]}>Interest</Text>
                 <Text style={[styles.breakdownValue, { color: colors.tertiary }]}>
                   {formatCurrency(payment.interest)}
@@ -136,7 +133,11 @@ const DebtPaymentCard: React.FC<DebtPaymentCardProps> = ({
 
           {/* Action buttons */}
           <View style={styles.actions}>
-            <TouchableOpacity style={[styles.actionBtn, { backgroundColor: colors.surfaceVariant }]} onPress={handleEdit}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Edit payment"
+              style={[styles.actionBtn, { backgroundColor: colors.surfaceVariant, borderColor: colors.outlineVariant }]}
+              onPress={handleEdit}>
               <Ionicons
                 name="pencil"
                 size={14}
@@ -149,10 +150,12 @@ const DebtPaymentCard: React.FC<DebtPaymentCardProps> = ({
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.actionBtn, { backgroundColor: colors.errorContainer }]}
+              accessibilityRole="button"
+              accessibilityLabel="Delete payment"
+              style={[styles.actionBtn, { backgroundColor: colors.errorContainer, borderColor: colors.error }]}
               onPress={handleDelete}>
-              <Ionicons name="trash" size={14} color={colors.error} />
-              <Text style={[styles.actionText, { color: colors.error }]}>
+              <Ionicons name="trash" size={14} color={colors.onErrorContainer} />
+              <Text style={[styles.actionText, { color: colors.onErrorContainer }]}>
                 Delete
               </Text>
             </TouchableOpacity>

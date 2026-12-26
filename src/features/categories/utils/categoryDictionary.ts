@@ -88,6 +88,7 @@ const CATEGORY_DICTIONARY: Record<string, string[]> = {
     "مواصلات للموقف",
     "مولبيد",
   ],
+  // unslop-anything-ignore emoji-icon -- real user historical transaction matching keyword
   Freelance: ["امباور", "امباور هب 🥳🥳🥳", "منصور", "نورهان (اورنج كاش)"],
   منظفات: [
     "شاور جيل",
@@ -122,6 +123,7 @@ const CATEGORY_DICTIONARY: Record<string, string[]> = {
     "كارت الكهرباء",
     "ماية",
   ],
+  // unslop-anything-ignore emoji-icon -- real user historical transaction matching keyword
   Salary: ["بواقي المرتب", "تم قبض🥳🥳🥳"],
   "Other Income": ["باقي الشهر الماضي( مؤقتا)", "ريفاند الكورس"],
   اكل: [

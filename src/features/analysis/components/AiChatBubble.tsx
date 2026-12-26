@@ -221,7 +221,7 @@ export function AiChatBubble({
         ]}
       >
         <Ionicons
-          name={message.isError ? "alert-circle" : "sparkles"}
+          name={message.isError ? "alert-circle" : "chatbubble-ellipses-outline"}
           size={15}
           color={
             message.isError

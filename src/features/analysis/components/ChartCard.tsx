@@ -9,7 +9,8 @@ import { View, Text, TouchableOpacity } from "react-native";
 
 import { Ionicons } from "@expo/vector-icons";
 
-import { UI } from "../../../shared/constants";
+import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { Card } from "../../../shared/ui";
 
 /* ════════════════════════════════════════════
    ChartCard
@@ -42,14 +43,15 @@ export const ChartCard: React.FC<ChartCardProps> = ({
   emptyMessage = "No data available",
   isMultiCategory = false,
 }) => {
+  const { colors, glow } = useAppTheme();
 
   /* ──── render switch ──── */
   const renderChart = () => {
     if (loading) {
       return (
         <View style={[styles.centerContainer, { height }]}>
-          <Ionicons name="reload" size={24} color="rgba(255,255,255,0.3)" />
-          <Text style={styles.centerText}>Loading...</Text>
+          <Ionicons name="reload" size={24} color={colors.onSurfaceVariant} />
+          <Text style={[styles.centerText, { color: colors.onSurfaceVariant }]}>Loading...</Text>
         </View>
       );
     }
@@ -57,8 +59,8 @@ export const ChartCard: React.FC<ChartCardProps> = ({
     if (error) {
       return (
         <View style={[styles.centerContainer, { height }]}>
-          <Ionicons name="warning" size={24} color={UI.COLORS.ERROR} />
-          <Text style={[styles.centerText, { color: UI.COLORS.ERROR }]}>
+          <Ionicons name="warning" size={24} color={colors.error} />
+          <Text style={[styles.centerText, { color: colors.error }]}>
             {error}
           </Text>
         </View>
@@ -71,9 +73,9 @@ export const ChartCard: React.FC<ChartCardProps> = ({
           <Ionicons
             name="bar-chart-outline"
             size={24}
-            color="rgba(255,255,255,0.2)"
+            color={colors.onSurfaceVariant}
           />
-          <Text style={styles.centerText}>{emptyMessage}</Text>
+          <Text style={[styles.centerText, { color: colors.onSurfaceVariant }]}>{emptyMessage}</Text>
         </View>
       );
     }
@@ -88,53 +90,68 @@ export const ChartCard: React.FC<ChartCardProps> = ({
       default:
         return (
           <View style={[styles.centerContainer, { height }]}>
-            <Text style={styles.centerText}>Chart type not supported</Text>
+            <Text style={[styles.centerText, { color: colors.onSurfaceVariant }]}>Chart type not supported</Text>
           </View>
         );
     }
   };
 
   /* ──── card shell ──── */
-  return (
-    <TouchableOpacity
-      activeOpacity={onPress ? 0.7 : 1}
-      onPress={onPress}
-      style={styles.card}>
-      <View style={styles.cardContent}>
-        {/* header */}
-        {title ? (
-          <View style={styles.header}>
-            <Text style={styles.titleText}>{title}</Text>
-            <View style={styles.headerActions}>
-              {onCompare && (
-                <TouchableOpacity
-                  onPress={onCompare}
-                  style={styles.compareButton}>
-                  <Ionicons
-                    name="bar-chart"
-                    size={16}
-                    color={UI.COLORS.PRIMARY}
-                  />
-                </TouchableOpacity>
-              )}
-              {onPress && (
+  const innerContent = (
+    <View style={styles.cardContent}>
+      {/* header */}
+      {title ? (
+        <View style={styles.header}>
+          <Text style={[styles.titleText, { color: colors.onBackground }]}>{title}</Text>
+          <View style={styles.headerActions}>
+            {onCompare && (
+              <TouchableOpacity
+                onPress={onCompare}
+                style={[styles.compareButton, { backgroundColor: glow.accentGlowSoft }]}>
                 <Ionicons
-                  name="chevron-forward"
-                  size={18}
-                  color="rgba(255,255,255,0.25)"
+                  name="bar-chart"
+                  size={16}
+                  color={glow.accentVibrant}
                 />
-              )}
-            </View>
+              </TouchableOpacity>
+            )}
+            {onPress && (
+              <Ionicons
+                name="chevron-forward"
+                size={18}
+                color={colors.onSurfaceVariant}
+              />
+            )}
           </View>
-        ) : null}
+        </View>
+      ) : null}
 
-        {/* chart */}
-        <View style={styles.chartContainer}>{renderChart()}</View>
+      {/* chart */}
+      <View style={styles.chartContainer}>{renderChart()}</View>
 
-        {/* legend */}
-        {showLegend && <ChartLegend data={data} type={type} isMultiCategory={isMultiCategory} />}
-      </View>
-    </TouchableOpacity>
+      {/* legend */}
+      {showLegend && <ChartLegend data={data} type={type} isMultiCategory={isMultiCategory} />}
+    </View>
+  );
+
+  if (!title && !onPress && !onCompare) {
+    return innerContent;
+  }
+
+  return (
+    <Card
+      variant="glass"
+      padding="none"
+      borderRadius={20}
+      style={{ marginHorizontal: 16, marginBottom: 16 }}>
+      {onPress ? (
+        <TouchableOpacity activeOpacity={0.75} onPress={onPress}>
+          {innerContent}
+        </TouchableOpacity>
+      ) : (
+        innerContent
+      )}
+    </Card>
   );
 };
 

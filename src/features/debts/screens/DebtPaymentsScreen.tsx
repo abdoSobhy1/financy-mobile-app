@@ -7,7 +7,7 @@ import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 
 import { Ionicons } from "@expo/vector-icons";
 
-import { FloatingActionButton } from "../../../shared/ui";
+import { AmbientGlowBackground, Card, FloatingActionButton, IconChip } from "../../../shared/ui";
 import { DebtPaymentCard } from "../components";
 
 import { DebtPayment } from "../../../shared/types";
@@ -31,7 +31,7 @@ const DebtPaymentsScreen: React.FC = () => {
     latestPaymentDate,
     isPaidOff
   } = useDebtPaymentsScreen();
-  const { colors, typography, spacing, radius, isDark } = useAppTheme();
+  const { colors, glass, typography, spacing, radius, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
 
   // ── Payment renderer ───────────────────────────────────────
@@ -48,68 +48,61 @@ const DebtPaymentsScreen: React.FC = () => {
     <View style={styles.headerContainer}>
       {/* Navigation bar */}
       <View style={styles.navBar}>
-        <TouchableOpacity
-          style={[styles.backButton, { backgroundColor: colors.surfaceVariant, borderColor: colors.outlineVariant }]}
-          onPress={() => navigation.goBack()}>
-          <Ionicons
-            name="arrow-back"
-            size={18}
-            color={colors.onSurfaceVariant}
-          />
-        </TouchableOpacity>
+        <IconChip
+          variant="glass"
+          shape="circle"
+          size={40}
+          iconName="chevron-back"
+          iconSize={20}
+          accessibilityLabel="Go back"
+          onPress={() => navigation.goBack()}
+        />
         <View style={styles.navContent}>
-          <Text style={[styles.navTitle, { color: colors.onBackground }]} numberOfLines={1}>
+          <Text accessibilityRole="header" style={[styles.navTitle, { color: colors.onBackground }]} numberOfLines={1}>
             {debtName}
           </Text>
-          <Text style={[styles.navSubtitle, { color: colors.onSurfaceVariant }]}>Payment History</Text>
+          <Text style={[styles.navSubtitle, { color: colors.onSurfaceVariant }]}>Payment history</Text>
         </View>
         <View style={styles.placeholder} />
       </View>
 
       {/* Hero summary card */}
       {payments.length > 0 && (
-        <View
-          style={[styles.heroCard, { backgroundColor: colors.primaryContainer }]}>
-          {/* Decorative */}
-          <View style={[styles.decorCircle, styles.circle1]} />
-          <View style={[styles.decorCircle, styles.circle2]} />
-
+        <Card variant="glass" padding="large" borderRadius={24} style={{ marginBottom: 16 }}>
           {/* Total paid */}
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text style={[styles.heroLabel, { color: colors.onPrimaryContainer, opacity: 0.8 }]}>Total Paid</Text>
+            <Text style={[styles.heroLabel, { color: colors.onSurfaceVariant }]}>Total paid</Text>
             {isPaidOff && (
-              <View style={{ flexDirection: "row", alignItems: "center", backgroundColor: colors.tertiary + "28", paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, gap: 4 }}>
-                <Ionicons name="checkmark-circle" size={14} color={colors.tertiary} />
-                <Text style={{ fontSize: 11, fontWeight: "700", color: colors.tertiary }}>Paid Off</Text>
+              <View style={{ flexDirection: "row", alignItems: "center", backgroundColor: glass.positiveBg, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, gap: 4 }}>
+                <Ionicons name="checkmark-circle" size={14} color={glass.positiveText} />
+                <Text style={{ fontSize: 11, fontWeight: "700", color: glass.positiveText }}>Paid off</Text>
               </View>
             )}
           </View>
-          <Text style={[styles.heroValue, { color: colors.onPrimaryContainer }]}>{formatCurrency(totalPaid)}</Text>
+          <Text style={[styles.heroValue, { color: colors.onBackground }]}>{formatCurrency(totalPaid)}</Text>
           {latestPaymentDate && (
-            <Text style={[styles.heroSubtext, { color: colors.onPrimaryContainer, opacity: 0.7 }]}>
+            <Text style={[styles.heroSubtext, { color: colors.onSurfaceVariant }]}>
               Last payment: {formatDate(latestPaymentDate)}
             </Text>
           )}
 
           {/* Mini stats row */}
-          <View style={styles.statsRow}>
+          <View style={[styles.statsRow, { backgroundColor: glass.inset, borderColor: glass.border, borderWidth: 1 }]}>
             <View style={styles.statItem}>
-              <View style={[styles.statDot, { backgroundColor: colors.tertiary }]} />
-              <Text style={[styles.statLabel, { color: colors.onPrimaryContainer, opacity: 0.7 }]}>Principal</Text>
-              <Text style={[styles.statValue, { color: colors.tertiary }]}>
+              <Text style={[styles.statLabel, { color: colors.onSurfaceVariant }]}>Principal</Text>
+              <Text style={[styles.statValue, { color: colors.onBackground }]}>
                 {formatCurrency(totalPrincipal)}
               </Text>
             </View>
-            <View style={[styles.statDivider, { backgroundColor: colors.onPrimaryContainer, opacity: 0.2 }]} />
+            <View style={[styles.statDivider, { backgroundColor: glass.border }]} />
             <View style={styles.statItem}>
-              <View style={[styles.statDot, { backgroundColor: colors.tertiary }]} />
-              <Text style={[styles.statLabel, { color: colors.onPrimaryContainer, opacity: 0.7 }]}>Interest</Text>
-              <Text style={[styles.statValue, { color: colors.tertiary }]}>
+              <Text style={[styles.statLabel, { color: colors.onSurfaceVariant }]}>Interest</Text>
+              <Text style={[styles.statValue, { color: colors.onBackground }]}>
                 {formatCurrency(totalInterest)}
               </Text>
             </View>
           </View>
-        </View>
+        </Card>
       )}
 
       {/* Quick stats below hero */}
@@ -166,39 +159,43 @@ const DebtPaymentsScreen: React.FC = () => {
   );
 
   return (
-    <View style={[styles.safeArea, { backgroundColor: colors.background, paddingTop: insets.top }]}>
+    <View style={[styles.safeArea, { backgroundColor: colors.background }]}>
+      <AmbientGlowBackground variant="minimal" />
       <StatusBar
         barStyle={isDark ? "light-content" : "dark-content"}
         backgroundColor="transparent"
         translucent
       />
 
-      {loading && payments.length === 0 ? (
-        <View style={styles.centered}>
-          <ActivityIndicator size="large" color={colors.primary} />
-        </View>
-      ) : (
-        <FlatList
-          data={payments}
-          renderItem={renderPayment}
-          keyExtractor={(item) => item.id}
-          ListHeaderComponent={renderHeader}
-          ListEmptyComponent={renderEmptyState}
-          contentContainerStyle={styles.listContainer}
-          showsVerticalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={handleRefresh}
-              tintColor={colors.primary}
-            />
-          }
-        />
-      )}
+      <View style={{ flex: 1, paddingTop: insets.top }}>
+        {loading && payments.length === 0 ? (
+          <View style={styles.centered}>
+            <ActivityIndicator size="large" color={colors.primary} />
+          </View>
+        ) : (
+          <FlatList
+            data={payments}
+            renderItem={renderPayment}
+            keyExtractor={(item) => item.id}
+            ListHeaderComponent={renderHeader}
+            ListEmptyComponent={renderEmptyState}
+            contentContainerStyle={styles.listContainer}
+            showsVerticalScrollIndicator={false}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={handleRefresh}
+                tintColor={colors.primary}
+              />
+            }
+          />
+        )}
+      </View>
 
       {!isPaidOff && (
         <FloatingActionButton
           icon="add"
+          accessibilityLabel="Record payment"
           onPress={navigateToAddPayment}
           style={{ position: "absolute", bottom: 30, right: 20 }}
         />

@@ -22,7 +22,7 @@ export function getTransactionPresentation(
 
   return {
     title,
-    subtitle: `${detail} • ${dateLabel}${secret ? " • 🔒 Secret" : ""}`,
+    subtitle: `${detail}, ${dateLabel}${secret ? ", Secret" : ""}`,
     icon: transfer ? "swap-horizontal-outline" : adjustment ? "wallet-outline" : category?.icon || "receipt-outline",
     color: transfer ? "bluegrey" : adjustment ? "teal" : category?.color || "bluegrey",
     neutral: transfer || adjustment,

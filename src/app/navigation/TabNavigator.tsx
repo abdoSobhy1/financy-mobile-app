@@ -5,6 +5,7 @@ import { getFocusedRouteNameFromRoute, RouteProp } from "@react-navigation/nativ
 import { BlurTargetView } from "expo-blur";
 import { RootTabParamList } from "../../shared/types";
 import { useAppTheme } from "../../shared/theme/ThemeProvider";
+import { getNativeLiquidGlass } from "../../shared/ui/BlurSurface";
 
 import TransactionStackNavigator from "../../features/transactions/navigation/TransactionStackNavigator";
 import BudgetStackNavigator from "../../features/budgets/navigation/BudgetStackNavigator";
@@ -39,6 +40,7 @@ const getTabBarVisibility = (route: RouteProp<RootTabParamList>) => {
 
 const TabNavigator: React.FC = () => {
   const { colors } = useAppTheme();
+  const useNativeLiquidGlass = Boolean(getNativeLiquidGlass());
   const blurTargetsRef = useRef<Record<string, React.RefObject<View | null>>>({
     Transactions: React.createRef<View | null>(),
     Budgets: React.createRef<View | null>(),
@@ -63,13 +65,22 @@ const TabNavigator: React.FC = () => {
           )}
         />
       )}
-      screenLayout={({ route, children }) => (
-        <BlurTargetView
-          ref={getBlurTarget(route.name)}
-          style={{ flex: 1, backgroundColor: colors.background }}>
-          {children}
-        </BlurTargetView>
-      )}
+      screenLayout={({ route, children }) =>
+        useNativeLiquidGlass ? (
+          <View
+            ref={getBlurTarget(route.name)}
+            collapsable={false}
+            style={{ flex: 1, backgroundColor: colors.background }}>
+            {children}
+          </View>
+        ) : (
+          <BlurTargetView
+            ref={getBlurTarget(route.name)}
+            style={{ flex: 1, backgroundColor: colors.background }}>
+            {children}
+          </BlurTargetView>
+        )
+      }
       screenOptions={({ route }) => ({
         tabBarStyle: getTabBarVisibility(route),
         headerShown: false,

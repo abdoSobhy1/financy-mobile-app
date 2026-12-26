@@ -353,7 +353,7 @@ export async function testAIConnection(
         const err = data.error?.message || `HTTP ${res.status}`;
         return { success: false, message: `OpenAI Error: ${err}` };
       }
-      return { success: true, message: "OpenAI connection successful! ✨" };
+      return { success: true, message: "OpenAI connection verified." };
     }
 
     clearTimeout(timeoutId);

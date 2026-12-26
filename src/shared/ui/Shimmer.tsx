@@ -15,19 +15,19 @@ export const Shimmer: React.FC<ShimmerProps> = ({
   width,
   height,
 }) => {
-  const { colors } = useAppTheme();
-  const opacityAnim = useRef(new Animated.Value(0.3)).current;
+  const { glass } = useAppTheme();
+  const opacityAnim = useRef(new Animated.Value(0.35)).current;
 
   useEffect(() => {
     const animation = Animated.loop(
       Animated.sequence([
         Animated.timing(opacityAnim, {
-          toValue: 0.8,
+          toValue: 0.85,
           duration: 750,
           useNativeDriver: true,
         }),
         Animated.timing(opacityAnim, {
-          toValue: 0.3,
+          toValue: 0.35,
           duration: 750,
           useNativeDriver: true,
         }),
@@ -41,7 +41,7 @@ export const Shimmer: React.FC<ShimmerProps> = ({
     <Animated.View
       style={[
         {
-          backgroundColor: colors.surfaceVariant,
+          backgroundColor: glass.surfaceElevated,
           borderRadius,
           width: width as any,
           height,

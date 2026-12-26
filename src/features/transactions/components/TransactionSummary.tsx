@@ -21,20 +21,59 @@ interface TransactionSummaryProps {
 
 /** Shared transaction content for dashboard previews and the selectable ledger. */
 export function TransactionSummary({ transaction, category, fromWallet, toWallet, dateLabel, secret, adjustment, amountLabel, leading }: TransactionSummaryProps) {
-  const { colors } = useAppTheme();
+  const { colors, glass, fonts, resolveFontFamily } = useAppTheme();
   const presentation = getTransactionPresentation(transaction, category, fromWallet, toWallet, dateLabel, secret, adjustment);
   const icon = presentation.icon in Ionicons.glyphMap ? presentation.icon as keyof typeof Ionicons.glyphMap : "receipt-outline";
   return (
     <View style={styles.row}>
-      {leading || <IconChip icon={icon} color={presentation.color} size="md" style={styles.icon} />}
+      {leading || (
+        <IconChip
+          icon={icon}
+          color={presentation.color}
+          shape="rounded-square"
+          size={42}
+          style={styles.icon}
+        />
+      )}
       <View style={styles.content}>
         <View style={styles.titleRow}>
-          <Text style={[styles.title, { color: colors.onSurface }]} numberOfLines={1}>{presentation.title}</Text>
+          <Text
+            style={[
+              styles.title,
+              {
+                color: colors.onSurface,
+                fontFamily: resolveFontFamily(presentation.title, "semibold"),
+              },
+            ]}
+            numberOfLines={1}>
+            {presentation.title}
+          </Text>
           {transaction.receiptUri && <Ionicons name="attach-outline" size={15} color={colors.primary} />}
         </View>
-        <Text style={[styles.subtitle, { color: colors.onSurfaceVariant }]} numberOfLines={1}>{presentation.subtitle}</Text>
+        <Text
+          style={[
+            styles.subtitle,
+            {
+              color: colors.onSurfaceVariant,
+              fontFamily: resolveFontFamily(presentation.subtitle, "regular"),
+            },
+          ]}
+          numberOfLines={1}>
+          {presentation.subtitle}
+        </Text>
       </View>
-      <Text style={[styles.amount, { color: presentation.neutral ? colors.onSurface : presentation.income ? colors.tertiary : colors.onSurface }]}>
+      <Text
+        style={[
+          styles.amount,
+          {
+            fontFamily: fonts.bold,
+            color: presentation.neutral
+              ? colors.onSurface
+              : presentation.income
+                ? glass.positiveText
+                : colors.onSurface,
+          },
+        ]}>
         {amountLabel ?? `${presentation.prefix}${formatCurrency(transaction.amount)}`}
       </Text>
     </View>
@@ -46,7 +85,7 @@ const styles = StyleSheet.create({
   icon: { marginRight: 14 },
   content: { flex: 1, marginRight: 10 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  title: { fontSize: 15, fontWeight: "600", flexShrink: 1, marginBottom: 3 },
+  title: { fontSize: 15, flexShrink: 1, marginBottom: 3 },
   subtitle: { fontSize: 12 },
-  amount: { fontSize: 16, fontWeight: "700", textAlign: "right" },
+  amount: { fontSize: 15, textAlign: "right", fontVariant: ["tabular-nums"] },
 });

@@ -35,9 +35,7 @@ export const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 18,
-    paddingVertical: 12,
-    borderRadius: 18,
-    borderWidth: 1,
+    paddingVertical: 14,
   },
   debtsListCard: {
     borderRadius: 24,

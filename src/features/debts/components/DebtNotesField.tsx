@@ -5,6 +5,7 @@ import { View, TextInput, Keyboard } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { useAppTheme, type AppTheme } from "../../../shared/theme/ThemeProvider";
+import { Card } from "../../../shared/ui";
 interface DebtNotesFieldProps {
   showMore: DebtFormController["showMore"];
   colors: AppTheme["colors"];
@@ -15,17 +16,14 @@ interface DebtNotesFieldProps {
   updateField: DebtFormController["updateField"];
 }
 export function DebtNotesField({ showMore, colors, spacing, descriptionRef, typography, formData, updateField }: DebtNotesFieldProps) {
+  const { glass } = useAppTheme();
   return (<>{showMore && (
-    <View
-      style={[
-        styles.optionsCard,
-        {
-          backgroundColor: colors.surfaceVariant,
-          borderColor: colors.outlineVariant,
-          borderWidth: 1,
-          marginBottom: spacing.xl,
-        },
-      ]}>
+    <Card
+      variant="glass"
+      padding="none"
+      borderRadius={22}
+      style={{ marginBottom: spacing.xl }}
+      contentStyle={{ paddingHorizontal: 16, paddingVertical: 6 }}>
       <View
         style={[
           styles.optionRow,
@@ -38,7 +36,7 @@ export function DebtNotesField({ showMore, colors, spacing, descriptionRef, typo
         <View
           style={[
             styles.optionIcon,
-            { backgroundColor: colors.surface, marginTop: 2 },
+            { backgroundColor: glass.surfaceElevated, borderColor: glass.border, borderWidth: 1, marginTop: 2 },
           ]}>
           <Ionicons
             name="document-text-outline"
@@ -68,6 +66,6 @@ export function DebtNotesField({ showMore, colors, spacing, descriptionRef, typo
           />
         </View>
       </View>
-    </View>
+    </Card>
   )}</>);
 }

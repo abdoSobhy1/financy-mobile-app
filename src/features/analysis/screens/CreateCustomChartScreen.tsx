@@ -7,7 +7,7 @@ import { getStyles } from "../components/CustomChartBuilder.styles";
 import { useCreateCustomChartScreen } from "../hooks/useCreateCustomChartScreen";
 
 import React from "react";
-import { FlatList, Modal, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { FlatList, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 
 import { Ionicons } from "@expo/vector-icons";
@@ -15,6 +15,7 @@ import { Ionicons } from "@expo/vector-icons";
 import Button from "../../../shared/ui/Button";
 import Card from "../../../shared/ui/Card";
 import Input from "../../../shared/ui/Input";
+import Modal from "../../../shared/ui/Modal";
 import Screen from "../../../shared/ui/Screen";
 
 import type { ChartType, ColorTheme, DataSource } from "../store/analysisSlice";
@@ -184,95 +185,88 @@ export const CreateCustomChartScreen: React.FC = () => {
       </ScrollView>
 
       {/* Category Selection Modal */}
-      <Modal visible={showCategoryModal} animationType="slide" presentationStyle="pageSheet">
-        <View style={styles.modalContainer}>
-          <View style={styles.modalHeader}>
-            <TouchableOpacity style={styles.modalCloseButton} onPress={() => setShowCategoryModal(false)}>
-              <Ionicons name="close" size={24} color={colors.onBackground} />
-            </TouchableOpacity>
-            <Text style={styles.modalTitle}>Select Categories</Text>
-            <TouchableOpacity style={styles.modalClearButton} onPress={clearCategories}>
-              <Text style={styles.modalClearText}>Clear</Text>
-            </TouchableOpacity>
-          </View>
-
-          <FlatList
-            data={categories}
-            style={styles.modalList}
-            keyExtractor={(item) => item.id}
-            renderItem={({ item: category }) => {
-              const isSelected = (filters.categoryIds || []).includes(category.id);
-              return (
-                <TouchableOpacity
-                  style={[styles.categoryItem, isSelected && styles.selectedCategoryItem]}
-                  onPress={() => toggleCategory(category.id)}>
-                  <View style={styles.categoryInfo}>
-                    <View style={[styles.categoryColor, { backgroundColor: category.color }]} />
-                    <Text style={[styles.categoryName, isSelected && styles.selectedCategoryName]}>{category.name}</Text>
-                    <Text style={styles.categoryType}>{category.type === "income" ? "Income" : "Expense"}</Text>
-                  </View>
-                  {isSelected && <Ionicons name="checkmark" size={20} color={colors.primary} />}
-                </TouchableOpacity>
-              );
-            }}
-          />
-
+      <Modal
+        visible={showCategoryModal}
+        onClose={() => setShowCategoryModal(false)}
+        title="Select Categories"
+        keyboardAvoiding={false}
+        sheetStyle={{ maxHeight: "82%" }}
+        footer={
           <View style={styles.modalFooter}>
-            <Button title="Done" onPress={() => setShowCategoryModal(false)} style={styles.modalDoneButton} />
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              <Button title="Clear" variant="secondary" onPress={clearCategories} style={{ flex: 1 }} />
+              <Button title="Done" variant="primary" onPress={() => setShowCategoryModal(false)} style={{ flex: 1.5 }} />
+            </View>
           </View>
-        </View>
+        }>
+        <FlatList
+          data={categories}
+          style={styles.modalList}
+          keyExtractor={(item) => item.id}
+          showsVerticalScrollIndicator={false}
+          renderItem={({ item: category }) => {
+            const isSelected = (filters.categoryIds || []).includes(category.id);
+            return (
+              <TouchableOpacity
+                style={[styles.categoryItem, isSelected && styles.selectedCategoryItem]}
+                onPress={() => toggleCategory(category.id)}>
+                <View style={styles.categoryInfo}>
+                  <View style={[styles.categoryColor, { backgroundColor: category.color }]} />
+                  <Text style={[styles.categoryName, isSelected && styles.selectedCategoryName]}>{category.name}</Text>
+                  <Text style={styles.categoryType}>{category.type === "income" ? "Income" : "Expense"}</Text>
+                </View>
+                {isSelected && <Ionicons name="checkmark-circle" size={20} color={colors.primary} />}
+              </TouchableOpacity>
+            );
+          }}
+        />
       </Modal>
 
       {/* Date Range Selection Modal */}
-      <Modal visible={showDateRangeModal} animationType="slide" presentationStyle="pageSheet">
-        <View style={styles.modalContainer}>
-          <View style={styles.modalHeader}>
-            <TouchableOpacity style={styles.modalCloseButton} onPress={() => setShowDateRangeModal(false)}>
-              <Ionicons name="close" size={24} color={colors.onBackground} />
-            </TouchableOpacity>
-            <Text style={styles.modalTitle}>Select Date Range</Text>
-            <TouchableOpacity style={styles.modalClearButton} onPress={clearDateRange}>
-              <Text style={styles.modalClearText}>Clear</Text>
-            </TouchableOpacity>
-          </View>
-
-          <ScrollView style={styles.modalContent}>
-            <Text style={styles.dateRangeLabel}>Quick Select</Text>
-            <View style={styles.quickDateOptions}>
-              {[
-                { label: "Last 7 days", days: 7 },
-                { label: "Last 30 days", days: 30 },
-                { label: "Last 3 months", days: 90 },
-                { label: "Last 6 months", days: 180 },
-                { label: "Last year", days: 365 },
-              ].map((option) => (
-                <TouchableOpacity
-                  key={option.days}
-                  style={styles.quickDateOption}
-                  onPress={() => {
-                    const endDate = new Date();
-                    const startDate = new Date();
-                    startDate.setDate(startDate.getDate() - option.days);
-                    setDateRange(startDate, endDate);
-                  }}>
-                  <Text style={styles.quickDateOptionText}>{option.label}</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
-            <Text style={styles.dateRangeLabel}>Current Selection</Text>
-            <View style={styles.currentDateRange}>
-              <Text style={styles.currentDateText}>
-                {filters.startDate && filters.endDate
-                  ? `${new Date(filters.startDate).toLocaleDateString()} - ${new Date(filters.endDate).toLocaleDateString()}`
-                  : "No date range selected"}
-              </Text>
-            </View>
-          </ScrollView>
-
+      <Modal
+        visible={showDateRangeModal}
+        onClose={() => setShowDateRangeModal(false)}
+        title="Select Date Range"
+        autoHeight
+        keyboardAvoiding={false}
+        footer={
           <View style={styles.modalFooter}>
-            <Button title="Done" onPress={() => setShowDateRangeModal(false)} style={styles.modalDoneButton} />
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              <Button title="Clear" variant="secondary" onPress={clearDateRange} style={{ flex: 1 }} />
+              <Button title="Done" variant="primary" onPress={() => setShowDateRangeModal(false)} style={{ flex: 1.5 }} />
+            </View>
           </View>
+        }>
+        <Text style={styles.dateRangeLabel}>Quick Select</Text>
+        <View style={styles.quickDateOptions}>
+          {[
+            { label: "Last 7 days", days: 7 },
+            { label: "Last 30 days", days: 30 },
+            { label: "Last 3 months", days: 90 },
+            { label: "Last 6 months", days: 180 },
+            { label: "Last year", days: 365 },
+          ].map((option) => (
+            <TouchableOpacity
+              key={option.days}
+              style={styles.quickDateOption}
+              onPress={() => {
+                const endDate = new Date();
+                const startDate = new Date();
+                startDate.setDate(startDate.getDate() - option.days);
+                setDateRange(startDate, endDate);
+              }}>
+              <Text style={styles.quickDateOptionText}>{option.label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        <Text style={styles.dateRangeLabel}>Current Selection</Text>
+        <View style={styles.currentDateRange}>
+          <Text style={styles.currentDateText}>
+            {filters.startDate && filters.endDate
+              ? `${new Date(filters.startDate).toLocaleDateString()} - ${new Date(filters.endDate).toLocaleDateString()}`
+              : "No date range selected"}
+          </Text>
         </View>
       </Modal>
     </Screen>

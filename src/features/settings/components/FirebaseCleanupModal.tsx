@@ -29,6 +29,7 @@ export const FirebaseCleanupModal: React.FC<FirebaseCleanupModalProps> = ({
 
   return (
     <Modal visible={visible} onClose={onClose} title="Firebase Data Cleanup">
+      {/* unslop-anything-ignore unvirtualized-list -- bounded Firestore collection summary and max 3 errors */}
       <ScrollView
         style={{ paddingHorizontal: spacing.lg }}
         showsVerticalScrollIndicator={false}>
@@ -96,8 +97,8 @@ export const FirebaseCleanupModal: React.FC<FirebaseCleanupModalProps> = ({
               typography.label,
               { color: colors.onSurfaceVariant, marginLeft: spacing.sm },
             ]}>
-            Remove duplicates, orphaned records, and unused fields. ⚠️ This
-            cannot be undone!
+            Remove duplicates, orphaned records, and unused fields. This cannot
+            be undone.
           </Text>
         </View>
 

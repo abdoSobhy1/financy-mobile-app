@@ -4,9 +4,8 @@ import { styles } from "./TransactionFilterModals.styles";
 import React from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { CustomDatePicker } from "../../../shared/ui/CustomDatePicker";
-import { LinearGradient } from "expo-linear-gradient";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { Modal } from "../../../shared/ui";
+import { Button, Modal } from "../../../shared/ui";
 import { WalletAccount } from "../../../shared/types";
 export type FilterPeriod =
   | "all"
@@ -151,36 +150,14 @@ export const CustomDateRangeModal: React.FC<CustomDateRangeModalProps> = ({
         </View>
       </View>
 
-      <TouchableOpacity
-        style={{ height: 54, borderRadius: 27, overflow: "hidden" }}
+      <Button
+        title="Apply"
+        variant="primary"
+        size="large"
+        icon="checkmark"
         onPress={onApply}
-        activeOpacity={0.85}>
-        <LinearGradient
-          colors={[colors.primary, colors.primaryContainer]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 0 }}
-          style={{
-            flex: 1,
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 8,
-          }}>
-          <Ionicons
-            name="checkmark"
-            size={20}
-            color={colors.onPrimaryContainer}
-          />
-          <Text
-            style={{
-              fontSize: 16,
-              fontWeight: "700",
-              color: colors.onPrimaryContainer,
-            }}>
-            Apply
-          </Text>
-        </LinearGradient>
-      </TouchableOpacity>
+        fullWidth
+      />
     </Modal>
   );
 };

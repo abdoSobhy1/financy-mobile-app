@@ -1,9 +1,10 @@
 import { styles } from "./TransactionFilterModals.styles";
 import type { TransactionFilterModalController } from "../hooks/useTransactionFilterModal";
 
-import { View, Text, TouchableOpacity } from "react-native";
+import { View } from "react-native";
 
-import { useAppTheme, type AppTheme } from "../../../shared/theme/ThemeProvider";
+import type { AppTheme } from "../../../shared/theme/ThemeProvider";
+import { GlassChip } from "../../../shared/ui";
 
 import { WalletAccount } from "../../../shared/types";
 export type FilterPeriod =
@@ -49,7 +50,7 @@ interface TransactionDatePresetsProps {
   colors: AppTheme["colors"];
   onFilterPeriodChange: (period: FilterPeriod) => void;
 }
-export function TransactionDatePresets({ DATE_OPTIONS, filterPeriod, colors, onFilterPeriodChange }: TransactionDatePresetsProps) {
+export function TransactionDatePresets({ DATE_OPTIONS, filterPeriod, onFilterPeriodChange }: TransactionDatePresetsProps) {
   return (<View style={styles.chipRow}>
     {DATE_OPTIONS.map((item) => {
       const isActive =
@@ -59,34 +60,12 @@ export function TransactionDatePresets({ DATE_OPTIONS, filterPeriod, colors, onF
         (item.value === "Year" && filterPeriod === "year");
 
       return (
-        <TouchableOpacity
+        <GlassChip
           key={item.value}
-          style={[
-            styles.chip,
-            {
-              backgroundColor: isActive
-                ? colors.primaryContainer
-                : colors.surfaceVariant,
-              borderColor: isActive
-                ? colors.primary
-                : "transparent",
-            },
-          ]}
+          label={item.label}
+          selected={isActive}
           onPress={() => onFilterPeriodChange(item.value as FilterPeriod)}
-          activeOpacity={0.8}>
-          <Text
-            style={[
-              styles.chipText,
-              {
-                color: isActive
-                  ? colors.onPrimaryContainer
-                  : colors.onSurfaceVariant,
-                fontWeight: isActive ? "700" : "600",
-              },
-            ]}>
-            {item.label}
-          </Text>
-        </TouchableOpacity>
+        />
       );
     })}
   </View>);

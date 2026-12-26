@@ -28,9 +28,4 @@ export const styles = StyleSheet.create({
     borderWidth: 1,
     gap: 6,
   },
-  categoryDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
 });

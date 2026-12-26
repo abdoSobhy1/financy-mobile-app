@@ -45,29 +45,18 @@ export const styles = StyleSheet.create({
   // ── Debt Info Hero ─────────────────────────────────
   debtInfoCard: {
     borderRadius: 20,
-    padding: 22,
+    padding: 20,
     overflow: "hidden",
     position: "relative",
     marginBottom: 20,
   },
-  decorCircle: {
-    position: "absolute",
-    borderRadius: 999,
-    backgroundColor: "rgba(255,255,255,0.07)",
-  },
-  circle1: { width: 150, height: 150, top: -45, right: -30 },
-  circle2: { width: 90, height: 90, bottom: -20, left: -15 },
   heroLabel: {
     fontSize: 13,
-    color: "rgba(255,255,255,0.55)",
-    letterSpacing: 0.5,
     marginBottom: 4,
   },
   heroValue: {
     fontSize: 32,
     fontWeight: "800",
-    color: "#FF6B6B",
-    letterSpacing: 0.5,
     marginBottom: 14,
   },
   heroStatsRow: {
@@ -76,16 +65,12 @@ export const styles = StyleSheet.create({
   },
   heroStat: {},
   heroStatLabel: {
-    fontSize: 11,
-    color: "rgba(255,255,255,0.45)",
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
+    fontSize: 12,
     marginBottom: 2,
   },
   heroStatValue: {
     fontSize: 15,
     fontWeight: "700",
-    color: "#fff",
   },
 
   // ── Sections ───────────────────────────────────────
@@ -93,9 +78,6 @@ export const styles = StyleSheet.create({
   sectionLabel: {
     fontSize: 13,
     fontWeight: "600",
-    color: "#000000",
-    letterSpacing: 0.5,
-    textTransform: "uppercase",
     marginBottom: 10,
   },
 
@@ -178,15 +160,9 @@ export const styles = StyleSheet.create({
     gap: 6,
     marginBottom: 8,
   },
-  splitDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
   splitLabel: {
     fontSize: 12,
     fontWeight: "600",
-    color: "#000000",
   },
   splitInputWrap: {
     backgroundColor: "rgba(0,0,0,0.2)",

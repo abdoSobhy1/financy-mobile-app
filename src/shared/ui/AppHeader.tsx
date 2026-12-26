@@ -1,31 +1,33 @@
 import React from "react";
-import { View, Text, StyleSheet, ViewStyle } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import { View, Text, StyleSheet, StyleProp, ViewStyle } from "react-native";
 import { useNavigation } from "@react-navigation/native";
 import { useAppTheme } from "../theme/ThemeProvider";
-import { AnimatedPressable } from "./AnimatedPressable";
+import { IconChip } from "./IconChip";
 
 export interface AppHeaderProps {
   title: string;
   subtitle?: string;
+  leading?: React.ReactNode;
   showBack?: boolean;
   onBackPress?: () => void;
   showSettings?: boolean;
   rightAction?: React.ReactNode;
-  style?: ViewStyle;
+  style?: StyleProp<ViewStyle>;
 }
 
 export const AppHeader: React.FC<AppHeaderProps> = ({
   title,
   subtitle,
+  leading,
   showBack = false,
   onBackPress,
   showSettings = true,
   rightAction,
   style,
 }) => {
-  const { colors, spacing, typography } = useAppTheme();
+  const { colors, spacing, typography, resolveFontFamily } = useAppTheme();
   const navigation = useNavigation<any>();
+  const isArabicTitle = /[\u0600-\u06FF]/.test(title);
 
   const handleBack = () => {
     if (onBackPress) {
@@ -47,29 +49,43 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     <View style={[styles.container, { paddingHorizontal: spacing.lg }, style]}>
       <View style={styles.leftContainer}>
         {showBack && (
-          <AnimatedPressable
-            scaleTo={0.96}
-            haptic="tick"
+          <IconChip
+            variant="glass"
+            shape="circle"
+            size={40}
+            iconName="chevron-back"
+            iconSize={20}
+            accessibilityLabel="Go back"
+            onPress={handleBack}
             style={styles.backButton}
-            onPress={handleBack}>
-            <Ionicons name="arrow-back" size={24} color={colors.onBackground} />
-          </AnimatedPressable>
+          />
         )}
-        <View>
+        {leading && <View style={styles.leadingWrap}>{leading}</View>}
+        <View style={styles.titleContainer}>
           <Text
+            accessibilityRole="header"
+            numberOfLines={1}
             style={[
               typography.h2,
               styles.title,
-              { color: colors.onBackground },
+              {
+                color: colors.onBackground,
+                fontFamily: resolveFontFamily(title, "bold"),
+                letterSpacing: isArabicTitle ? 0 : -0.3,
+              },
             ]}>
             {title}
           </Text>
           {subtitle && (
             <Text
+              numberOfLines={1}
               style={[
                 typography.bodySmall,
                 styles.subtitle,
-                { color: colors.onSurfaceVariant },
+                {
+                  color: colors.onSurfaceVariant,
+                  fontFamily: resolveFontFamily(subtitle, "regular"),
+                },
               ]}>
               {subtitle}
             </Text>
@@ -81,17 +97,15 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
         {rightAction ? (
           rightAction
         ) : showSettings ? (
-          <AnimatedPressable
-            scaleTo={0.96}
-            haptic="tick"
-            style={styles.settingsButton}
-            onPress={handleSettingsPress}>
-            <Ionicons
-              name="settings-outline"
-              size={24}
-              color={colors.onBackground}
-            />
-          </AnimatedPressable>
+          <IconChip
+            variant="glass"
+            shape="circle"
+            size={40}
+            iconName="settings-outline"
+            iconSize={20}
+            accessibilityLabel="Settings"
+            onPress={handleSettingsPress}
+          />
         ) : null}
       </View>
     </View>
@@ -112,16 +126,16 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   backButton: {
-    width: 40,
-    height: 40,
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 8,
-    marginLeft: -8,
+    marginRight: 10,
+  },
+  leadingWrap: {
+    marginRight: 10,
+  },
+  titleContainer: {
+    flex: 1,
   },
   title: {
-    fontSize: 26,
-    letterSpacing: -0.5,
+    fontSize: 24,
   },
   subtitle: {
     fontSize: 13,
@@ -130,12 +144,7 @@ const styles = StyleSheet.create({
   rightContainer: {
     flexDirection: "row",
     alignItems: "center",
-  },
-  settingsButton: {
-    width: 42,
-    height: 42,
-    alignItems: "center",
-    justifyContent: "center",
+    gap: 8,
   },
 });
 

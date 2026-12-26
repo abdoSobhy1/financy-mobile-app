@@ -5,6 +5,7 @@ import { View, Text, StyleSheet, TouchableOpacity, SafeAreaView, StatusBar } fro
 import { Ionicons } from "@expo/vector-icons";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { AmbientGlowBackground, IconChip } from "../../../shared/ui";
 import Animated from "react-native-reanimated";
 
 export const VoiceInputScreen: React.FC = () => {
@@ -17,19 +18,25 @@ export const VoiceInputScreen: React.FC = () => {
     handleContentPress,
     ringAnimStyle
   } = useVoiceInputScreen();
-  const { colors, typography, isDark } = useAppTheme();
+  const { colors, glow, typography, isDark } = useAppTheme();
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
+    <View style={[styles.container, { backgroundColor: colors.background }]}>
+      <AmbientGlowBackground variant="hero" />
+      <StatusBar barStyle={isDark ? "light-content" : "dark-content"} backgroundColor="transparent" translucent />
+      <SafeAreaView style={{ flex: 1 }}>
 
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity
+        <IconChip
+          variant="glass"
+          shape="circle"
+          size={40}
+          iconName="close"
+          iconSize={22}
+          accessibilityLabel="Close voice input"
           onPress={handleClose}
-          style={styles.closeBtn}>
-          <Ionicons name="close" size={28} color={colors.onBackground} />
-        </TouchableOpacity>
+        />
       </View>
 
       <TouchableOpacity
@@ -38,9 +45,9 @@ export const VoiceInputScreen: React.FC = () => {
         onPress={handleContentPress}
       >
         <View style={styles.micWrapper}>
-          <Animated.View style={[styles.pulseRing, { borderColor: colors.primaryContainer, backgroundColor: colors.primaryContainer + "33" }, ringAnimStyle]} />
-          <View style={[styles.micCircle, { backgroundColor: colors.primaryContainer, shadowColor: colors.primaryContainer }]}>
-            <Ionicons name="mic" size={40} color={colors.onPrimaryContainer} />
+          <Animated.View style={[styles.pulseRing, { borderColor: glow.accentVibrant, backgroundColor: glow.accentGlowSoft }, ringAnimStyle]} />
+          <View style={[styles.micCircle, { backgroundColor: glow.accentVibrant, shadowColor: glow.accentVibrant }]}>
+            <Ionicons name="mic" size={40} color={glow.onAccentVibrant} />
           </View>
         </View>
 
@@ -89,7 +96,8 @@ export const VoiceInputScreen: React.FC = () => {
               : "Tap mic to start"}
         </Text>
       </TouchableOpacity>
-    </SafeAreaView>
+      </SafeAreaView>
+    </View>
   );
 };
 

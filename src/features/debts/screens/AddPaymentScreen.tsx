@@ -4,6 +4,7 @@ import React from "react";
 import { View, Text, TextInput, TouchableOpacity, ScrollView, KeyboardAvoidingView, Platform } from "react-native";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { AmbientGlowBackground, Button, Card, IconChip } from "../../../shared/ui";
 
 import { Ionicons } from "@expo/vector-icons";
 
@@ -28,26 +29,24 @@ const AddPaymentScreen: React.FC = () => {
     handleSubmit,
     handleQuickAmount
   } = useAddPaymentScreen();
-  const { colors, typography, spacing, radius, currencySymbol } = useAppTheme();
+  const { colors, glass, glow, typography, spacing, radius, currencySymbol } = useAppTheme();
 
   return (
     <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1, backgroundColor: colors.background }}>
+      <AmbientGlowBackground variant="minimal" />
       {/* Top Bar */}
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20, paddingTop: 10, paddingBottom: 10 }}>
-        <TouchableOpacity
-          style={{
-            width: 40,
-            height: 40,
-            borderRadius: 20,
-            justifyContent: "center",
-            alignItems: "center",
-            backgroundColor: colors.surfaceVariant,
-          }}
-          onPress={() => navigation.goBack()}>
-          <Ionicons name="close" size={24} color={colors.onSurfaceVariant} />
-        </TouchableOpacity>
+        <IconChip
+          variant="glass"
+          shape="circle"
+          size={40}
+          iconName="close"
+          iconSize={22}
+          accessibilityLabel="Close"
+          onPress={() => navigation.goBack()}
+        />
         <View style={{ alignItems: "center" }}>
-          <Text style={[typography.h3, { color: colors.onBackground }]}>Record Payment</Text>
+          <Text accessibilityRole="header" style={[typography.h3, { color: colors.onBackground }]}>Record payment</Text>
           {debtName ? (
             <Text style={[typography.bodySmall, { color: colors.onSurfaceVariant, marginTop: 2 }]}>{debtName}</Text>
           ) : null}
@@ -58,41 +57,42 @@ const AddPaymentScreen: React.FC = () => {
       <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 100 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
 
         {/* ── Debt Info Hero ─────────────────────── */}
-        <View
-          style={[styles.debtInfoCard, { backgroundColor: colors.primaryContainer }]}>
-          <View style={[styles.decorCircle, styles.circle1]} />
-          <View style={[styles.decorCircle, styles.circle2]} />
-
-          <Text style={[styles.heroLabel, { color: colors.onPrimaryContainer, opacity: 0.8 }]}>Current Balance</Text>
-          <Text style={[styles.heroValue, { color: colors.error }]}>
+        <Card
+          variant="glass"
+          padding="large"
+          borderRadius={24}
+          style={{ marginBottom: spacing.lg }}>
+          <Text style={[styles.heroLabel, { color: colors.onSurfaceVariant }]}>Current balance</Text>
+          <Text style={[styles.heroValue, { color: glass.negativeText }]}>
             {formatCurrency(currentBalance)}
           </Text>
           <View style={styles.heroStatsRow}>
             {!!minimumPayment && (
               <View style={styles.heroStat}>
-                <Text style={[styles.heroStatLabel, { color: colors.onPrimaryContainer, opacity: 0.7 }]}>Min. Payment</Text>
-                <Text style={[styles.heroStatValue, { color: colors.onPrimaryContainer }]}>
+                <Text style={[styles.heroStatLabel, { color: colors.onSurfaceVariant }]}>Min. payment</Text>
+                <Text style={[styles.heroStatValue, { color: colors.onBackground }]}>
                   {formatCurrency(minimumPayment)}
                 </Text>
               </View>
             )}
             {!!interestRate && (
               <View style={styles.heroStat}>
-                <Text style={[styles.heroStatLabel, { color: colors.onPrimaryContainer, opacity: 0.7 }]}>Interest Rate</Text>
-                <Text style={[styles.heroStatValue, { color: colors.tertiary }]}>
+                <Text style={[styles.heroStatLabel, { color: colors.onSurfaceVariant }]}>Interest rate</Text>
+                <Text style={[styles.heroStatValue, { color: glass.positiveText }]}>
                   {interestRate}% APR
                 </Text>
               </View>
             )}
           </View>
-        </View>
+        </Card>
 
         {/* ── Quick Amounts ──────────────────────── */}
         <View style={styles.section}>
-          <Text style={[styles.sectionLabel, { color: colors.primary }]}>Quick Amounts</Text>
+          <Text style={[styles.sectionLabel, { color: colors.onSurfaceVariant }]}>Quick amounts</Text>
           <View style={styles.quickRow}>
             {!!minimumPayment && (
               <TouchableOpacity
+                accessibilityRole="button"
                 style={[styles.quickChip, { backgroundColor: colors.surfaceVariant, borderColor: colors.outlineVariant }]}
                 onPress={() =>
                   setPaymentData((prev) => ({
@@ -103,32 +103,37 @@ const AddPaymentScreen: React.FC = () => {
                   }))
                 }>
                 <Text style={[styles.quickChipLabel, { color: colors.onSurfaceVariant }]}>Minimum</Text>
-                <Text style={[styles.quickChipValue, { color: colors.onSurfaceVariant, opacity: 0.7 }]}>
+                <Text style={[styles.quickChipValue, { color: colors.onSurfaceVariant, opacity: 0.8 }]}>
                   {formatCurrency(minimumPayment)}
                 </Text>
               </TouchableOpacity>
             )}
             <TouchableOpacity
+              accessibilityRole="button"
               style={[styles.quickChip, { backgroundColor: colors.surfaceVariant, borderColor: colors.outlineVariant }]}
               onPress={() => handleQuickAmount(0.25)}>
+              {/* unslop-anything-ignore invented-stat -- quick payment preset button */}
               <Text style={[styles.quickChipLabel, { color: colors.onSurfaceVariant }]}>25%</Text>
-              <Text style={[styles.quickChipValue, { color: colors.onSurfaceVariant, opacity: 0.7 }]}>
+              <Text style={[styles.quickChipValue, { color: colors.onSurfaceVariant, opacity: 0.8 }]}>
                 {formatCurrency(currentBalance * 0.25)}
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
+              accessibilityRole="button"
               style={[styles.quickChip, { backgroundColor: colors.surfaceVariant, borderColor: colors.outlineVariant }]}
               onPress={() => handleQuickAmount(0.5)}>
+              {/* unslop-anything-ignore invented-stat -- quick payment preset button */}
               <Text style={[styles.quickChipLabel, { color: colors.onSurfaceVariant }]}>50%</Text>
-              <Text style={[styles.quickChipValue, { color: colors.onSurfaceVariant, opacity: 0.7 }]}>
+              <Text style={[styles.quickChipValue, { color: colors.onSurfaceVariant, opacity: 0.8 }]}>
                 {formatCurrency(currentBalance * 0.5)}
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
+              accessibilityRole="button"
               style={[styles.quickChip, { backgroundColor: colors.tertiaryContainer, borderColor: colors.tertiary }]}
               onPress={() => handleQuickAmount(1.0)}>
               <Text style={[styles.quickChipLabel, { color: colors.onTertiaryContainer }]}>
-                Pay Off
+                Pay off
               </Text>
               <Text style={[styles.quickChipValue, { color: colors.onTertiaryContainer }]}>
                 {formatCurrency(currentBalance)}
@@ -167,21 +172,19 @@ const AddPaymentScreen: React.FC = () => {
 
         {/* ── Breakdown ──────────────────────────── */}
         <View style={styles.section}>
-          <Text style={[styles.sectionLabel, { color: colors.primary }]}>Payment Breakdown</Text>
+          <Text style={[styles.sectionLabel, { color: colors.onSurfaceVariant }]}>Payment breakdown</Text>
           <View style={styles.splitRow}>
             <View style={[styles.splitCard, { backgroundColor: colors.surfaceVariant, borderColor: colors.outlineVariant }]}>
               <View style={styles.splitHeader}>
-                <View
-                  style={[styles.splitDot, { backgroundColor: colors.tertiary }]}
-                />
                 <Text style={[styles.splitLabel, { color: colors.onSurfaceVariant }]}>Principal</Text>
               </View>
               <View style={[styles.splitInputWrap, { backgroundColor: colors.surface }]}>
                 <TextInput
                   ref={principalRef}
+                  accessibilityLabel="Principal amount"
                   style={[styles.splitInput, { color: colors.onSurface }]}
                   placeholder="0.00"
-                  placeholderTextColor="rgba(128,128,128,0.5)"
+                  placeholderTextColor={colors.onSurfaceVariant}
                   value={paymentData.principal}
                   onChangeText={(text) => {
                     if (errors.split) setErrors((prev) => ({ ...prev, split: "" }));
@@ -197,17 +200,15 @@ const AddPaymentScreen: React.FC = () => {
 
             <View style={[styles.splitCard, { backgroundColor: colors.surfaceVariant, borderColor: colors.outlineVariant }]}>
               <View style={styles.splitHeader}>
-                <View
-                  style={[styles.splitDot, { backgroundColor: colors.tertiary }]}
-                />
                 <Text style={[styles.splitLabel, { color: colors.onSurfaceVariant }]}>Interest</Text>
               </View>
               <View style={[styles.splitInputWrap, { backgroundColor: colors.surface }]}>
                 <TextInput
                   ref={interestRef}
+                  accessibilityLabel="Interest amount"
                   style={[styles.splitInput, { color: colors.onSurface }]}
                   placeholder="0.00"
-                  placeholderTextColor="rgba(128,128,128,0.5)"
+                  placeholderTextColor={colors.onSurfaceVariant}
                   value={paymentData.interest}
                   onChangeText={(text) => {
                     if (errors.split) setErrors((prev) => ({ ...prev, split: "" }));
@@ -238,7 +239,7 @@ const AddPaymentScreen: React.FC = () => {
         {/* ── Note ───────────────────────────────── */}
         <View style={{ marginBottom: spacing.xl }}>
           <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: spacing.xs, marginLeft: spacing.sm }]}>Notes (Optional)</Text>
-          <View style={{ borderWidth: 1, borderColor: "rgba(255,255,255,0.05)", backgroundColor: colors.surfaceVariant, borderRadius: radius.lg }}>
+          <View style={{ borderWidth: 1, borderColor: glass.border, backgroundColor: colors.surfaceVariant, borderRadius: radius.lg }}>
             <TextInput
               ref={noteRef}
               style={[typography.bodyMedium, { color: colors.onBackground, padding: spacing.md, textAlign: "center", minHeight: 80 }]}
@@ -256,16 +257,14 @@ const AddPaymentScreen: React.FC = () => {
       </ScrollView>
 
       {/* Footer */}
-      <View style={{ padding: 20, paddingTop: 10, paddingBottom: Platform.OS === "ios" ? 34 : 24, backgroundColor: colors.background, borderTopWidth: 1, borderColor: colors.outlineVariant }}>
-        <TouchableOpacity
-          style={{ backgroundColor: colors.primaryContainer, paddingVertical: 16, borderRadius: radius.pill, alignItems: "center", opacity: loading ? 0.7 : 1 }}
+      <View style={{ padding: 20, paddingTop: 10, paddingBottom: Platform.OS === "ios" ? 34 : 24, backgroundColor: "transparent", borderTopWidth: 1, borderColor: glass.border }}>
+        <Button
+          title={loading ? "Recording..." : "Record Payment"}
           onPress={handleSubmit}
-          disabled={loading}
-        >
-          <Text style={[typography.bodyLarge, { color: colors.onPrimaryContainer, fontWeight: "700" }]}>
-            {loading ? "Recording..." : "Record Payment"}
-          </Text>
-        </TouchableOpacity>
+          loading={loading}
+          size="large"
+          fullWidth
+        />
       </View>
     </KeyboardAvoidingView>
   );

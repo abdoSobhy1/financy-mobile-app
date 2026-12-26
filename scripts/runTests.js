@@ -164,6 +164,10 @@ Module._load = function (request, parent, isMain) {
       return {
         Canvas: () => null,
         Circle: () => null,
+        Fill: () => null,
+        FractalNoise: () => null,
+        Group: ({ children }) => children || null,
+        Rect: () => null,
         RoundedRect: () => null,
         RadialGradient: () => null,
         Shader: () => null,
@@ -225,4 +229,5 @@ require("../tests/unit/toastQueue.test.ts");
 require("../tests/unit/toastHosts.test.ts");
 require("../tests/unit/importExportDataAlignment.test.ts");
 require("../tests/unit/budgetAlertsDailyGate.test.ts");
+require("../tests/unit/accentGlowTokens.test.ts");
 }

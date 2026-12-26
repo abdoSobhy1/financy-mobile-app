@@ -28,7 +28,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { BlurTargetView } from "expo-blur";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { AnimatedPressable, BlurSurface } from "../../../shared/ui";
+import { AmbientGlowBackground, AnimatedPressable, BlurSurface, IconChip } from "../../../shared/ui";
+import { getNativeLiquidGlass } from "../../../shared/ui/BlurSurface";
 import { triggerHaptic, type HapticStyle } from "../../../shared/utils";
 import { CategoryCreationModal } from "../../categories/components/CategoryCreationModal";
 import { VoiceEntryEditorModal } from "../../voice/components/VoiceEntryEditorModal";
@@ -130,7 +131,7 @@ export const AiChatScreen: React.FC = () => {
   } = useAiChatScreen();
 
   const insets = useSafeAreaInsets();
-  const { colors, isDark } = useAppTheme();
+  const { colors, glass, glow, isDark } = useAppTheme();
   const { width: screenWidth } = useWindowDimensions();
   const listRef = useRef<FlatList<any>>(null);
   const chatFeedBlurRef = useRef<View | null>(null);
@@ -307,7 +308,8 @@ export const AiChatScreen: React.FC = () => {
   const isArabicReply = language === "ar";
   const canSend = inputText.trim().length > 0 && !isSending && !isRecording;
 
-  const drawerBackdropBg = isDark ? "#000000" : colors.surfaceVariant;
+  const drawerBackdropBg = isDark ? colors.background : colors.surfaceVariant;
+  const ChatBackdropTarget = getNativeLiquidGlass() ? View : BlurTargetView;
 
   return (
     <GestureDetector gesture={panGesture}>
@@ -372,53 +374,49 @@ export const AiChatScreen: React.FC = () => {
               chatInnerAnimatedStyle,
             ]}
           >
+          <AmbientGlowBackground variant="minimal" />
           <KeyboardAvoidingView
             style={{ flex: 1 }}
             behavior={Platform.OS === "ios" ? "padding" : "height"}
             keyboardVerticalOffset={0}
           >
-            {/* Normal Solid Top Header + Context Bar */}
+            {/* Header + Context Bar */}
             <View
               style={{
                 paddingTop: insets.top,
-                backgroundColor: colors.background,
               }}
             >
               <View
                 style={[
                   styles.header,
-                  { borderBottomColor: colors.outlineVariant },
+                  { borderBottomColor: glass.contentBorder },
                 ]}
               >
-                <AnimatedPressable
-                  scaleTo={0.96}
-                  haptic="tick"
-                  onPress={() => animateDrawer(true)}
-                  style={styles.headerNavBtn}
+                <IconChip
+                  variant="glass"
+                  shape="circle"
+                  size={38}
+                  iconName="menu"
+                  iconSize={20}
                   accessibilityLabel="Open recent chats drawer"
-                >
-                  <Ionicons name="menu" size={24} color={colors.onBackground} />
-                </AnimatedPressable>
+                  onPress={() => animateDrawer(true)}
+                />
 
-                <AnimatedPressable
-                  scaleTo={0.96}
-                  haptic="tick"
-                  onPress={handleGoBack}
-                  style={styles.headerNavBtn}
+                <IconChip
+                  variant="glass"
+                  shape="circle"
+                  size={38}
+                  iconName="chevron-back"
+                  iconSize={20}
                   accessibilityLabel="Go back"
-                >
-                  <Ionicons
-                    name="arrow-back"
-                    size={21}
-                    color={colors.onSurfaceVariant}
-                  />
-                </AnimatedPressable>
+                  onPress={handleGoBack}
+                />
 
                 <View style={styles.headerTitleWrap}>
                   <View style={styles.titleRow}>
-                    <Ionicons name="sparkles" size={16} color={colors.primary} />
                     <Text
                       style={[styles.headerTitle, { color: colors.onBackground }]}
+                      numberOfLines={1}
                     >
                       Financy AI
                     </Text>
@@ -430,28 +428,29 @@ export const AiChatScreen: React.FC = () => {
                     ]}
                     numberOfLines={1}
                   >
-                    {periodFilter} • Local data assistant
+                    {periodFilter} · Local assistant
                   </Text>
                 </View>
 
                 <View style={styles.headerActions}>
                   <AnimatedPressable
-                    scaleTo={0.97}
+                    scaleTo={0.96}
                     haptic="tick"
                     onPress={() => setShowModelPicker(true)}
+                    accessibilityRole="button"
                     accessibilityLabel="Switch AI model"
                     style={[
                       styles.modelChipBtn,
                       {
-                        backgroundColor: colors.surfaceVariant,
-                        borderColor: colors.outlineVariant,
+                        backgroundColor: glass.contentSurfaceElevated,
+                        borderColor: glass.specularEdge,
                       },
                     ]}
                   >
                     <Ionicons
-                      name="sparkles-outline"
+                      name="hardware-chip-outline"
                       size={13}
-                      color={colors.primary}
+                      color={glow.accentVibrant}
                     />
                     <Text
                       style={[
@@ -469,26 +468,17 @@ export const AiChatScreen: React.FC = () => {
                     />
                   </AnimatedPressable>
 
-                  <AnimatedPressable
-                    scaleTo={0.96}
-                    haptic="tick"
-                    onPress={handleNewChat}
-                    disabled={isSending || messages.length === 0}
+                  <IconChip
+                    variant="glass"
+                    shape="circle"
+                    size={38}
+                    iconName="create-outline"
+                    iconSize={18}
+                    iconColor={glow.accentVibrant}
                     accessibilityLabel="Start new chat"
-                    style={[
-                      styles.iconBtn,
-                      {
-                        backgroundColor: colors.surfaceVariant,
-                        opacity: messages.length === 0 ? 0.45 : 1,
-                      },
-                    ]}
-                  >
-                    <Ionicons
-                      name="create-outline"
-                      size={18}
-                      color={colors.primary}
-                    />
-                  </AnimatedPressable>
+                    onPress={isSending || messages.length === 0 ? undefined : handleNewChat}
+                    style={{ opacity: messages.length === 0 ? 0.45 : 1 }}
+                  />
                 </View>
               </View>
 
@@ -496,7 +486,7 @@ export const AiChatScreen: React.FC = () => {
                 style={[
                   styles.contextBar,
                   {
-                    backgroundColor: colors.surface,
+                    backgroundColor: "transparent",
                     borderBottomColor: colors.outlineVariant,
                   },
                 ]}
@@ -592,10 +582,11 @@ export const AiChatScreen: React.FC = () => {
               </View>
             </View>
 
-            {/* Chat Feed wrapped in BlurTargetView so the floating bottom composer blurs messages live */}
+            {/* Chat Feed wrapped in ChatBackdropTarget so the floating bottom composer blurs/refracts messages live */}
             <View style={{ flex: 1 }}>
-            <BlurTargetView
+            <ChatBackdropTarget
               ref={chatFeedBlurRef}
+              collapsable={false}
               style={{ flex: 1, backgroundColor: colors.background }}
             >
               <FlatList
@@ -664,7 +655,7 @@ export const AiChatScreen: React.FC = () => {
                     ]}
                   >
                     <Ionicons
-                      name="sparkles"
+                      name="chatbubble-ellipses-outline"
                       size={28}
                       color={colors.onPrimaryContainer}
                     />
@@ -681,8 +672,7 @@ export const AiChatScreen: React.FC = () => {
                     ]}
                   >
                     Ask about your finances or describe expenses to log them
-                    after your approval. Replies automatically match your
-                    language.
+                    after your approval. Replies match your language.
                   </Text>
 
                   <View style={styles.startersContainer}>
@@ -692,24 +682,24 @@ export const AiChatScreen: React.FC = () => {
                         { color: colors.onSurfaceVariant },
                       ]}
                     >
-                      SUGGESTED QUESTIONS
+                      Suggested questions
                     </Text>
                     {starterPrompts.map((prompt, idx) => (
-                      <Animated.View
+                      <View
                         key={`starter_${idx}`}
-                        entering={FadeIn.delay(idx * 40).duration(180)}
                         style={{ width: "100%" }}
                       >
                         <AnimatedPressable
                           scaleTo={0.98}
                           haptic="key"
+                          accessibilityRole="button"
                           disabled={isSending || isRecording}
                           onPress={() => sendMessage(prompt)}
                           style={[
                             styles.starterChip,
                             {
-                              backgroundColor: colors.surface,
-                              borderColor: colors.outlineVariant,
+                              backgroundColor: glass.contentSurface,
+                              borderColor: glass.contentBorder,
                             },
                           ]}
                         >
@@ -731,7 +721,7 @@ export const AiChatScreen: React.FC = () => {
                             {prompt}
                           </Text>
                         </AnimatedPressable>
-                      </Animated.View>
+                      </View>
                     ))}
                   </View>
                 </View>
@@ -746,7 +736,7 @@ export const AiChatScreen: React.FC = () => {
                       ]}
                     >
                       <Ionicons
-                        name="sparkles"
+                        name="chatbubble-ellipses-outline"
                         size={15}
                         color={colors.onPrimaryContainer}
                       />
@@ -774,7 +764,7 @@ export const AiChatScreen: React.FC = () => {
                 ) : null
               }
             />
-            </BlurTargetView>
+            </ChatBackdropTarget>
 
             {/* Floating Bottom Recording Strip + Blurred Composer Bar */}
             <View
@@ -811,7 +801,7 @@ export const AiChatScreen: React.FC = () => {
                         { color: colors.onErrorContainer },
                       ]}
                     >
-                      Recording voice note • {formatRecTime(recordingSeconds)}
+                      Recording voice note ({formatRecTime(recordingSeconds)})
                     </Text>
                     <Text
                       style={[
@@ -819,7 +809,7 @@ export const AiChatScreen: React.FC = () => {
                         { color: colors.onErrorContainer },
                       ]}
                     >
-                      Speak naturally — tap Send when done
+                      Speak naturally, then tap Send when done.
                     </Text>
                   </View>
                 </View>
@@ -838,36 +828,25 @@ export const AiChatScreen: React.FC = () => {
               </View>
             ) : null}
 
-            {/* Blurred Floating Composer Input Bar */}
-            <BlurSurface
-              target={chatFeedBlurRef}
-              targetKey="ai_chat_composer"
-              intensity={66}
-              blurReductionFactor={2}
-              overlayColor={
-                isDark ? "rgba(8, 12, 14, 0.44)" : "rgba(255, 255, 255, 0.48)"
-              }
+            {/* Floating iOS 26 Liquid Glass Capsule Composer (Apple HIG Navigation/Control Layer) */}
+            <View
+              pointerEvents="box-none"
               style={[
                 styles.composerOuter,
-                {
-                  backgroundColor: "transparent",
-                  borderTopColor: colors.outlineVariant,
-                  paddingBottom: Math.max(insets.bottom, 12),
-                },
+                { paddingBottom: Math.max(insets.bottom, 12) },
               ]}
             >
-              <View
-                style={[
-                  styles.inputWrap,
-                  {
-                    backgroundColor: isDark
-                      ? "rgba(255, 255, 255, 0.08)"
-                      : "rgba(255, 255, 255, 0.65)",
-                    borderColor: isRecording
-                      ? colors.error
-                      : colors.outlineVariant,
-                  },
-                ]}
+              <BlurSurface
+                target={chatFeedBlurRef}
+                targetKey="ai_chat_composer"
+                material="regular"
+                borderRadius={28}
+                borderWidth={1}
+                borderColor={isRecording ? colors.error : glass.specularEdge}
+                sensorHighlight={true}
+                specularHighlight={true}
+                style={styles.composerCapsule}
+                contentStyle={styles.inputWrap}
               >
                 <TouchableOpacity
                   onPress={handleToggleVoiceRecording}
@@ -883,14 +862,16 @@ export const AiChatScreen: React.FC = () => {
                     {
                       backgroundColor: isRecording
                         ? colors.error
-                        : colors.surfaceVariant,
+                        : isDark
+                          ? "rgba(255, 255, 255, 0.12)"
+                          : "rgba(15, 23, 42, 0.07)",
                     },
                   ]}
                 >
                   <Ionicons
                     name={isRecording ? "stop" : "mic-outline"}
                     size={19}
-                    color={isRecording ? colors.onError : colors.primary}
+                    color={isRecording ? colors.onError : glow.accentVibrant}
                   />
                 </TouchableOpacity>
 
@@ -929,14 +910,14 @@ export const AiChatScreen: React.FC = () => {
                     style={[
                       styles.sendButton,
                       {
-                        backgroundColor: colors.primaryContainer,
+                        backgroundColor: glow.accentGlowSoft,
                       },
                     ]}
                   >
                     <Ionicons
                       name="radio-outline"
                       size={20}
-                      color={colors.primary}
+                      color={glow.accentVibrant}
                     />
                   </TouchableOpacity>
                 ) : (
@@ -952,8 +933,10 @@ export const AiChatScreen: React.FC = () => {
                       {
                         backgroundColor:
                           canSend || isRecording
-                            ? colors.primary
-                            : colors.surfaceVariant,
+                            ? glow.accentVibrant
+                            : isDark
+                              ? "rgba(255, 255, 255, 0.10)"
+                              : "rgba(15, 23, 42, 0.06)",
                       },
                     ]}
                   >
@@ -962,14 +945,14 @@ export const AiChatScreen: React.FC = () => {
                       size={20}
                       color={
                         canSend || isRecording
-                          ? colors.onPrimary
+                          ? glow.onAccentVibrant
                           : colors.onSurfaceVariant
                       }
                     />
                   </TouchableOpacity>
                 )}
-              </View>
-            </BlurSurface>
+              </BlurSurface>
+            </View>
             </View>
             </View>
           </KeyboardAvoidingView>
@@ -1265,7 +1248,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   recordingDot: {
-    width: 10,
+    width: 10, // unslop-anything-ignore status-dot -- active recording indicator paired with timer text
     height: 10,
     borderRadius: 5,
   },
@@ -1287,18 +1270,21 @@ const styles = StyleSheet.create({
   },
   composerOuter: {
     paddingHorizontal: 12,
-    paddingTop: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 6,
+  },
+  composerCapsule: {
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.2,
+    shadowRadius: 18,
   },
   inputWrap: {
     flexDirection: "row",
     alignItems: "center",
-    borderRadius: 26,
-    borderWidth: 1,
     paddingHorizontal: 6,
     paddingVertical: 5,
     gap: 6,
-    minHeight: 48,
+    minHeight: 50,
   },
   micButton: {
     width: 38,

@@ -26,6 +26,11 @@ import { OcrReceiptResult } from "../../receipts/services/ocrService";
 import { prefetchOcrQuota } from "../../receipts/services/ocrRateLimitService";
 import { useIsOwner } from "../../auth/hooks/useIsOwner";
 import { hasCustomAIApiKey } from "../../../infrastructure/ai/aiConfigService";
+import { useLiveVoice } from "../../analysis/providers/LiveVoiceProvider";
+import {
+  DEFAULT_AI_VOICE_NAME,
+  getSelectedVoiceName,
+} from "../../analysis/services/aiVoiceService";
 import { computeDashboardMetrics, QuickAddSlot } from "../model/dashboardMetrics";
 
 type DashboardNavigationProp = StackNavigationProp<any, "Dashboard">;
@@ -104,9 +109,40 @@ export function useDashboardScreen() {
   }, []);
 
   const showAiChat = isOwner || hasCustomAiKey;
+  const liveVoice = useLiveVoice();
+
   const handleOpenAiChat = useCallback(() => {
     navigation.navigate("AiChat", { initialPeriod: "This Month" });
   }, [navigation]);
+
+  const handleOpenLiveVoice = useCallback(async () => {
+    if (liveVoice.isActive) {
+      liveVoice.expandLiveSession();
+      return;
+    }
+    if (!showAiChat) {
+      showInfo("Configure an AI API key in Settings to use Live Voice.");
+      return;
+    }
+    if (!liveVoice.isSupported) {
+      navigation.navigate("AiChat", { initialPeriod: "This Month" });
+      return;
+    }
+    try {
+      const savedVoice = await getSelectedVoiceName().catch(
+        () => DEFAULT_AI_VOICE_NAME,
+      );
+      await liveVoice.startLiveSession({
+        voiceName: savedVoice || DEFAULT_AI_VOICE_NAME,
+        language: "ar",
+        periodFilter: "This Month",
+        includeSecretVaults: false,
+      });
+    } catch (error) {
+      console.error("[DashboardScreen] Failed to start Live Voice:", error);
+      showError("Could not start AI Live Voice session.");
+    }
+  }, [liveVoice, navigation, showAiChat, showError, showInfo]);
 
   // Reactive derived state from Redux + Wallets + Billing Period
   const allTransactions = useMemo(
@@ -487,6 +523,8 @@ export function useDashboardScreen() {
     openAddWalletModal,
     handleCreateWalletSubmit,
     handleOpenTransferModal,
+    handleOpenLiveVoice,
+    isLiveVoiceActive: liveVoice.isActive,
     showAiChat,
     handleOpenAiChat,
     SCREEN_WIDTH,

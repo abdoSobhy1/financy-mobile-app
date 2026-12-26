@@ -11,11 +11,11 @@ import { Ionicons } from "@expo/vector-icons";
 
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { CustomDatePicker, CustomKeypad } from "../../../shared/ui";
+import { AmbientGlowBackground, Button, CustomDatePicker, CustomKeypad, IconChip } from "../../../shared/ui";
 import { CategoryCreationModal } from "../../categories/components/CategoryCreationModal";
 
 export const AddTransactionScreen: React.FC = () => {
-  const { colors, spacing, typography } = useAppTheme();
+  const { colors, glow, spacing, typography } = useAppTheme();
   const form = useAddTransactionScreen();
   const {
     navigation,
@@ -48,9 +48,9 @@ export const AddTransactionScreen: React.FC = () => {
   } = form;
 
   return (
-    <SafeAreaView
-      style={{ flex: 1, backgroundColor: colors.background }}
-      edges={["top", "bottom"]}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+      <AmbientGlowBackground variant="minimal" />
+      <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom"]}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : undefined}>
@@ -62,17 +62,18 @@ export const AddTransactionScreen: React.FC = () => {
           }}
           accessible={false}>
           <View style={styles.topBar}>
-            <TouchableOpacity
-              style={[
-                styles.iconButton,
-                { backgroundColor: colors.surfaceVariant },
-              ]}
+            <IconChip
+              variant="glass"
+              shape="circle"
+              size={40}
+              iconName="close"
+              iconSize={22}
+              accessibilityLabel="Close"
               onPress={() => {
                 if (showKeypad) setShowKeypad(false);
                 navigation.goBack();
-              }}>
-              <Ionicons name="close" size={24} color={colors.onSurfaceVariant} />
-            </TouchableOpacity>
+              }}
+            />
             <Text style={[styles.title, { color: colors.onBackground }]}>
               {editTransaction ? "Edit Transaction" : "New Transaction"}
             </Text>
@@ -111,34 +112,25 @@ export const AddTransactionScreen: React.FC = () => {
           </TouchableWithoutFeedback>
 
           {/* Action Button at bottom */}
-          <TouchableOpacity
-            style={[
-              styles.submitButton,
-              {
-                backgroundColor: colors.primaryContainer,
-                opacity: loading ? 0.7 : 1,
-                marginTop: spacing.md,
-              },
-            ]}
-            onPress={() => {
-              if (showKeypad) setShowKeypad(false);
-              handleSave();
-            }}
-            disabled={loading}>
-            <Text
-              style={[
-                typography.bodyLarge,
-                { color: colors.onPrimaryContainer, fontWeight: "700" },
-              ]}>
-              {loading
+          <Button
+            title={
+              loading
                 ? "Saving..."
                 : editTransaction
                   ? "Update Transaction"
                   : type === "transfer"
                     ? "Confirm Transfer"
-                    : "Create Transaction"}
-            </Text>
-          </TouchableOpacity>
+                    : "Create Transaction"
+            }
+            onPress={() => {
+              if (showKeypad) setShowKeypad(false);
+              handleSave();
+            }}
+            loading={loading}
+            size="large"
+            fullWidth
+            style={{ marginTop: spacing.md }}
+          />
         </ScrollView>
 
         {isKeypadMounted && (
@@ -184,7 +176,8 @@ export const AddTransactionScreen: React.FC = () => {
           type={type === "income" ? "income" : "expense"}
         />
       </KeyboardAvoidingView>
-    </SafeAreaView>
+      </SafeAreaView>
+    </View>
   );
 };
 

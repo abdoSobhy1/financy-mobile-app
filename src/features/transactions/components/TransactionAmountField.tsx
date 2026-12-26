@@ -132,7 +132,8 @@ export function TransactionAmountField({
             multiline={false}
             selectTextOnFocus={false}
             contextMenuHidden={true}
-            allowFontScaling={false}
+            accessibilityLabel="Transaction amount"
+            maxFontSizeMultiplier={1.4}
             scrollEnabled={true}
             style={[
               styles.amountValue,
@@ -182,9 +183,9 @@ export function TransactionAmountField({
           ]}>
           {showKeypad
             ? amountStr
-              ? "Tap anywhere in the number to move cursor • Done below"
-              : "Tap outside to dismiss • or use Done below"
-            : "Tap amount to open calculator keypad"}
+              ? "Tap the number to move the cursor."
+              : "Enter an amount or math expression."
+            : "Tap to edit amount."}
         </Text>
       )}
       {formErrors.amount ? (

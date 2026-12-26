@@ -13,7 +13,6 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { LinearGradient } from "expo-linear-gradient";
 import { useAppTheme } from "../theme/ThemeProvider";
 
 // Enable LayoutAnimation on Android
@@ -159,58 +158,34 @@ export const ErrorFallbackView: React.FC<ErrorBoundaryFallbackProps> = ({
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.centerCardContainer}>
-          {/* Hero Visual Icon with Ambient Glow */}
+          {/* Hero Visual Icon */}
           <View style={styles.heroSection}>
             <View
               style={[
-                styles.heroGlowOuter,
+                styles.heroBadgeInner,
                 {
                   backgroundColor: colors.errorContainer,
-                  borderColor: isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(239, 68, 68, 0.15)",
+                  marginBottom: 16,
                 },
               ]}
             >
-              <LinearGradient
-                colors={
-                  isDark
-                    ? [colors.error + "40", colors.error + "15"]
-                    : [colors.errorContainer, colors.surface]
-                }
-                style={styles.heroBadgeInner}
-              >
-                <Ionicons
-                  name="alert-circle-outline"
-                  size={42}
-                  color={colors.error}
-                />
-              </LinearGradient>
-            </View>
-
-            {/* Pill Badge Tag */}
-            <View
-              style={[
-                styles.statusPill,
-                {
-                  backgroundColor: colors.errorContainer,
-                  borderColor: isDark ? "rgba(255, 118, 117, 0.3)" : "rgba(239, 68, 68, 0.25)",
-                },
-              ]}
-            >
-              <View style={[styles.statusDot, { backgroundColor: colors.error }]} />
-              <Text style={[styles.statusPillText, { color: colors.error }]}>
-                Application Issue
-              </Text>
+              <Ionicons
+                name="alert-circle-outline"
+                size={36}
+                color={colors.onErrorContainer}
+              />
             </View>
 
             {/* Main Headline */}
             <Text
+              accessibilityRole="header"
               style={[
                 typography.h2,
                 styles.headline,
                 { color: colors.onBackground },
               ]}
             >
-              Something went wrong
+              This screen hit an error
             </Text>
 
             {/* Reassuring Subtitle */}
@@ -221,12 +196,12 @@ export const ErrorFallbackView: React.FC<ErrorBoundaryFallbackProps> = ({
                 { color: colors.onSurfaceVariant },
               ]}
             >
-              An unexpected error interrupted this view. Your transactions, budgets,
-              and financial data remain safely preserved in your database.
+              Your transactions, budgets, and wallets are saved locally. Reload the
+              screen to continue, or share the error details below.
             </Text>
           </View>
 
-          {/* Elevated Error Summary Card */}
+          {/* Error Summary Card */}
           <View
             style={[
               styles.errorCard,
@@ -248,7 +223,7 @@ export const ErrorFallbackView: React.FC<ErrorBoundaryFallbackProps> = ({
                     { color: colors.error },
                   ]}
                 >
-                  Error Details
+                  Error details
                 </Text>
               </View>
 
@@ -291,7 +266,7 @@ export const ErrorFallbackView: React.FC<ErrorBoundaryFallbackProps> = ({
                   { color: colors.onSurface },
                 ]}
               >
-                {error?.message || "An unexpected error occurred during execution."}
+                {error?.message || "No error message was provided by the runtime."}
               </Text>
             </View>
           </View>
@@ -299,6 +274,9 @@ export const ErrorFallbackView: React.FC<ErrorBoundaryFallbackProps> = ({
           {/* Expandable Technical Diagnostics Drawer */}
           <TouchableOpacity
             activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel="Technical diagnostics"
+            accessibilityState={{ expanded: isDetailsExpanded }}
             onPress={toggleDetails}
             style={[
               styles.diagnosticsToggle,
@@ -322,7 +300,7 @@ export const ErrorFallbackView: React.FC<ErrorBoundaryFallbackProps> = ({
                   { color: colors.onSurface },
                 ]}
               >
-                Technical Diagnostics
+                Technical diagnostics
               </Text>
             </View>
             <Ionicons
@@ -345,13 +323,7 @@ export const ErrorFallbackView: React.FC<ErrorBoundaryFallbackProps> = ({
             >
               {/* Terminal Title Bar */}
               <View style={styles.terminalHeader}>
-                <View style={styles.terminalDots}>
-                  <View style={[styles.terminalDot, { backgroundColor: "#FF5F56" }]} />
-                  <View style={[styles.terminalDot, { backgroundColor: "#FFBD2E" }]} />
-                  <View style={[styles.terminalDot, { backgroundColor: "#27C93F" }]} />
-                </View>
                 <Text style={styles.terminalHeaderTitle}>stack-trace.log</Text>
-                <View style={{ width: 40 }} />
               </View>
 
               <ScrollView
@@ -514,32 +486,11 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   heroBadgeInner: {
-    width: 66,
-    height: 66,
-    borderRadius: 33,
+    width: 64,
+    height: 64,
+    borderRadius: 32,
     justifyContent: "center",
     alignItems: "center",
-  },
-  statusPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: 1,
-    marginBottom: 12,
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    marginRight: 6,
-  },
-  statusPillText: {
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 0.6,
-    textTransform: "uppercase",
   },
   headline: {
     textAlign: "center",
@@ -570,10 +521,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   cardHeaderTitle: {
-    fontSize: 12,
-    fontWeight: "700",
-    letterSpacing: 0.5,
-    textTransform: "uppercase",
+    fontSize: 13,
+    fontWeight: "600",
   },
   errorTypeTag: {
     paddingHorizontal: 8,
@@ -601,6 +550,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 14,
     paddingVertical: 12,
+    minHeight: 48,
     borderWidth: 1,
     marginBottom: 12,
   },
@@ -622,22 +572,12 @@ const styles = StyleSheet.create({
   terminalHeader: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
+    justifyContent: "flex-start",
     backgroundColor: "#111827",
     paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: "rgba(255, 255, 255, 0.08)",
-  },
-  terminalDots: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-  },
-  terminalDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
   },
   terminalHeaderTitle: {
     color: "#94A3B8",
@@ -679,7 +619,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    height: 46,
+    height: 48,
     borderWidth: 1,
     gap: 8,
   },

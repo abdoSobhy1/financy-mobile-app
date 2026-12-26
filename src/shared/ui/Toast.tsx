@@ -76,7 +76,7 @@ const TOAST_THEME: Record<
 };
 
 export const Toast: React.FC<ToastProps> = ({ toast, onDismiss, index, pendingCount = 0, inStack = false, stacked = false }) => {
-  const { colors, isDark } = useAppTheme();
+  const { colors, glass, isDark } = useAppTheme();
   const styles = React.useMemo(() => getStyles(colors), [colors]);
   const isFront = !inStack || index === 0;
   const frontRef = useRef(isFront);
@@ -154,31 +154,39 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss, index, pendingCo
       ]}>
       <BlurSurface
         target="app"
-        intensity={68}
-        blurReductionFactor={2}
-        borderRadius={18}
+        material="regular"
+        sensorHighlight={true}
+        specularHighlight={true}
+        borderRadius={28}
         borderWidth={1}
-        borderColor={isFront ? theme.border : colors.outlineVariant}
-        overlayColor={
-          isDark ? "rgba(12, 16, 18, 0.48)" : "rgba(255, 255, 255, 0.52)"
+        borderColor={
+          isFront
+            ? (glass?.specularEdge ?? colors.outlineVariant)
+            : (glass?.contentBorder ?? colors.outlineVariant)
         }
         style={[
           styles.frontCard,
           {
             height: stacked || pendingCount > 0 ? 80 : 56,
             backgroundColor: "transparent",
-            borderColor: isFront ? theme.border : colors.outlineVariant,
           },
         ]}>
         <TouchableOpacity activeOpacity={0.95} onPress={handleDismiss} style={styles.content}
           disabled={!isFront} accessibilityLabel={toast.message}>
           <LinearGradient colors={theme.gradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.iconCircle}>
-            <Ionicons name={theme.iconName} size={16} color="#fff" />
+            <Ionicons name={theme.iconName} size={17} color="#fff" />
           </LinearGradient>
           <Text style={styles.message} numberOfLines={2}>{toast.message}</Text>
-          <TouchableOpacity style={styles.dismissBtn} onPress={handleDismiss} disabled={!isFront}
-            accessibilityLabel="Dismiss notification" hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-            <Ionicons name="close" size={16} color={colors.onSurfaceVariant} />
+          <TouchableOpacity
+            style={[
+              styles.dismissBtn,
+              { backgroundColor: isDark ? "rgba(255,255,255,0.10)" : "rgba(15,23,42,0.06)" },
+            ]}
+            onPress={handleDismiss}
+            disabled={!isFront}
+            accessibilityLabel="Dismiss notification"
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <Ionicons name="close" size={15} color={colors.onSurfaceVariant} />
           </TouchableOpacity>
         </TouchableOpacity>
         {pendingCount > 0 && (
@@ -199,15 +207,11 @@ const getStyles = (colors: any) => StyleSheet.create({
     zIndex: 9999,
   },
   frontCard: {
-    borderRadius: 16,
-    borderWidth: 1,
-    // Glass background
-    backgroundColor: "rgba(20,20,50,0.85)",
-    // Shadow
+    borderRadius: 28,
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.4,
-    shadowRadius: 16,
+    shadowOpacity: 0.24,
+    shadowRadius: 18,
   },
   stackedCard: {
     position: "absolute",
@@ -218,7 +222,7 @@ const getStyles = (colors: any) => StyleSheet.create({
     color: colors.onSurfaceVariant,
     fontSize: 12,
     fontWeight: "500",
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
     height: 24,
     lineHeight: 16,
     paddingBottom: 8,
@@ -228,13 +232,13 @@ const getStyles = (colors: any) => StyleSheet.create({
     alignItems: "center",
     height: 56,
     paddingVertical: 8,
-    paddingHorizontal: 16,
+    paddingHorizontal: 12,
     gap: 12,
   },
   iconCircle: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -248,8 +252,7 @@ const getStyles = (colors: any) => StyleSheet.create({
   dismissBtn: {
     width: 28,
     height: 28,
-    borderRadius: 9,
-    backgroundColor: "rgba(255,255,255,0.06)",
+    borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -262,7 +265,7 @@ interface ToastContainerProps {
 }
 
 export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismiss }) => {
-  const { colors, isDark } = useAppTheme();
+  const { colors, glass, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
   const styles = React.useMemo(() => getStyles(colors), [colors]);
   if (toasts.length === 0) return null;

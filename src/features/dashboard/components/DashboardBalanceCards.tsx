@@ -1,7 +1,6 @@
-import React, { useEffect, useMemo } from "react";
-import { View, Text, ScrollView, TouchableOpacity } from "react-native";
+import React, { useEffect } from "react";
+import { View, Text, ScrollView, TouchableOpacity, StyleSheet } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import Svg, { Path, Circle } from "react-native-svg";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -11,15 +10,9 @@ import Animated, {
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { subtractMoney } from "../../../shared/utils";
-import { getAlphaColor } from "../../../shared/utils/colors";
+import { Card } from "../../../shared/ui";
 import type { DashboardScreenController } from "../hooks/useDashboardScreen";
-import { generateSmoothPath } from "../model/dashboardMetrics";
-import { styles } from "./DashboardSections.styles";
 
-const SPARKLINE_HEIGHT = 80;
-const PIE_RADIUS = 24;
-const PIE_STROKE = 6;
-const PIE_CIRCUMFERENCE = 2 * Math.PI * PIE_RADIUS;
 const HIT_SLOP = { top: 10, bottom: 10, left: 10, right: 10 };
 
 interface DashboardBalanceCardsProps {
@@ -40,64 +33,60 @@ interface DashboardBalanceCardsProps {
   navigation: DashboardScreenController["navigation"];
 }
 
-interface StatPillProps {
-  iconName: "arrow-down" | "arrow-up";
+interface InlineStatPillProps {
+  tone: "positive" | "negative" | "accent";
+  iconName: keyof typeof Ionicons.glyphMap;
   label: string;
   valueText: string;
+  onPress?: () => void;
 }
 
-function StatPill({ iconName, label, valueText }: StatPillProps) {
-  const { spacing, colors, isDark, typography } = useAppTheme();
-  const pillBorderColor = isDark
-    ? "transparent"
-    : getAlphaColor(colors.onPrimaryContainer, "1F");
+function InlineStatPill({ tone, iconName, label, valueText, onPress }: InlineStatPillProps) {
+  const { glass, glow, colors, fonts } = useAppTheme();
+  const accentBg =
+    tone === "positive"
+      ? glass.positiveBg
+      : tone === "negative"
+        ? glass.negativeBg
+        : glow.accentGlowSoft;
+  const accentFg =
+    tone === "positive"
+      ? glass.positiveText
+      : tone === "negative"
+        ? glass.negativeText
+        : glow.accentVibrant;
 
   return (
-    <View
-      style={[
-        styles.statPill,
-        {
-          backgroundColor: isDark ? "rgba(0,0,0,0.15)" : "rgba(255,255,255,0.75)",
-          padding: spacing.sm,
-          gap: spacing.xs,
-          borderWidth: isDark ? 0 : 1,
-          borderColor: pillBorderColor,
-        },
-      ]}>
-      <View
+    <Card
+      variant="pill"
+      padding="none"
+      onPress={onPress}
+      style={localStyles.statChipOuter}
+      contentStyle={localStyles.statChipInner}>
+      <View style={[localStyles.statDotIcon, { backgroundColor: accentBg }]}>
+        <Ionicons name={iconName} size={12} color={accentFg} />
+      </View>
+      <Text
         style={[
-          styles.statPillIcon,
+          localStyles.statLabel,
+          { color: colors.onSurfaceVariant, fontFamily: fonts.medium },
+        ]}
+        numberOfLines={1}>
+        {label}
+      </Text>
+      <Text
+        style={[
+          localStyles.statValue,
           {
-            backgroundColor: isDark
-              ? "rgba(255,255,255,0.2)"
-              : getAlphaColor(colors.onPrimaryContainer, "1F"),
+            color: tone === "accent" ? colors.onBackground : accentFg,
+            fontFamily: fonts.bold,
           },
-        ]}>
-        <Ionicons name={iconName} size={12} color={colors.onPrimaryContainer} />
-      </View>
-      <View style={styles.statPillContent}>
-        <Text
-          style={[
-            typography.bodySmall,
-            styles.statPillTitle,
-            { color: colors.onPrimaryContainer },
-          ]}
-          numberOfLines={1}
-          adjustsFontSizeToFit>
-          {label}
-        </Text>
-        <Text
-          style={[
-            typography.label,
-            styles.statPillValue,
-            { color: colors.onPrimaryContainer },
-          ]}
-          numberOfLines={1}
-          adjustsFontSizeToFit>
-          {valueText}
-        </Text>
-      </View>
-    </View>
+        ]}
+        numberOfLines={1}
+        adjustsFontSizeToFit>
+        {valueText}
+      </Text>
+    </Card>
   );
 }
 
@@ -105,7 +94,6 @@ export function DashboardBalanceCards({
   SCREEN_WIDTH,
   activeCardIndex,
   setActiveCardIndex,
-  balanceHistory,
   toggleHideBalances,
   hideBalances,
   maskCurrency,
@@ -118,29 +106,20 @@ export function DashboardBalanceCards({
   daysLeftInPeriod,
   navigation,
 }: DashboardBalanceCardsProps) {
-  const { spacing, colors, isDark, typography } = useAppTheme();
-  const cardWidth = SCREEN_WIDTH * 0.85;
-  const snapInterval = cardWidth + spacing.md;
-  const badgeBorderColor = isDark
-    ? "transparent"
-    : getAlphaColor(colors.onPrimaryContainer, "1F");
-
-  const { strokePath, fillPath } = useMemo(
-    () => generateSmoothPath(balanceHistory, cardWidth, SPARKLINE_HEIGHT),
-    [balanceHistory, cardWidth],
-  );
+  const { spacing, colors, glass, typography, fonts, radius } = useAppTheme();
+  const pageWidth = SCREEN_WIDTH;
 
   const budgetPercentUsed =
     totalBudget > 0
       ? Math.min(100, Math.round((budgetedExpenses / totalBudget) * 100))
       : 0;
+  const isOverBudget = totalBudget > 0 && budgetedExpenses > totalBudget;
   const remainingBudget = Math.max(0, subtractMoney(totalBudget, budgetedExpenses));
   const dailySafeToSpend = remainingBudget / Math.max(1, daysLeftInPeriod);
-  const pieDashoffset =
-    PIE_CIRCUMFERENCE - (budgetPercentUsed / 100) * PIE_CIRCUMFERENCE;
 
+  const isPositiveChange = balanceChangePct >= 0;
   const pctSign = balanceChangePct > 0 ? "+" : "";
-  const pctArrow = balanceChangePct >= 0 ? "↑" : "↓";
+  const pctArrow = isPositiveChange ? "↑" : "↓";
 
   const amountOpacity = useSharedValue(1);
   const amountScale = useSharedValue(1);
@@ -164,13 +143,11 @@ export function DashboardBalanceCards({
   return (
     <ScrollView
       horizontal
+      pagingEnabled
       showsHorizontalScrollIndicator={false}
-      snapToInterval={snapInterval}
-      snapToAlignment="start"
-      disableIntervalMomentum
       decelerationRate="fast"
       onScroll={(e) => {
-        const index = Math.round(e.nativeEvent.contentOffset.x / snapInterval);
+        const index = Math.round(e.nativeEvent.contentOffset.x / pageWidth);
         const clamped = Math.max(0, Math.min(1, index));
         if (clamped !== activeCardIndex) {
           setActiveCardIndex(clamped);
@@ -178,292 +155,299 @@ export function DashboardBalanceCards({
       }}
       scrollEventThrottle={16}
       contentContainerStyle={{
-        paddingHorizontal: spacing.lg,
         paddingBottom: spacing.sm,
-        gap: spacing.md,
       }}>
-      {/* 1. Net Balance Card */}
-      <View
-        style={[
-          styles.heroCard,
-          {
-            width: cardWidth,
-            backgroundColor: colors.primaryContainer,
-            padding: spacing.xl,
-          },
-        ]}>
-        <View style={styles.sparklineWrap}>
-          <Svg
-            width="100%"
-            height="100%"
-            viewBox={`0 0 ${cardWidth} ${SPARKLINE_HEIGHT}`}
-            preserveAspectRatio="none">
-            <Path
-              d={fillPath}
-              fill={colors.onPrimaryContainer}
-              fillOpacity={isDark ? 0.12 : 0.08}
+      {/* 1. Hero Net Balance Slide */}
+      <View style={[localStyles.heroSlide, { width: pageWidth, paddingHorizontal: spacing.lg }]}>
+        <View style={localStyles.labelRow}>
+          <Text
+            style={[
+              typography.bodyMedium,
+              { color: colors.onSurfaceVariant, fontFamily: fonts.medium },
+            ]}>
+            Net balance
+          </Text>
+          <View
+            style={[
+              localStyles.periodPill,
+              {
+                backgroundColor: glass.surfaceElevated,
+                borderColor: glass.border,
+                borderRadius: radius.pill,
+              },
+            ]}>
+            <Text
+              style={{
+                fontSize: 11,
+                fontFamily: fonts.semibold,
+                color: colors.onBackground,
+              }}>
+              This period
+            </Text>
+          </View>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={hideBalances ? "Show balances" : "Hide balances"}
+            onPress={toggleHideBalances}
+            hitSlop={HIT_SLOP}
+            style={{ padding: 2 }}>
+            <Ionicons
+              name={hideBalances ? "eye-off-outline" : "eye-outline"}
+              size={17}
+              color={colors.onSurfaceVariant}
             />
-            <Path
-              d={strokePath}
-              fill="none"
-              stroke={colors.onPrimaryContainer}
-              strokeWidth={3}
-              strokeOpacity={isDark ? 0.6 : 0.45}
-            />
-          </Svg>
+          </TouchableOpacity>
         </View>
 
-        <View style={styles.heroCardRow}>
-          <View style={[styles.balanceLeftColumn, { paddingRight: spacing.sm }]}>
-            <View style={[styles.balanceHeaderRow, { marginBottom: spacing.sm }]}>
-              <Text
-                style={[
-                  typography.label,
-                  styles.headerSectionLabel,
-                  { color: colors.onPrimaryContainer },
-                ]}>
-                NET BALANCE
-              </Text>
-              <View
-                style={[
-                  styles.periodBadge,
-                  {
-                    backgroundColor: isDark
-                      ? "rgba(0,0,0,0.12)"
-                      : "rgba(255,255,255,0.75)",
-                    borderWidth: isDark ? 0 : 1,
-                    borderColor: badgeBorderColor,
-                  },
-                ]}>
-                <Text
-                  style={[
-                    styles.periodBadgeText,
-                    { color: colors.onPrimaryContainer },
-                  ]}>
-                  THIS PERIOD
-                </Text>
-              </View>
-              <TouchableOpacity
-                onPress={toggleHideBalances}
-                hitSlop={HIT_SLOP}
-                style={styles.eyeToggleButton}>
-                <Ionicons
-                  name={hideBalances ? "eye-off-outline" : "eye-outline"}
-                  size={16}
-                  color={colors.onPrimaryContainer}
-                />
-              </TouchableOpacity>
-            </View>
+        <Animated.Text
+          style={[
+            localStyles.heroAmount,
+            {
+              color: colors.onBackground,
+              fontFamily: fonts.bold,
+            },
+            balanceAnimStyle,
+          ]}
+          numberOfLines={1}
+          adjustsFontSizeToFit>
+          {maskCurrency(balance)}
+        </Animated.Text>
 
-            <Animated.Text
-              style={[
-                typography.h1,
-                styles.heroAmountText,
-                {
-                  color: colors.onPrimaryContainer,
-                  marginBottom: spacing.sm,
-                },
-                balanceAnimStyle,
-              ]}
-              numberOfLines={1}
-              adjustsFontSizeToFit>
-              {maskCurrency(balance, balance >= 0 ? "+" : "")}
-            </Animated.Text>
-
-            <View style={styles.balanceHeaderRow}>
-              <View
-                style={[
-                  styles.pctBadge,
-                  {
-                    backgroundColor: isDark
-                      ? "rgba(0,0,0,0.14)"
-                      : "rgba(255,255,255,0.75)",
-                    borderWidth: isDark ? 0 : 1,
-                    borderColor: badgeBorderColor,
-                  },
-                ]}>
-                <Text
-                  style={[
-                    styles.pctBadgeText,
-                    { color: colors.onPrimaryContainer },
-                  ]}>
-                  {pctArrow} {pctSign}
-                  {balanceChangePct.toFixed(1)}%
-                </Text>
-              </View>
-              <Text
-                style={[
-                  styles.vsPeriodText,
-                  { color: colors.onPrimaryContainer },
-                ]}>
-                vs last period
-              </Text>
-            </View>
+        <View style={[localStyles.trendRow, { marginBottom: spacing.md }]}>
+          <View
+            style={[
+              localStyles.trendPill,
+              {
+                backgroundColor: isPositiveChange
+                  ? glass.positiveBg
+                  : glass.negativeBg,
+                borderRadius: radius.pill,
+              },
+            ]}>
+            <Text
+              style={{
+                fontSize: 12,
+                fontFamily: fonts.bold,
+                color: isPositiveChange ? glass.positiveText : glass.negativeText,
+              }}>
+              {pctArrow} {pctSign}
+              {balanceChangePct.toFixed(1)}%
+            </Text>
           </View>
+          <Text
+            style={{
+              fontSize: 12,
+              fontFamily: fonts.medium,
+              color: colors.onSurfaceVariant,
+            }}>
+            vs last period
+          </Text>
+        </View>
 
-          <View style={[styles.statsColumn, { gap: spacing.sm }]}>
-            <StatPill
-              iconName="arrow-down"
-              label="Income"
-              valueText={maskCurrency(totalIncome, "+")}
-            />
-            <StatPill
-              iconName="arrow-up"
-              label="Expenses"
-              valueText={maskCurrency(totalExpenses, "-")}
-            />
-          </View>
+        <View style={localStyles.inlineStatsRow}>
+          <InlineStatPill
+            tone="positive"
+            iconName="arrow-down"
+            label="Income"
+            valueText={maskCurrency(totalIncome, "+")}
+          />
+          <InlineStatPill
+            tone="negative"
+            iconName="arrow-up"
+            label="Expenses"
+            valueText={maskCurrency(totalExpenses, "-")}
+          />
         </View>
       </View>
 
-      {/* 2. Budgeted Spend Card */}
-      <View
-        style={[
-          styles.budgetHeroCard,
-          {
-            width: cardWidth,
-            backgroundColor: colors.primaryContainer,
-            padding: spacing.xl,
-          },
-        ]}>
-        <View style={styles.budgetTopRow}>
-          <View style={{ flex: 1 }}>
+      {/* 2. Hero Budgeted Spend Slide (100% symmetrical structure & visual language) */}
+      <View style={[localStyles.heroSlide, { width: pageWidth, paddingHorizontal: spacing.lg }]}>
+        <View style={localStyles.labelRow}>
+          <Text
+            style={[
+              typography.bodyMedium,
+              { color: colors.onSurfaceVariant, fontFamily: fonts.medium },
+            ]}>
+            Budgeted spend
+          </Text>
+          <View
+            style={[
+              localStyles.periodPill,
+              {
+                backgroundColor: glass.surfaceElevated,
+                borderColor: glass.border,
+                borderRadius: radius.pill,
+              },
+            ]}>
             <Text
-              style={[
-                typography.label,
-                styles.headerSectionLabel,
-                {
-                  color: colors.onPrimaryContainer,
-                  marginBottom: spacing.sm,
-                },
-              ]}>
-              BUDGETED SPEND
-            </Text>
-            <Text
-              style={[
-                typography.h1,
-                styles.heroAmountText,
-                {
-                  color: colors.onPrimaryContainer,
-                  marginBottom: spacing.xs,
-                },
-              ]}
-              numberOfLines={1}
-              adjustsFontSizeToFit>
-              {maskCurrency(budgetedExpenses)}
+              style={{
+                fontSize: 11,
+                fontFamily: fonts.semibold,
+                color: colors.onBackground,
+              }}>
+              {totalBudget > 0 ? `${daysLeftInPeriod}d left` : "No budgets"}
             </Text>
           </View>
-          {totalBudget > 0 && (
-            <View
-              style={[
-                styles.budgetSafeBadge,
-                {
-                  backgroundColor: isDark
-                    ? "rgba(0,0,0,0.14)"
-                    : "rgba(255,255,255,0.75)",
-                  borderWidth: isDark ? 0 : 1,
-                  borderColor: badgeBorderColor,
-                },
-              ]}>
-              <Text
-                style={[
-                  styles.budgetSafeLabel,
-                  { color: colors.onPrimaryContainer },
-                ]}>
-                SAFE DAILY
-              </Text>
-              <Text
-                style={[
-                  styles.budgetSafeValue,
-                  { color: colors.onPrimaryContainer },
-                ]}>
-                {maskCurrency(dailySafeToSpend)}/d
-              </Text>
-            </View>
-          )}
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Manage budgets"
+            onPress={() => (navigation as any).navigate("Budgets")}
+            hitSlop={HIT_SLOP}
+            style={{ padding: 2 }}>
+            <Ionicons
+              name="pie-chart-outline"
+              size={16}
+              color={colors.onSurfaceVariant}
+            />
+          </TouchableOpacity>
+        </View>
+
+        <Animated.Text
+          style={[
+            localStyles.heroAmount,
+            {
+              color: colors.onBackground,
+              fontFamily: fonts.bold,
+            },
+            balanceAnimStyle,
+          ]}
+          numberOfLines={1}
+          adjustsFontSizeToFit>
+          {maskCurrency(budgetedExpenses)}
+        </Animated.Text>
+
+        <View style={[localStyles.trendRow, { marginBottom: spacing.md }]}>
+          <View
+            style={[
+              localStyles.trendPill,
+              {
+                backgroundColor: isOverBudget
+                  ? glass.negativeBg
+                  : totalBudget > 0
+                    ? glass.positiveBg
+                    : glass.surfaceElevated,
+                borderRadius: radius.pill,
+              },
+            ]}>
+            <Text
+              style={{
+                fontSize: 12,
+                fontFamily: fonts.bold,
+                color: isOverBudget
+                  ? glass.negativeText
+                  : totalBudget > 0
+                    ? glass.positiveText
+                    : colors.onSurfaceVariant,
+              }}>
+              {totalBudget > 0 ? `${budgetPercentUsed}% used` : "Not configured"}
+            </Text>
+          </View>
+          <Text
+            style={{
+              fontSize: 12,
+              fontFamily: fonts.medium,
+              color: colors.onSurfaceVariant,
+            }}
+            numberOfLines={1}>
+            {totalBudget > 0
+              ? `${maskCurrency(remainingBudget)} remaining`
+              : "Set a monthly spending limit"}
+          </Text>
         </View>
 
         {totalBudget > 0 ? (
-          <View style={[styles.budgetProgressRow, { marginTop: spacing.md }]}>
-            <View style={[styles.budgetRingWrap, { marginRight: spacing.md }]}>
-              <Svg width="48" height="48" viewBox="0 0 60 60">
-                <Circle
-                  cx="30"
-                  cy="30"
-                  r={PIE_RADIUS}
-                  stroke={colors.onPrimaryContainer}
-                  strokeOpacity={0.2}
-                  strokeWidth={PIE_STROKE}
-                  fill="none"
-                />
-                <Circle
-                  cx="30"
-                  cy="30"
-                  r={PIE_RADIUS}
-                  stroke={colors.onPrimaryContainer}
-                  strokeWidth={PIE_STROKE}
-                  fill="none"
-                  strokeDasharray={PIE_CIRCUMFERENCE}
-                  strokeDashoffset={pieDashoffset}
-                  strokeLinecap="round"
-                  rotation="-90"
-                  origin="30, 30"
-                />
-              </Svg>
-            </View>
-            <View>
-              <Text
-                style={[
-                  typography.bodyMedium,
-                  { color: colors.onPrimaryContainer, opacity: 0.75 },
-                ]}>
-                vs. {maskCurrency(totalBudget)} Budget
-              </Text>
-              <Text
-                style={[
-                  typography.label,
-                  { color: colors.onPrimaryContainer, opacity: 0.9, marginTop: 2 },
-                ]}>
-                {budgetPercentUsed}% Used • {daysLeftInPeriod}d left
-              </Text>
-            </View>
+          <View style={localStyles.inlineStatsRow}>
+            <InlineStatPill
+              tone="accent"
+              iconName="wallet-outline"
+              label="Budget"
+              valueText={maskCurrency(totalBudget)}
+              onPress={() => (navigation as any).navigate("Budgets")}
+            />
+            <InlineStatPill
+              tone={isOverBudget ? "negative" : "positive"}
+              iconName="shield-checkmark-outline"
+              label="Safe/d"
+              valueText={maskCurrency(dailySafeToSpend)}
+              onPress={() => (navigation as any).navigate("Budgets")}
+            />
           </View>
         ) : (
-          <View style={[styles.budgetEmptyRow, { marginTop: spacing.md }]}>
-            <Text
-              style={[
-                typography.bodyMedium,
-                { color: colors.onPrimaryContainer, opacity: 0.8 },
-              ]}>
-              No active budgets set
-            </Text>
-            <TouchableOpacity
+          <View style={localStyles.inlineStatsRow}>
+            <InlineStatPill
+              tone="accent"
+              iconName="add"
+              label="Set budget"
+              valueText="Configure"
               onPress={() => (navigation as any).navigate("Budgets")}
-              activeOpacity={0.75}
-              style={[
-                styles.setBudgetButton,
-                {
-                  backgroundColor: isDark
-                    ? "rgba(0,0,0,0.16)"
-                    : "rgba(255,255,255,0.8)",
-                },
-              ]}>
-              <Text
-                style={[
-                  styles.setBudgetButtonText,
-                  { color: colors.onPrimaryContainer },
-                ]}>
-                Set Budget
-              </Text>
-              <Ionicons
-                name="arrow-forward"
-                size={13}
-                color={colors.onPrimaryContainer}
-              />
-            </TouchableOpacity>
+            />
           </View>
         )}
       </View>
     </ScrollView>
   );
 }
+
+const localStyles = StyleSheet.create({
+  heroSlide: {
+    paddingTop: 6,
+    paddingBottom: 6,
+    justifyContent: "center",
+  },
+  labelRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginBottom: 4,
+  },
+  periodPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderWidth: 1,
+  },
+  heroAmount: {
+    fontSize: 38,
+    lineHeight: 46,
+    letterSpacing: -0.8,
+    fontVariant: ["tabular-nums"],
+    marginBottom: 8,
+  },
+  trendRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  trendPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  inlineStatsRow: {
+    flexDirection: "row",
+    gap: 10,
+  },
+  statChipOuter: {
+    flex: 1,
+  },
+  statChipInner: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 6,
+  },
+  statDotIcon: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  statLabel: {
+    fontSize: 11,
+  },
+  statValue: {
+    fontSize: 12,
+    flexShrink: 1,
+    fontVariant: ["tabular-nums"],
+  },
+});

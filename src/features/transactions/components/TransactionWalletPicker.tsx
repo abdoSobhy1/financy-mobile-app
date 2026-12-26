@@ -7,6 +7,7 @@ import { View, ScrollView, Text, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { GlassChip } from "../../../shared/ui";
 
 import { isSecretWallet } from "../../wallets/model/walletVisibility";
 
@@ -26,7 +27,7 @@ export function TransactionWalletPicker({
   setAccountId,
   label = "Account / Wallet",
 }: TransactionWalletPickerProps) {
-  const { typography, colors, spacing } = useAppTheme();
+  const { typography, colors, glass, spacing } = useAppTheme();
 
   return (<>
     <Text
@@ -35,8 +36,6 @@ export function TransactionWalletPicker({
         {
           color: colors.onSurfaceVariant,
           marginBottom: spacing.sm,
-          textTransform: "uppercase",
-          letterSpacing: 0.8,
         },
       ]}>
       {label}
@@ -58,56 +57,21 @@ export function TransactionWalletPicker({
         const isSelected = w.id === accountId;
         const isSecret = isSecretWallet(w);
         return (
-          <TouchableOpacity
+          <GlassChip
             key={w.id}
+            label={w.name}
+            selected={isSelected}
+            icon={(w.icon || (isSecret ? "lock-closed-outline" : "wallet-outline")) as any}
+            iconColor={isSecret ? colors.error : undefined}
+            iconBgColor={isSecret ? glass.negativeBg : undefined}
+            trailingIcon={isSecret ? "lock-closed" : undefined}
+            trailingIconColor={colors.error}
+            borderColor={isSecret && !isSelected ? "rgba(239, 68, 68, 0.5)" : undefined}
             onPress={() => {
               if (showKeypad) setShowKeypad(false);
               setAccountId(w.id);
             }}
-            style={[
-              styles.categoryChip,
-              {
-                backgroundColor: isSelected
-                  ? colors.primaryContainer
-                  : colors.surfaceVariant,
-                borderColor: isSelected
-                  ? isSecret
-                    ? colors.error
-                    : colors.primaryContainer
-                  : isSecret
-                    ? "rgba(239, 68, 68, 0.4)"
-                    : colors.outlineVariant,
-                borderWidth: isSecret ? 1.5 : 1,
-              },
-            ]}>
-            <Ionicons
-              name={
-                (w.icon ||
-                  (isSecret ? "lock-closed-outline" : "wallet-outline")) as any
-              }
-              size={18}
-              color={
-                isSelected
-                  ? colors.onPrimaryContainer
-                  : isSecret
-                    ? colors.error
-                    : colors.primary
-              }
-              style={{ marginRight: 6 }}
-            />
-            <Text
-              style={[
-                typography.bodyMedium,
-                {
-                  color: isSelected
-                    ? colors.onPrimaryContainer
-                    : colors.onBackground,
-                  fontWeight: isSelected ? "700" : "500",
-                },
-              ]}>
-              {w.name} {isSecret ? "🔒" : ""}
-            </Text>
-          </TouchableOpacity>
+          />
         );
       })}
     </ScrollView>

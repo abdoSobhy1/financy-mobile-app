@@ -11,12 +11,13 @@ import { View, ScrollView, Text, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { TransactionType } from "../../../shared/types";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { Card, FilterChips, GlassChip } from "../../../shared/ui";
 
 interface TransactionFormContentProps {
   form: AddTransactionScreenController;
 }
 export function TransactionFormContent({ form }: TransactionFormContentProps) {
-  const { colors, radius, spacing, typography, resolveCategoryColor } = useAppTheme();
+  const { colors, glass, glow, radius, spacing, typography, resolveCategoryColor } = useAppTheme();
   const {
     type,
     showKeypad,
@@ -85,7 +86,7 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
           marginBottom: spacing.md,
         }}>
         <Ionicons
-          name={aiSmsMeta.isAtmWithdrawal ? "swap-horizontal" : "sparkles"}
+          name={aiSmsMeta.isAtmWithdrawal ? "swap-horizontal" : "chatbox-ellipses-outline"}
           size={18}
           color={colors.primary}
         />
@@ -97,10 +98,10 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
               color: colors.onPrimaryContainer,
             }}>
             {aiSmsMeta.isAtmWithdrawal
-              ? "ATM Withdrawal → Proposed Transfer"
+              ? "ATM withdrawal (proposed transfer)"
               : aiSmsMeta.parsedByAI
-                ? "Analyzed by AI from Bank SMS"
-                : "Detected from Bank SMS"}
+                ? "Parsed from bank SMS"
+                : "Detected from bank SMS"}
           </Text>
           {(aiSmsMeta.entityName || aiSmsMeta.serviceType) ? (
             <Text
@@ -117,53 +118,19 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
       </View>
     ) : null}
 
-    <View
-      style={[
-        styles.segmentContainer,
-        {
-          backgroundColor: colors.surfaceVariant,
-          borderRadius: radius.pill,
-          marginBottom: spacing.xl,
-        },
-      ]}>
-      {typeTabs.map((t) => {
-        const isActive = type === t;
-        return (
-          <TouchableOpacity
-            key={t}
-            style={[
-              styles.segmentButton,
-              {
-                borderRadius: radius.pill,
-                backgroundColor: isActive
-                  ? colors.surface
-                  : "transparent",
-              },
-            ]}
-            onPress={() => {
-              if (showKeypad) {
-                setShowKeypad(false);
-                setAmountFocused(false);
-              }
-              setType(t as TransactionType);
-            }}>
-            <Text
-              style={[
-                typography.bodyMedium,
-                {
-                  color: isActive
-                    ? colors.onBackground
-                    : colors.onSurfaceVariant,
-                  fontWeight: isActive ? "700" : "500",
-                  textTransform: "capitalize",
-                },
-              ]}>
-              {t}
-            </Text>
-          </TouchableOpacity>
-        );
-      })}
-    </View>
+    <FilterChips
+      variant="segmented"
+      options={typeTabs.map((t) => t.charAt(0).toUpperCase() + t.slice(1))}
+      selected={type.charAt(0).toUpperCase() + type.slice(1)}
+      onSelect={(label) => {
+        if (showKeypad) {
+          setShowKeypad(false);
+          setAmountFocused(false);
+        }
+        setType(label.toLowerCase() as TransactionType);
+      }}
+      style={{ marginBottom: spacing.xl }}
+    />
 
     {/* Amount Section — Tactile Calculator Display */}
     <TransactionAmountField
@@ -193,8 +160,6 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
             {
               color: colors.onSurfaceVariant,
               marginBottom: spacing.sm,
-              textTransform: "uppercase",
-              letterSpacing: 0.8,
             },
           ]}>
           Category
@@ -216,72 +181,30 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
             const isSelected = cat.id === categoryId;
             const catTheme = resolveCategoryColor(cat.color);
             return (
-              <TouchableOpacity
+              <GlassChip
                 key={cat.id}
+                label={cat.name}
+                selected={isSelected}
+                icon={(cat.icon || "pricetag") as any}
+                selectedColor={catTheme.iconColor}
+                iconColor={catTheme.iconColor}
+                iconBgColor={catTheme.bgColor}
                 onPress={() => handleCategorySelect(cat.id)}
-                activeOpacity={0.75}
-                style={[
-                  styles.categoryChip,
-                  {
-                    backgroundColor: isSelected
-                      ? catTheme.bgColor
-                      : colors.surfaceVariant,
-                    borderColor: isSelected
-                      ? catTheme.iconColor
-                      : colors.outlineVariant,
-                  },
-                ]}>
-                <Ionicons
-                  name={(cat.icon || "pricetag") as React.ComponentProps<typeof Ionicons>["name"]}
-                  size={18}
-                  color={catTheme.iconColor}
-                  style={{ marginRight: 6 }}
-                />
-                <Text
-                  style={[
-                    typography.bodyMedium,
-                    {
-                      color: isSelected
-                        ? catTheme.iconColor
-                        : colors.onBackground,
-                      fontWeight: isSelected ? "700" : "500",
-                    },
-                  ]}>
-                  {cat.name}
-                </Text>
-              </TouchableOpacity>
+              />
             );
           })}
 
           {/* Quick "+ New" Category Chip */}
-          <TouchableOpacity
+          <GlassChip
+            label="New Category"
+            icon="add-circle-outline"
+            dashed
+            borderColor={glow.accentVibrant}
             onPress={() => {
               if (showKeypad) setShowKeypad(false);
               setShowCreateCategoryModal(true);
             }}
-            activeOpacity={0.75}
-            style={[
-              styles.categoryChip,
-              {
-                backgroundColor: colors.surface,
-                borderColor: colors.primary,
-                borderStyle: "dashed",
-              },
-            ]}>
-            <Ionicons
-              name="add-circle-outline"
-              size={18}
-              color={colors.primary}
-              style={{ marginRight: 6 }}
-            />
-            <Text
-              style={[
-                typography.bodyMedium,
-                { color: colors.primary, fontWeight: "700" },
-              ]}>
-              New Category
-            </Text>
-          </TouchableOpacity>
+          />
         </ScrollView>
         {formErrors.category ? (
           <Text
@@ -314,25 +237,24 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
           setAccountId={setAccountId}
           label="From Wallet"
         />
-        <TouchableOpacity
+        <Card
+          variant="pill"
+          padding="none"
+          borderRadius={999}
           onPress={handleSwapTransferWallets}
-          activeOpacity={0.75}
-          style={{
+          style={{ alignSelf: "center", marginBottom: spacing.md }}
+          contentStyle={{
             flexDirection: "row",
             alignItems: "center",
-            alignSelf: "center",
             gap: 6,
             paddingHorizontal: 14,
-            paddingVertical: 6,
-            borderRadius: 999,
-            backgroundColor: colors.surfaceVariant,
-            marginBottom: spacing.md,
+            paddingVertical: 8,
           }}>
-          <Ionicons name="swap-vertical" size={16} color={colors.primary} />
-          <Text style={{ fontSize: 12, fontWeight: "700", color: colors.primary }}>
+          <Ionicons name="swap-vertical" size={16} color={glow.accentVibrant} />
+          <Text style={{ fontSize: 12, fontWeight: "700", color: glow.accentVibrant }}>
             Swap Wallets
           </Text>
-        </TouchableOpacity>
+        </Card>
         <TransactionWalletPicker
           showKeypad={showKeypad}
           setShowKeypad={setShowKeypad}

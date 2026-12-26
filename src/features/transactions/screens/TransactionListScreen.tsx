@@ -13,7 +13,7 @@ if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental
 }
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { useTabBarHeight, ToastOverlay } from "../../../shared/ui";
+import { AmbientGlowBackground, useTabBarHeight, ToastOverlay } from "../../../shared/ui";
 import { AppHeader } from "../../../shared/ui/AppHeader";
 
 import { formatCurrency } from "../../../shared/utils";
@@ -82,10 +82,12 @@ export const TransactionListScreen: React.FC = () => {
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background, paddingTop: insets.top }}>
-      <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+      <AmbientGlowBackground variant="subtle" />
+      <StatusBar barStyle={isDark ? "light-content" : "dark-content"} backgroundColor="transparent" translucent />
 
-      {isSelectionMode ? (
+      <View style={{ flex: 1, paddingTop: insets.top }}>
+        {isSelectionMode ? (
         <AppHeader
           title={`${selectedTxIds.size} Selected`}
           showSettings={false}
@@ -106,6 +108,9 @@ export const TransactionListScreen: React.FC = () => {
       <SectionList
         sections={groupedTransactions}
         keyExtractor={(item) => item.id}
+        maxToRenderPerBatch={8}
+        windowSize={7}
+        initialNumToRender={8}
         ListHeaderComponent={
           <TransactionListToolbar searchQuery={searchQuery} setSearchQuery={setSearchQuery} openFilterModal={openFilterModal} selectedCategoryIds={selectedCategoryIds} selectedBudgetIds={selectedBudgetIds} selectedWalletIds={selectedWalletIds} typeFilter={typeFilter} isSelectionMode={isSelectionMode} handleSelectAll={handleSelectAll} selectedTxIds={selectedTxIds} filteredTransactions={filteredTransactions} handleMassDelete={handleMassDelete} isDeletingBulk={isDeletingBulk} setTypeFilter={setTypeFilter} timeFilter={timeFilter} setTimeFilter={setTimeFilter} totalAmount={totalAmount} />
         }
@@ -125,7 +130,7 @@ export const TransactionListScreen: React.FC = () => {
           </View>
         )}
         renderItem={({ item }) => (
-          <View style={styles.cardGroupContainer}>
+          <View style={{ paddingHorizontal: 16, gap: 10, marginBottom: 8 }}>
             {item.items.map((tx, idx) => {
               const cat = tx.categoryId ? categories[tx.categoryId] : null;
               const isAdjustment = isWalletReconciliation(tx);
@@ -183,14 +188,15 @@ export const TransactionListScreen: React.FC = () => {
             </View>
           ) : null
         }
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={handleRefresh}
-            tintColor={colors.primary}
-          />
-        }
-      />
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={colors.primary}
+            />
+          }
+        />
+      </View>
 
       {/* Filter Modal */}
       <TransactionFilterModal

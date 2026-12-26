@@ -7,7 +7,7 @@ import { View, Text, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { isSecretWallet } from "../model/walletVisibility";
 
-import { IconChip } from "../../../shared/ui/IconChip";
+import { Card, IconChip } from "../../../shared/ui";
 
 import { formatCurrency } from "../../../shared/utils";
 
@@ -21,25 +21,21 @@ interface WalletListProps {
 
 }
 export function WalletList({ filteredWallets, walletBalances, openEditModal, handleUnarchiveWallet, handleDeleteWallet, openAddModal }: WalletListProps) {
-  const { colors, typography } = useAppTheme();
+  const { colors, glass, typography } = useAppTheme();
 
   return (<View style={{ gap: 10 }}>
     {filteredWallets.map((wallet) => {
       const bal = walletBalances[wallet.id] || 0;
       const isSecret = isSecretWallet(wallet);
       return (
-        <TouchableOpacity
+        <Card
           key={wallet.id}
-          style={[
-            styles.walletRow,
-            {
-              backgroundColor: colors.surface,
-              borderColor: isSecret ? colors.error : colors.outlineVariant,
-              borderWidth: isSecret ? 1.5 : 1,
-            },
-          ]}
-          onPress={() => openEditModal(wallet)}
-          activeOpacity={0.75}>
+          variant="glass"
+          padding="none"
+          borderRadius={20}
+          style={isSecret ? { borderColor: glass.negativeText, borderWidth: 1.5 } : undefined}
+          contentStyle={[styles.walletRow, { backgroundColor: "transparent", borderWidth: 0 }]}
+          onPress={() => openEditModal(wallet)}>
           <IconChip
             iconName={
               (wallet.icon ||
@@ -150,7 +146,7 @@ export function WalletList({ filteredWallets, walletBalances, openEditModal, han
               />
             </TouchableOpacity>
           )}
-        </TouchableOpacity>
+        </Card>
       );
     })}
 

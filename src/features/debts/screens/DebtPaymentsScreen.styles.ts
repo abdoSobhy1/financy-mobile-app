@@ -43,41 +43,28 @@ export const styles = StyleSheet.create({
   // ── Hero Card ──────────────────────────────────────
   heroCard: {
     borderRadius: 20,
-    padding: 22,
+    padding: 20,
     overflow: "hidden",
     position: "relative",
   },
-  decorCircle: {
-    position: "absolute",
-    borderRadius: 999,
-    backgroundColor: "rgba(255,255,255,0.07)",
-  },
-  circle1: { width: 160, height: 160, top: -50, right: -30 },
-  circle2: { width: 100, height: 100, bottom: -25, left: -20 },
   heroLabel: {
     fontSize: 13,
-    color: "rgba(255,255,255,0.55)",
-    letterSpacing: 0.5,
     marginBottom: 4,
   },
   heroValue: {
-    fontSize: 36,
+    fontSize: 34,
     fontWeight: "800",
-    color: "#2ED573",
-    letterSpacing: 0.5,
     marginBottom: 4,
   },
   heroSubtext: {
     fontSize: 12,
-    color: "rgba(255,255,255,0.4)",
-    marginBottom: 18,
+    marginBottom: 16,
   },
 
   // ── Stats Row (inside hero) ────────────────────────
   statsRow: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(0,0,0,0.2)",
     borderRadius: 14,
     paddingVertical: 12,
     paddingHorizontal: 16,
@@ -88,14 +75,8 @@ export const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
-  statDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
   statLabel: {
     fontSize: 12,
-    color: "rgba(255,255,255,0.5)",
   },
   statValue: {
     fontSize: 14,
@@ -105,7 +86,6 @@ export const styles = StyleSheet.create({
   statDivider: {
     width: 1,
     height: 24,
-    backgroundColor: "rgba(255,255,255,0.12)",
     marginHorizontal: 12,
   },
 
@@ -117,10 +97,8 @@ export const styles = StyleSheet.create({
   },
   quickStatCard: {
     flex: 1,
-    backgroundColor: "rgba(20,20,50,0.65)",
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: "rgba(108,92,231,0.15)",
     paddingVertical: 14,
     paddingHorizontal: 14,
     alignItems: "center",
@@ -128,21 +106,17 @@ export const styles = StyleSheet.create({
   },
   quickStatValue: {
     fontSize: 16,
-    fontWeight: "800",
+    fontWeight: "700",
   },
   quickStatLabel: {
-    fontSize: 11,
-    fontWeight: "600",
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
+    fontSize: 12,
+    fontWeight: "500",
   },
 
   // ── Section Label ──────────────────────────────────
   sectionLabel: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: "600",
-    letterSpacing: 0.5,
-    textTransform: "uppercase",
     marginTop: 20,
     marginBottom: 12,
   },

@@ -10,7 +10,7 @@ import { View, Text, TouchableOpacity, ScrollView, KeyboardAvoidingView, Platfor
 
 import { Ionicons } from "@expo/vector-icons";
 
-import { CustomDatePicker } from "../../../shared/ui";
+import { Button, CustomDatePicker, IconChip } from "../../../shared/ui";
 
 import { Debt } from "../../../shared/types";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
@@ -27,7 +27,7 @@ export const DebtForm: React.FC<DebtFormProps> = ({
   onCancel,
 }) => {
   const { navigation, isEditing, formData, setFormData, errors, loading, showDatePicker, setShowDatePicker, showMore, setShowMore, totalAmountRef, nameRef, creditorRef, minPaymentRef, interestRateRef, descriptionRef, handleSubmit, handleDelete, updateField } = useDebtForm({ debt, onSuccess, onCancel });
-  const { colors, typography, spacing, radius, currencySymbol } = useAppTheme();
+  const { colors, glass, glow, typography, spacing, radius, currencySymbol } = useAppTheme();
 
   return (
     <KeyboardAvoidingView
@@ -35,28 +35,32 @@ export const DebtForm: React.FC<DebtFormProps> = ({
       style={{ flex: 1 }}>
       {/* Top Bar */}
       <View style={styles.topBar}>
-        <TouchableOpacity
-          style={[
-            styles.iconButton,
-            { backgroundColor: colors.surfaceVariant },
-          ]}
-          onPress={onCancel || (() => navigation.goBack())}>
-          <Ionicons name="close" size={24} color={colors.onSurfaceVariant} />
-        </TouchableOpacity>
-        <Text style={[styles.title, { color: colors.onBackground }]}>
-          {isEditing ? "Edit Debt" : "New Debt"}
+        <IconChip
+          variant="glass"
+          shape="circle"
+          size={40}
+          iconName="close"
+          iconSize={22}
+          accessibilityLabel="Close"
+          onPress={onCancel || (() => navigation.goBack())}
+        />
+        <Text
+          accessibilityRole="header"
+          style={[styles.title, { color: colors.onBackground }]}>
+          {isEditing ? "Edit debt" : "New debt"}
         </Text>
         <View style={{ width: 40, height: 40, alignItems: "center", justifyContent: "center" }}>
           {isEditing ? (
-            <TouchableOpacity
-              style={[
-                styles.iconButton,
-                { backgroundColor: "rgba(239, 68, 68, 0.12)" },
-              ]}
+            <IconChip
+              variant="glass"
+              shape="circle"
+              size={40}
+              iconName="trash-outline"
+              iconSize={19}
+              iconColor={glass.negativeText}
+              accessibilityLabel="Delete debt"
               onPress={handleDelete}
-              disabled={loading}>
-              <Ionicons name="trash-outline" size={20} color={colors.error} />
-            </TouchableOpacity>
+            />
           ) : null}
         </View>
       </View>
@@ -80,8 +84,6 @@ export const DebtForm: React.FC<DebtFormProps> = ({
             {
               color: colors.onSurfaceVariant,
               marginBottom: spacing.sm,
-              textTransform: "uppercase",
-              letterSpacing: 0.8,
             },
           ]}>
           Details
@@ -109,11 +111,9 @@ export const DebtForm: React.FC<DebtFormProps> = ({
             {
               color: colors.onSurfaceVariant,
               marginBottom: spacing.sm,
-              textTransform: "uppercase",
-              letterSpacing: 0.8,
             },
           ]}>
-          Terms (Optional)
+          Terms (optional)
         </Text>
         <DebtPaymentFields minPaymentRef={minPaymentRef} formData={formData} updateField={updateField} interestRateRef={interestRateRef} showMore={showMore} descriptionRef={descriptionRef} />
         {errors.minimumPayment || errors.interestRate ? (
@@ -157,16 +157,14 @@ export const DebtForm: React.FC<DebtFormProps> = ({
 
         {/* Record Payment Action Button (Editing only) */}
         {isEditing && (
-          <TouchableOpacity
-            style={[
-              styles.submitButton,
-              {
-                backgroundColor: colors.tertiaryContainer,
-                marginBottom: spacing.md,
-                flexDirection: "row",
-                gap: 8,
-              },
-            ]}
+          <Button
+            title="Record Payment"
+            variant="secondary"
+            icon="card-outline"
+            size="large"
+            fullWidth
+            disabled={loading}
+            style={{ marginBottom: spacing.md }}
             onPress={() => {
               if (debt) {
                 navigation.navigate("AddPayment", {
@@ -178,45 +176,18 @@ export const DebtForm: React.FC<DebtFormProps> = ({
                 });
               }
             }}
-            disabled={loading}>
-            <Ionicons
-              name="card-outline"
-              size={20}
-              color={colors.onTertiaryContainer}
-            />
-            <Text
-              style={[
-                typography.bodyLarge,
-                { color: colors.onTertiaryContainer, fontWeight: "700" },
-              ]}>
-              Record Payment
-            </Text>
-          </TouchableOpacity>
+          />
         )}
 
         {/* Primary Save Button at bottom of ScrollView */}
-        <TouchableOpacity
-          style={[
-            styles.submitButton,
-            {
-              backgroundColor: colors.primaryContainer,
-              opacity: loading ? 0.7 : 1,
-            },
-          ]}
+        <Button
+          title={loading ? "Saving..." : isEditing ? "Update Debt" : "Create Debt"}
           onPress={handleSubmit}
-          disabled={loading}>
-          <Text
-            style={[
-              typography.bodyLarge,
-              { color: colors.onPrimaryContainer, fontWeight: "700" },
-            ]}>
-            {loading
-              ? "Saving..."
-              : isEditing
-                ? "Update Debt"
-                : "Create Debt"}
-          </Text>
-        </TouchableOpacity>
+          loading={loading}
+          size="large"
+          fullWidth
+          style={{ marginTop: spacing.xs }}
+        />
       </ScrollView>
 
       {showDatePicker && (

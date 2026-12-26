@@ -67,9 +67,7 @@ export const styles = StyleSheet.create({
     width: 28,
     height: 28,
     borderRadius: 9,
-    backgroundColor: "rgba(108,92,231,0.1)",
     borderWidth: 1,
-    borderColor: "rgba(108,92,231,0.12)",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -79,7 +77,6 @@ export const styles = StyleSheet.create({
     paddingTop: 16,
     marginTop: 16,
     borderTopWidth: 1,
-    borderTopColor: "rgba(108,92,231,0.1)",
   },
 
   // ── Breakdown ──────────────────────────────────────
@@ -87,11 +84,8 @@ export const styles = StyleSheet.create({
     marginBottom: 14,
   },
   breakdownTitle: {
-    fontSize: 11,
+    fontSize: 13,
     fontWeight: "600",
-    color: UI.COLORS.TEXT_MUTED,
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
     marginBottom: 12,
   },
   breakdownItem: {
@@ -102,11 +96,6 @@ export const styles = StyleSheet.create({
     alignItems: "center",
     marginBottom: 6,
     gap: 6,
-  },
-  breakdownDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
   },
   breakdownLabel: {
     fontSize: 13,
@@ -120,7 +109,6 @@ export const styles = StyleSheet.create({
   },
   breakdownBarTrack: {
     height: 5,
-    backgroundColor: "rgba(108,92,231,0.1)",
     borderRadius: 3,
     overflow: "hidden",
   },
@@ -136,16 +124,13 @@ export const styles = StyleSheet.create({
     gap: 10,
     marginBottom: 14,
     padding: 12,
-    backgroundColor: "rgba(108,92,231,0.06)",
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "rgba(108,92,231,0.1)",
   },
   noteIconBox: {
     width: 24,
     height: 24,
     borderRadius: 7,
-    backgroundColor: "rgba(108,92,231,0.12)",
     alignItems: "center",
     justifyContent: "center",
     marginTop: 1,
@@ -167,11 +152,10 @@ export const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
+    minHeight: 48,
     paddingVertical: 10,
     borderRadius: 10,
-    backgroundColor: "rgba(108,92,231,0.08)",
     borderWidth: 1,
-    borderColor: "rgba(108,92,231,0.15)",
     gap: 6,
   },
   deleteBtn: {

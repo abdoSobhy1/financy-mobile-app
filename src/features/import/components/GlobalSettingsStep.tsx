@@ -70,7 +70,7 @@ export const GlobalSettingsStep: React.FC<GlobalSettingsStepProps> = ({
         iconPosition: "right",
       }}>
       {/* Transaction Type Selector */}
-      <SectionHeading text="DEFAULT TRANSACTION TYPE" />
+      <SectionHeading text="Default transaction type" />
       <View style={styles.typeSelector}>
         <TouchableOpacity
           style={[
@@ -143,7 +143,7 @@ export const GlobalSettingsStep: React.FC<GlobalSettingsStepProps> = ({
 
       {/* Account & Wallet Assignment */}
       <ImportSectionList
-        heading="ACCOUNT & WALLET"
+        heading="Account & wallet"
         items={[
           {
             key: "target-wallet",
@@ -187,7 +187,7 @@ export const GlobalSettingsStep: React.FC<GlobalSettingsStepProps> = ({
 
       {/* Budget Assignment & Categories Preview */}
       <ImportSectionList
-        heading="BUDGET & CATEGORIES"
+        heading="Budget & categories"
         items={[
           {
             key: "target-budget",
@@ -261,11 +261,10 @@ export const GlobalSettingsStep: React.FC<GlobalSettingsStepProps> = ({
                             borderColor: colors.outlineVariant,
                           },
                         ]}>
-                        <View
-                          style={[
-                            styles.categoryDot,
-                            { backgroundColor: resolved.iconColor },
-                          ]}
+                        <Ionicons
+                          name={(category.icon || "pricetag-outline") as any}
+                          size={13}
+                          color={resolved.iconColor}
                         />
                         <Text style={[typography.caption, { color: colors.onSurface }]}>
                           {category.name}
@@ -290,7 +289,7 @@ export const GlobalSettingsStep: React.FC<GlobalSettingsStepProps> = ({
 
       {/* Advanced Options */}
       <ImportSectionList
-        heading="ADVANCED OPTIONS"
+        heading="Advanced options"
         items={[
           {
             key: "create-missing-categories",

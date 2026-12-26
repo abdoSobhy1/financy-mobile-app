@@ -1,11 +1,11 @@
 import { useCategoriesScreen } from "../hooks/useCategoriesScreen";
 import React from "react";
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, StatusBar, Dimensions } from "react-native";
+import { View, Text, StyleSheet, TouchableOpacity, FlatList, StatusBar, Dimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 
 import { useAppTheme, resolveCategoryColor } from "../../../shared/theme/ThemeProvider";
-import { AppHeader } from "../../../shared/ui/AppHeader";
+import { AmbientGlowBackground, AppHeader, Card, IconChip } from "../../../shared/ui";
 import { CategoryCreationModal } from "../components/CategoryCreationModal";
 
 import { formatCurrency } from "../../../shared/utils";
@@ -31,10 +31,8 @@ export const CategoriesScreen: React.FC = () => {
     filtered,
     handleAdd,
     handleEdit,
-    handleCardPress
+    handleCardPress,
   } = useCategoriesScreen();
-
-  // ── Render ──────────────────────────────────────────────────────────
 
   const renderGridCard = (cat: Category) => {
     const spendingData = topSpendingCategories.find((t) => t.category.id === cat.id);
@@ -42,14 +40,14 @@ export const CategoriesScreen: React.FC = () => {
     const resolved = resolveCategoryColor(cat.color, isDark);
 
     return (
-      <TouchableOpacity
-        key={cat.id}
-        style={[
-          styles.categoryCard,
-          { backgroundColor: colors.surface, borderColor: colors.outlineVariant },
-        ]}
-        onPress={() => handleCardPress(cat)}
-        activeOpacity={0.7}>
+      <Card
+        variant="glass"
+        padding="none"
+        borderRadius={20}
+        accessibilityLabel={`${cat.name}, ${cat.type === "expense" ? "Expense" : "Income"}`}
+        style={{ width: CARD_WIDTH, margin: CARD_MARGIN }}
+        contentStyle={[styles.categoryCard, { width: "100%", margin: 0, backgroundColor: "transparent", borderWidth: 0 }]}
+        onPress={() => handleCardPress(cat)}>
         <View style={[styles.iconBox, { backgroundColor: resolved.bg }]}>
           <Ionicons name={(cat.icon || "pricetag") as React.ComponentProps<typeof Ionicons>["name"]} size={24} color={resolved.fg} />
         </View>
@@ -66,7 +64,7 @@ export const CategoriesScreen: React.FC = () => {
             {formatCurrency(spent)}
           </Text>
         )}
-      </TouchableOpacity>
+      </Card>
     );
   };
 
@@ -76,112 +74,134 @@ export const CategoriesScreen: React.FC = () => {
     const resolved = resolveCategoryColor(cat.color, isDark);
 
     return (
-      <TouchableOpacity
-        key={cat.id}
-        style={[styles.listRow, { backgroundColor: colors.surface, borderColor: colors.outlineVariant }]}
-        onPress={() => handleCardPress(cat)}
-        activeOpacity={0.7}>
+      <Card
+        variant="glass"
+        padding="none"
+        borderRadius={18}
+        accessibilityLabel={`${cat.name}, ${cat.type === "expense" ? "Expense" : "Income"}, ${cat.entryCount || 0} transactions`}
+        contentStyle={[styles.listRow, { backgroundColor: "transparent", borderWidth: 0 }]}
+        onPress={() => handleCardPress(cat)}>
         <View style={[styles.listIconBox, { backgroundColor: resolved.bg }]}>
           <Ionicons name={(cat.icon || "pricetag") as React.ComponentProps<typeof Ionicons>["name"]} size={20} color={resolved.fg} />
         </View>
         <View style={{ flex: 1 }}>
           <Text style={[typography.label, { color: colors.onBackground }]}>{cat.name}</Text>
           <Text style={[typography.bodySmall, { color: colors.onSurfaceVariant }]}>
-            {cat.type === "expense" ? "Expense" : "Income"} · {cat.entryCount || 0} transactions
+            {cat.type === "expense" ? "Expense" : "Income"}, {cat.entryCount || 0} transactions
           </Text>
         </View>
         {spent > 0 && (
           <Text style={[typography.label, { color: resolved.fg }]}>{formatCurrency(spent)}</Text>
         )}
         <Ionicons name="chevron-forward" size={16} color={colors.onSurfaceVariant} style={{ marginLeft: 8 }} />
-      </TouchableOpacity>
+      </Card>
     );
   };
 
-  return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top"]}>
-      <StatusBar barStyle={isDark ? "light-content" : "dark-content"} backgroundColor="transparent" translucent />
-      <AppHeader title="Categories" showBack={true} showSettings={false} />
-
-      <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: 100 }}>
-
-        {/* Type filter pills */}
-        <View style={styles.filterRow}>
-          {(["all", "expense", "income"] as const).map((t) => (
+  const listHeader = (
+    <>
+      <View style={styles.filterRow}>
+        {(["all", "expense", "income"] as const).map((t) => {
+          const label = t === "all" ? "All" : t === "expense" ? "Expenses" : "Income";
+          const isSelected = activeType === t;
+          return (
             <TouchableOpacity
               key={t}
+              accessibilityRole="button"
+              accessibilityLabel={`Filter ${label}`}
+              accessibilityState={{ selected: isSelected }}
+              hitSlop={{ top: 8, bottom: 8, left: 2, right: 2 }}
               style={[
                 styles.filterPill,
-                { backgroundColor: activeType === t ? colors.primaryContainer : colors.surfaceVariant },
+                {
+                  backgroundColor: isSelected ? colors.primary : colors.surfaceVariant,
+                  borderWidth: 1,
+                  borderColor: isSelected ? colors.primary : colors.outlineVariant,
+                },
               ]}
               onPress={() => setActiveType(t)}>
               <Text
                 style={[
                   typography.bodySmall,
                   {
-                    color: activeType === t ? colors.onPrimaryContainer : colors.onSurfaceVariant,
+                    color: isSelected ? colors.onPrimary : colors.onSurfaceVariant,
                     fontWeight: "600",
-                    textTransform: "capitalize",
                   },
                 ]}>
-                {t === "all" ? "All" : t === "expense" ? "Expenses" : "Income"}
+                {label}
               </Text>
             </TouchableOpacity>
-          ))}
+          );
+        })}
 
-          {/* Spacer */}
-          <View style={{ flex: 1 }} />
+        <View style={{ flex: 1 }} />
 
-          {/* View toggle */}
-          <TouchableOpacity
-            style={[styles.viewToggle, { backgroundColor: colors.surfaceVariant }]}
-            onPress={() => setViewMode(viewMode === "grid" ? "list" : "grid")}>
-            <Ionicons
-              name={viewMode === "grid" ? "list-outline" : "grid-outline"}
-              size={18}
-              color={colors.onSurfaceVariant}
-            />
-          </TouchableOpacity>
+        <IconChip
+          variant="glass"
+          shape="circle"
+          size={38}
+          iconName={viewMode === "grid" ? "list-outline" : "grid-outline"}
+          iconSize={18}
+          accessibilityLabel={viewMode === "grid" ? "Switch to list view" : "Switch to grid view"}
+          onPress={() => setViewMode(viewMode === "grid" ? "list" : "grid")}
+        />
+      </View>
+
+      <Text style={[typography.bodySmall, { color: colors.onSurfaceVariant, marginBottom: spacing.lg }]}>
+        {filtered.length} {activeType === "all" ? "total" : activeType} categories
+      </Text>
+    </>
+  );
+
+  const listFooter =
+    viewMode === "grid" ? (
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel="Add new category"
+        style={[styles.addCard, { borderColor: colors.outlineVariant }]}
+        onPress={() => setShowAddModal(true)}
+        activeOpacity={0.7}>
+        <View style={[styles.iconBox, { backgroundColor: colors.primaryContainer + "44" }]}>
+          <Ionicons name="add" size={28} color={colors.primary} />
         </View>
+        <Text style={[typography.label, { color: colors.primary }]}>Add new</Text>
+      </TouchableOpacity>
+    ) : (
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel="Add new category"
+        style={[styles.listAddRow, { backgroundColor: colors.primaryContainer + "22", borderColor: colors.primary + "44" }]}
+        onPress={() => setShowAddModal(true)}
+        activeOpacity={0.7}>
+        <View style={[styles.listIconBox, { backgroundColor: colors.primaryContainer + "44" }]}>
+          <Ionicons name="add" size={20} color={colors.primary} />
+        </View>
+        <Text style={[typography.label, { color: colors.primary }]}>Add new category</Text>
+      </TouchableOpacity>
+    );
 
-        {/* Summary */}
-        <Text style={[typography.bodySmall, { color: colors.onSurfaceVariant, marginBottom: spacing.lg }]}>
-          {filtered.length} {activeType === "all" ? "total" : activeType} categories
-        </Text>
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+      <AmbientGlowBackground variant="minimal" />
+      <StatusBar barStyle={isDark ? "light-content" : "dark-content"} backgroundColor="transparent" translucent />
+      <SafeAreaView style={{ flex: 1 }} edges={["top"]}>
+        <AppHeader title="Categories" showBack={true} showSettings={false} />
 
-        {/* Grid or List */}
-        {viewMode === "grid" ? (
-          <View style={{ flexDirection: "row", flexWrap: "wrap", marginHorizontal: -CARD_MARGIN }}>
-            {filtered.map(renderGridCard)}
+        <FlatList
+          key={viewMode}
+          data={filtered}
+          numColumns={viewMode === "grid" ? 2 : 1}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={{ padding: spacing.lg, paddingBottom: 100 }}
+          columnWrapperStyle={viewMode === "grid" ? { marginHorizontal: -CARD_MARGIN } : undefined}
+          ItemSeparatorComponent={viewMode === "list" ? () => <View style={{ height: 10 }} /> : undefined}
+          ListHeaderComponent={listHeader}
+          ListFooterComponent={listFooter}
+          ListFooterComponentStyle={viewMode === "list" ? { marginTop: 10 } : undefined}
+          renderItem={({ item }) => (viewMode === "grid" ? renderGridCard(item) : renderListRow(item))}
+        />
+      </SafeAreaView>
 
-            {/* Add New */}
-            <TouchableOpacity
-              style={[styles.addCard, { borderColor: colors.outlineVariant }]}
-              onPress={() => setShowAddModal(true)}
-              activeOpacity={0.7}>
-              <View style={[styles.iconBox, { backgroundColor: colors.primaryContainer + "44" }]}>
-                <Ionicons name="add" size={28} color={colors.primary} />
-              </View>
-              <Text style={[typography.label, { color: colors.primary }]}>Add New</Text>
-            </TouchableOpacity>
-          </View>
-        ) : (
-          <View style={{ gap: 10 }}>
-            {filtered.map(renderListRow)}
-            <TouchableOpacity
-              style={[styles.listAddRow, { backgroundColor: colors.primaryContainer + "22", borderColor: colors.primary + "44" }]}
-              onPress={() => setShowAddModal(true)}
-              activeOpacity={0.7}>
-              <View style={[styles.listIconBox, { backgroundColor: colors.primaryContainer + "44" }]}>
-                <Ionicons name="add" size={20} color={colors.primary} />
-              </View>
-              <Text style={[typography.label, { color: colors.primary }]}>Add New Category</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-      </ScrollView>
-
-      {/* Modals */}
       <CategoryCreationModal
         visible={showAddModal}
         onClose={() => setShowAddModal(false)}
@@ -202,7 +222,7 @@ export const CategoriesScreen: React.FC = () => {
           title={`Edit "${editingCategory.name}"`}
         />
       )}
-    </SafeAreaView>
+    </View>
   );
 };
 
@@ -219,8 +239,8 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   viewToggle: {
-    width: 36,
-    height: 36,
+    width: 40,
+    height: 40,
     borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
@@ -255,6 +275,7 @@ const styles = StyleSheet.create({
   listRow: {
     flexDirection: "row",
     alignItems: "center",
+    minHeight: 48,
     padding: 14,
     borderRadius: 16,
     borderWidth: 1,
@@ -263,6 +284,7 @@ const styles = StyleSheet.create({
   listAddRow: {
     flexDirection: "row",
     alignItems: "center",
+    minHeight: 48,
     padding: 14,
     borderRadius: 16,
     borderWidth: 1,

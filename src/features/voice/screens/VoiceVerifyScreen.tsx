@@ -8,6 +8,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { AmbientGlowBackground, IconChip } from "../../../shared/ui";
 import { formatCurrency } from "../../../shared/utils";
 
 import { CategoryCreationModal } from "../../categories/components/CategoryCreationModal";
@@ -50,16 +51,22 @@ export const VoiceVerifyScreen: React.FC = () => {
 
   // ── Render ─────────────────────────────────────────────────────────────
   return (
-    <SafeAreaView
-      style={[styles.container, { backgroundColor: colors.background }]}
-      edges={["top", "bottom"]}>
-      <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
+    <View style={[styles.container, { backgroundColor: colors.background }]}>
+      <AmbientGlowBackground variant="minimal" />
+      <StatusBar barStyle={isDark ? "light-content" : "dark-content"} backgroundColor="transparent" translucent />
+      <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom"]}>
 
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
-          <Ionicons name="arrow-back" size={24} color={colors.onBackground} />
-        </TouchableOpacity>
+        <IconChip
+          variant="glass"
+          shape="circle"
+          size={40}
+          iconName="chevron-back"
+          iconSize={20}
+          accessibilityLabel="Go back"
+          onPress={() => navigation.goBack()}
+        />
         <View style={{ alignItems: "center" }}>
           <Text style={[typography.h3, { color: colors.onBackground }]}>
             {source === "ocr" ? "Verify Receipt Items" : "Verify Transactions"}
@@ -143,6 +150,7 @@ export const VoiceVerifyScreen: React.FC = () => {
         onCreateCategory={handleQuickCreateCategory}
         type={editData.type}
       />
-    </SafeAreaView>
+      </SafeAreaView>
+    </View>
   );
 };

@@ -149,7 +149,7 @@ export class ExcelImportService {
           // Add date parsing preview for potential date columns
           if (this.detectColumnType(dataRows, index) === "date" && value) {
             const parsedDate = this.parseDate(value);
-            return parsedDate ? `${value} → ${parsedDate.toLocaleDateString()}` : `${value} ⚠️ Invalid`;
+            return parsedDate ? `${value} -> ${parsedDate.toLocaleDateString()}` : `${value} (Invalid date)`;
           }
           return value;
         }),

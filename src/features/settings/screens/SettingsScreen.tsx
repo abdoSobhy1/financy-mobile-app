@@ -13,7 +13,7 @@ import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { AppHeader } from "../../../shared/ui";
+import { AmbientGlowBackground, AppHeader } from "../../../shared/ui";
 
 import { FirebaseCleanupModal } from "../components/FirebaseCleanupModal";
 
@@ -47,12 +47,15 @@ export const SettingsScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background, paddingTop: insets.top }}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+      <AmbientGlowBackground variant="minimal" />
       <StatusBar barStyle={isDark ? "light-content" : "dark-content"} backgroundColor="transparent" translucent />
 
-      <AppHeader title="Settings" showSettings={false} />
+      <View style={{ flex: 1, paddingTop: insets.top }}>
+        <AppHeader title="Settings" showSettings={false} />
 
-      <SettingsSections settings={settings} />
+        <SettingsSections settings={settings} />
+      </View>
 
       <CurrencyPickerModal
         showCurrencyPicker={showCurrencyPicker}

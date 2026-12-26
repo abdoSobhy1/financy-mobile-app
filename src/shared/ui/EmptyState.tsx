@@ -1,7 +1,8 @@
 import React from "react";
-import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
+import { View, Text, StyleSheet } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { UI } from "../constants";
+import { useAppTheme } from "../theme/ThemeProvider";
+import Button from "./Button";
 
 interface EmptyStateProps {
   icon: string;
@@ -14,17 +15,52 @@ interface EmptyStateProps {
 }
 
 export const EmptyState: React.FC<EmptyStateProps> = ({ icon, title, message, action }) => {
+  const { colors, glass, typography, spacing, resolveFontFamily } = useAppTheme();
+
   return (
-    <View style={styles.container}>
-      <View style={styles.iconContainer}>
-        <Ionicons name={icon as any} size={64} color={UI.COLORS.TEXT_MUTED} />
+    <View style={[styles.container, { paddingHorizontal: spacing.xl, paddingVertical: spacing.xl }]}>
+      <View
+        style={[
+          styles.iconContainer,
+          {
+            marginBottom: spacing.lg,
+            backgroundColor: glass.contentSurfaceElevated,
+            borderColor: glass.contentBorder,
+          },
+        ]}>
+        <Ionicons name={icon as any} size={32} color={colors.onSurfaceVariant} />
       </View>
-      <Text style={styles.title}>{title}</Text>
-      <Text style={styles.message}>{message}</Text>
+      <Text
+        style={[
+          typography.h3,
+          styles.title,
+          {
+            color: colors.onSurface,
+            marginBottom: spacing.sm,
+            fontFamily: resolveFontFamily(title, "semibold"),
+          },
+        ]}>
+        {title}
+      </Text>
+      <Text
+        style={[
+          typography.bodyMedium,
+          styles.message,
+          {
+            color: colors.onSurfaceVariant,
+            marginBottom: spacing.lg,
+            fontFamily: resolveFontFamily(message, "regular"),
+          },
+        ]}>
+        {message}
+      </Text>
       {action && (
-        <TouchableOpacity style={styles.actionButton} onPress={action.onPress}>
-          <Text style={styles.actionText}>{action.text}</Text>
-        </TouchableOpacity>
+        <Button
+          title={action.text}
+          variant="primary"
+          size="medium"
+          onPress={action.onPress}
+        />
       )}
     </View>
   );
@@ -35,35 +71,20 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
-    paddingHorizontal: UI.SPACING.XL,
-    paddingVertical: UI.SPACING.XL,
   },
   iconContainer: {
-    marginBottom: UI.SPACING.LG,
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
   },
   title: {
-    fontSize: 20,
-    fontWeight: "600",
-    color: UI.COLORS.TEXT_PRIMARY,
     textAlign: "center",
-    marginBottom: UI.SPACING.SM,
   },
   message: {
-    fontSize: 16,
-    color: UI.COLORS.TEXT_SECONDARY,
     textAlign: "center",
-    lineHeight: 22,
-    marginBottom: UI.SPACING.LG,
-  },
-  actionButton: {
-    paddingHorizontal: UI.SPACING.LG,
-    paddingVertical: UI.SPACING.MD,
-    backgroundColor: UI.COLORS.PRIMARY,
-    borderRadius: UI.CARD_RADIUS,
-  },
-  actionText: {
-    fontSize: 16,
-    fontWeight: "500",
-    color: "white",
+    maxWidth: 300,
   },
 });

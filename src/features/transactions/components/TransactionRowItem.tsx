@@ -5,8 +5,8 @@ import { Ionicons } from "@expo/vector-icons";
 
 import { Transaction } from "../../../shared/types";
 import { isSecretTransaction } from "../../wallets/model/walletVisibility";
-
-import { IconChip } from "../../../shared/ui";
+import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { Card, IconChip } from "../../../shared/ui";
 
 import { format } from "date-fns";
 
@@ -34,9 +34,6 @@ export const TransactionRowItem: React.FC<TransactionRowItemProps> = React.memo(
     walletsMap,
     secretWalletIds,
     isAdjustment,
-    isFirst,
-    isLast,
-    isOnlyOne,
     isSelected,
     isSelectionMode,
     onPress,
@@ -44,6 +41,7 @@ export const TransactionRowItem: React.FC<TransactionRowItemProps> = React.memo(
     colors,
     styles,
   }) => {
+    const { glow } = useAppTheme();
     const anim = useRef(
       new Animated.Value(isSelectionMode && isSelected ? 1 : 0),
     ).current;
@@ -58,121 +56,107 @@ export const TransactionRowItem: React.FC<TransactionRowItemProps> = React.memo(
 
     const animatedBg = anim.interpolate({
       inputRange: [0, 1],
-      outputRange: ["transparent", colors.surfaceVariant],
+      outputRange: ["transparent", glow.accentGlowSoft],
     });
 
-    const isIncome = tx.type === "income";
     const isTransfer = tx.type === "transfer";
     const fromWallet = tx.accountId ? walletsMap[tx.accountId] : null;
     const toWallet = tx.toAccountId ? walletsMap[tx.toAccountId] : null;
 
-    const transferTitle =
-      fromWallet?.name && toWallet?.name
-        ? `${fromWallet.name} → ${toWallet.name}`
-        : tx.description?.replace(/^Transfer:\s*/i, "") || "Transfer";
-
-    const transferSubtitle =
-      fromWallet?.name && toWallet?.name
-        ? `${fromWallet.name} → ${toWallet.name} • ${format(new Date(tx.date), "hh:mm a")}`
-        : tx.description && tx.description.includes("->")
-          ? `${tx.description.replace(/^Transfer:\s*/i, "")} • ${format(new Date(tx.date), "hh:mm a")}`
-          : `Transfer • ${format(new Date(tx.date), "hh:mm a")}`;
-
-    const reconcileSubtitle = fromWallet?.name
-      ? `${fromWallet.name} • Reconcile • ${format(new Date(tx.date), "hh:mm a")}`
-      : `Reconcile • ${format(new Date(tx.date), "hh:mm a")}`;
-
-    const selectedRadiusStyle = isOnlyOne
-      ? { borderRadius: 18 }
-      : isFirst
-        ? {
-          borderTopLeftRadius: 18,
-          borderTopRightRadius: 18,
-          borderBottomLeftRadius: 3,
-          borderBottomRightRadius: 3,
-        }
-        : isLast
-          ? {
-            borderBottomLeftRadius: 18,
-            borderBottomRightRadius: 18,
-            borderTopLeftRadius: 3,
-            borderTopRightRadius: 3,
-          }
-          : {
-            borderRadius: 3,
-          };
-
     return (
-      <View key={tx.id}>
+      <Card
+        key={tx.id}
+        variant="glass"
+        padding="none"
+        borderRadius={20}
+        style={
+          isSelected
+            ? { borderColor: glow.accentVibrant, borderWidth: 1.5 }
+            : undefined
+        }>
         <AnimatedTouchable
           style={[
-            styles.txRow,
-            { backgroundColor: animatedBg },
-            selectedRadiusStyle,
+            {
+              flexDirection: "row",
+              alignItems: "center",
+              paddingHorizontal: 14,
+              paddingVertical: 13,
+              backgroundColor: animatedBg,
+            },
           ]}
           onPress={onPress}
           onLongPress={onLongPress}
-          activeOpacity={0.7}>
-          <TransactionSummary transaction={tx} category={cat} fromWallet={fromWallet} toWallet={toWallet} dateLabel={format(new Date(tx.date), "hh:mm a")} secret={isSecretTransaction(tx, secretWalletIds)} adjustment={isAdjustment} leading={<View
-            style={{
-              width: 44,
-              height: 44,
-              marginRight: 14,
-              justifyContent: "center",
-              alignItems: "center",
-            }}>
-            <Animated.View
-              style={{
-                position: "absolute",
-                opacity: anim.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: [1, 0],
-                }),
-              }}>
-              <IconChip
-                icon={
-                  (isTransfer
-                    ? "swap-horizontal-outline"
-                    : isAdjustment
-                      ? "wallet-outline"
-                      : cat?.icon || "receipt-outline") as React.ComponentProps<typeof Ionicons>["name"]
-                }
-                color={
-                  isTransfer
-                    ? colors.onSurfaceVariant
-                    : isAdjustment
-                      ? "teal"
-                      : cat?.color || colors.primary
-                }
-                size="md"
-              />
-            </Animated.View>
+          activeOpacity={0.75}>
+          <TransactionSummary
+            transaction={tx}
+            category={cat}
+            fromWallet={fromWallet}
+            toWallet={toWallet}
+            dateLabel={format(new Date(tx.date), "hh:mm a")}
+            secret={isSecretTransaction(tx, secretWalletIds)}
+            adjustment={isAdjustment}
+            leading={
+              <View
+                style={{
+                  width: 44,
+                  height: 44,
+                  marginRight: 14,
+                  justifyContent: "center",
+                  alignItems: "center",
+                }}>
+                <Animated.View
+                  style={{
+                    position: "absolute",
+                    opacity: anim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [1, 0],
+                    }),
+                  }}>
+                  <IconChip
+                    icon={
+                      (isTransfer
+                        ? "swap-horizontal-outline"
+                        : isAdjustment
+                          ? "wallet-outline"
+                          : cat?.icon || "receipt-outline") as React.ComponentProps<typeof Ionicons>["name"]
+                    }
+                    color={
+                      isTransfer
+                        ? colors.onSurfaceVariant
+                        : isAdjustment
+                          ? "teal"
+                          : cat?.color || colors.primary
+                    }
+                    size="md"
+                  />
+                </Animated.View>
 
-            <Animated.View
-              style={[
-                styles.iconBadge,
-                {
-                  position: "absolute",
-                  marginRight: 0,
-                  backgroundColor: colors.primary,
-                  opacity: anim,
-                  transform: [
+                <Animated.View
+                  style={[
+                    styles.iconBadge,
                     {
-                      scale: anim.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [0.65, 1],
-                      }),
+                      position: "absolute",
+                      marginRight: 0,
+                      backgroundColor: glow.accentVibrant,
+                      opacity: anim,
+                      transform: [
+                        {
+                          scale: anim.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: [0.65, 1],
+                          }),
+                        },
+                      ],
                     },
-                  ],
-                },
-              ]}
-              pointerEvents={isSelected ? "auto" : "none"}>
-              <Ionicons name="checkmark" size={22} color={colors.onPrimary} />
-            </Animated.View>
-          </View>} />
+                  ]}
+                  pointerEvents={isSelected ? "auto" : "none"}>
+                  <Ionicons name="checkmark" size={22} color={glow.onAccentVibrant} />
+                </Animated.View>
+              </View>
+            }
+          />
         </AnimatedTouchable>
-        {!isLast && <View style={styles.separator} />}
-      </View>
+      </Card>
     );
   },
 );

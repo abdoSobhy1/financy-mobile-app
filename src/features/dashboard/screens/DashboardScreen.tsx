@@ -5,7 +5,6 @@ import { Ionicons } from "@expo/vector-icons";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   Easing,
-  FadeIn,
   FadeOutRight,
   runOnJS,
   useAnimatedStyle,
@@ -24,7 +23,12 @@ import type { OverspentBudgetAlert } from "../model/dashboardMetrics";
 import { formatCurrency } from "../../../shared/utils";
 import { triggerHaptic } from "../../../shared/utils/haptics";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { AnimatedPressable, useTabBarHeight } from "../../../shared/ui";
+import {
+  AmbientGlowBackground,
+  AnimatedPressable,
+  IconChip,
+  useTabBarHeight,
+} from "../../../shared/ui";
 import { AppHeader } from "../../../shared/ui/AppHeader";
 import { WalletEditorModal } from "../../wallets/components/WalletEditorModal";
 import { TransferModal } from "../../wallets/components/TransferModal";
@@ -80,7 +84,6 @@ const SwipeableAlertCard: React.FC<SwipeableAlertCardProps> = ({
   return (
     <GestureDetector gesture={panGesture}>
       <Animated.View
-        entering={FadeIn.duration(200)}
         exiting={FadeOutRight.duration(180)}
         style={[
           styles.alertBanner,
@@ -148,8 +151,10 @@ const SwipeableAlertCard: React.FC<SwipeableAlertCardProps> = ({
               <AnimatedPressable
                 scaleTo={0.96}
                 haptic="tick"
+                accessibilityRole="button"
+                accessibilityLabel={`Clear all ${totalCount} budget alerts`}
                 onPress={onDismissAll}
-                hitSlop={{ top: 6, bottom: 6, left: 8, right: 8 }}>
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
                 <Text
                   style={{
                     fontSize: 11,
@@ -166,8 +171,10 @@ const SwipeableAlertCard: React.FC<SwipeableAlertCardProps> = ({
         <AnimatedPressable
           scaleTo={0.95}
           haptic="tick"
+          accessibilityRole="button"
+          accessibilityLabel={`Dismiss ${alert.name} alert`}
           onPress={() => onDismiss(alert.id)}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
           style={{ padding: 6 }}>
           <Ionicons name="close" size={20} color={colors.onErrorContainer} />
         </AnimatedPressable>
@@ -219,12 +226,14 @@ export const DashboardScreen: React.FC = () => {
     openAddWalletModal,
     handleCreateWalletSubmit,
     handleOpenTransferModal,
+    handleOpenLiveVoice,
+    isLiveVoiceActive,
     showAiChat,
     handleOpenAiChat,
     SCREEN_WIDTH,
   } = useDashboardScreen();
   const insets = useSafeAreaInsets();
-  const { colors, spacing, radius, isDark } = useAppTheme();
+  const { colors, glass, glow, spacing, radius, fonts, isDark } = useAppTheme();
   const tabBarHeight = useTabBarHeight();
 
   const visibleAlerts = useMemo(
@@ -238,69 +247,50 @@ export const DashboardScreen: React.FC = () => {
   const peekCount = Math.min(2, Math.max(0, visibleAlerts.length - 1));
 
   return (
-    <View
-      style={[
-        styles.container,
-        { backgroundColor: colors.background, paddingTop: insets.top },
-      ]}>
+    <View style={[styles.container, { backgroundColor: colors.background }]}>
+      <AmbientGlowBackground variant="hero" />
       <StatusBar
         barStyle={isDark ? "light-content" : "dark-content"}
         backgroundColor="transparent"
         translucent
       />
 
-      <AppHeader
-        title="Dashboard"
-        rightAction={
-          showAiChat ? (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <AnimatedPressable
-                scaleTo={0.96}
-                haptic="key"
-                onPress={handleOpenAiChat}
-                accessibilityLabel="Open Financy AI Chat"
-                style={{
-                  width: 38,
-                  height: 38,
-                  borderRadius: 19,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  backgroundColor: colors.primaryContainer,
-                }}>
-                <Ionicons
-                  name="sparkles"
-                  size={18}
-                  color={colors.onPrimaryContainer}
+      <View style={{ flex: 1, paddingTop: insets.top }}>
+        <AppHeader
+          title="Dashboard"
+          rightAction={
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              {showAiChat && (
+                <IconChip
+                  variant="glass"
+                  shape="circle"
+                  size={40}
+                  iconName="chatbubble-ellipses-outline"
+                  iconSize={19}
+                  accessibilityLabel="Open AI assistant chat"
+                  haptic="key"
+                  onPress={handleOpenAiChat}
                 />
-              </AnimatedPressable>
-              <AnimatedPressable
-                scaleTo={0.96}
-                haptic="tick"
+              )}
+              <IconChip
+                variant="glass"
+                shape="circle"
+                size={40}
+                iconName="settings-outline"
+                iconSize={19}
+                accessibilityLabel="Open settings"
                 onPress={() => navigation.navigate("Settings")}
-                accessibilityLabel="Open Settings"
-                style={{
-                  width: 42,
-                  height: 42,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}>
-                <Ionicons
-                  name="settings-outline"
-                  size={24}
-                  color={colors.onBackground}
-                />
-              </AnimatedPressable>
+              />
             </View>
-          ) : undefined
-        }
-      />
+          }
+        />
 
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={{
-          paddingTop: spacing.xs,
-          paddingBottom: tabBarHeight,
-        }}>
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={{
+            paddingTop: spacing.xs,
+            paddingBottom: tabBarHeight + 12,
+          }}>
           {/* Stacked Once-Per-Day Overspending Alert Deck */}
           {visibleAlerts.length > 0 && (
             <View
@@ -316,12 +306,12 @@ export const DashboardScreen: React.FC = () => {
                     style={[
                       stackStyles.peekCard,
                       {
-                        backgroundColor: colors.errorContainer,
+                        backgroundColor: glass.negativeBg,
                         borderRadius: radius.lg,
                         bottom: -14,
                         left: 16,
                         right: 16,
-                        opacity: 0.35,
+                        opacity: 0.45,
                       },
                     ]}
                   />
@@ -332,12 +322,12 @@ export const DashboardScreen: React.FC = () => {
                     style={[
                       stackStyles.peekCard,
                       {
-                        backgroundColor: colors.errorContainer,
+                        backgroundColor: glass.negativeBg,
                         borderRadius: radius.lg,
                         bottom: -7,
                         left: 8,
                         right: 8,
-                        opacity: 0.62,
+                        opacity: 0.72,
                       },
                     ]}
                   />
@@ -356,82 +346,84 @@ export const DashboardScreen: React.FC = () => {
           )}
 
           {/* Dashboard Summary Cards - Horizontal Scroll */}
-          <Animated.View entering={FadeIn.duration(220)}>
-            <DashboardBalanceCards
-              SCREEN_WIDTH={SCREEN_WIDTH}
-              activeCardIndex={activeCardIndex}
-              setActiveCardIndex={setActiveCardIndex}
-              balanceHistory={balanceHistory}
-              toggleHideBalances={toggleHideBalances}
-              hideBalances={hideBalances}
-              maskCurrency={maskCurrency}
-              balance={balance}
-              balanceChangePct={balanceChangePct}
-              totalIncome={totalIncome}
-              totalExpenses={totalExpenses}
-              budgetedExpenses={budgetedExpenses}
-              totalBudget={totalBudget}
-              daysLeftInPeriod={daysLeftInPeriod}
-              navigation={navigation}
-            />
-          </Animated.View>
+          <DashboardBalanceCards
+            SCREEN_WIDTH={SCREEN_WIDTH}
+            activeCardIndex={activeCardIndex}
+            setActiveCardIndex={setActiveCardIndex}
+            balanceHistory={balanceHistory}
+            toggleHideBalances={toggleHideBalances}
+            hideBalances={hideBalances}
+            maskCurrency={maskCurrency}
+            balance={balance}
+            balanceChangePct={balanceChangePct}
+            totalIncome={totalIncome}
+            totalExpenses={totalExpenses}
+            budgetedExpenses={budgetedExpenses}
+            totalBudget={totalBudget}
+            daysLeftInPeriod={daysLeftInPeriod}
+            navigation={navigation}
+          />
 
           {/* Carousel Pagination Dots */}
           <View style={[styles.paginationRow, { marginBottom: spacing.lg }]}>
-            {[0, 1].map((idx) => {
-              const active = activeCardIndex === idx;
-              return (
-                <View
-                  key={`dot_${idx}`}
-                  style={[
-                    styles.paginationDot,
-                    {
-                      width: active ? 18 : 6,
-                      backgroundColor: active
-                        ? colors.primary
-                        : colors.outlineVariant,
-                    },
-                  ]}
-                />
-              );
-            })}
+            <View
+              style={[
+                styles.paginationDot,
+                {
+                  width: activeCardIndex === 0 ? 18 : 6,
+                  backgroundColor:
+                    activeCardIndex === 0
+                      ? glow.accentVibrant
+                      : glass.borderHighlight,
+                },
+              ]}
+            />
+            <View
+              style={[
+                styles.paginationDot,
+                {
+                  width: activeCardIndex === 1 ? 18 : 6,
+                  backgroundColor:
+                    activeCardIndex === 1
+                      ? glow.accentVibrant
+                      : glass.borderHighlight,
+                },
+              ]}
+            />
           </View>
 
-          {/* Wallets & Accounts Strip */}
-          <Animated.View entering={FadeIn.delay(45).duration(220)}>
-            <DashboardWalletsSection
-              navigation={navigation}
-              openAddWalletModal={openAddWalletModal}
-              handleOpenTransferModal={handleOpenTransferModal}
-              visibleWallets={visibleWallets}
-              walletBalances={walletBalances}
-              maskCurrency={maskCurrency}
-            />
-          </Animated.View>
+          {/* Quick Actions & Quick Add Row */}
+          <DashboardQuickAddSection
+            quickAddSlots={quickAddSlots}
+            handleQuickAddPress={handleQuickAddPress}
+            handleOpenLiveVoice={handleOpenLiveVoice}
+            isLiveVoiceActive={isLiveVoiceActive}
+            navigation={navigation}
+            setShowScanModal={setShowScanModal}
+          />
 
-          {/* Quick Add Row */}
-          <Animated.View entering={FadeIn.delay(85).duration(220)}>
-            <DashboardQuickAddSection
-              quickAddSlots={quickAddSlots}
-              handleQuickAddPress={handleQuickAddPress}
-              navigation={navigation}
-              setShowScanModal={setShowScanModal}
-            />
-          </Animated.View>
+          {/* Wallets & Accounts Strip */}
+          <DashboardWalletsSection
+            navigation={navigation}
+            openAddWalletModal={openAddWalletModal}
+            handleOpenTransferModal={handleOpenTransferModal}
+            visibleWallets={visibleWallets}
+            walletBalances={walletBalances}
+            maskCurrency={maskCurrency}
+          />
 
           {/* Recent Transactions Preview */}
-          <Animated.View entering={FadeIn.delay(120).duration(220)}>
-            <DashboardRecentTransactions
-              navigation={navigation}
-              recentTransactions={recentTransactions}
-              categoriesMap={categoriesMap}
-              wallets={wallets}
-              handleTransactionPress={handleTransactionPress}
-              maskCurrency={maskCurrency}
-              handleMorePress={handleMorePress}
-            />
-          </Animated.View>
+          <DashboardRecentTransactions
+            navigation={navigation}
+            recentTransactions={recentTransactions}
+            categoriesMap={categoriesMap}
+            wallets={wallets}
+            handleTransactionPress={handleTransactionPress}
+            maskCurrency={maskCurrency}
+            handleMorePress={handleMorePress}
+          />
         </ScrollView>
+      </View>
 
       {/* Reusable Modals */}
       <TransferModal
@@ -460,6 +452,14 @@ export const DashboardScreen: React.FC = () => {
 };
 
 const stackStyles = StyleSheet.create({
+  brandBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   deckContainer: {
     position: "relative",
   },

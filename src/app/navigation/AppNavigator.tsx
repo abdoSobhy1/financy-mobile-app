@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { NavigationContainer, createNavigationContainerRef } from "@react-navigation/native";
-import { createStackNavigator } from "@react-navigation/stack";
+import { CardStyleInterpolators, createStackNavigator } from "@react-navigation/stack";
 import { useAuth } from "../../features/auth/providers/AuthContext";
 import { SignInScreen } from "../../features/auth/screens/SignInScreen";
 import TabNavigator from "./TabNavigator";
@@ -43,7 +43,14 @@ const AppNavigator: React.FC = () => {
           <>
             <Stack.Screen name="Main" component={TabNavigator} />
             <Stack.Screen name="Settings" component={SettingsStackNavigator} />
-            <Stack.Screen name="AiChat" component={AiChatScreen} />
+            <Stack.Screen
+              name="AiChat"
+              component={AiChatScreen}
+              options={{
+                presentation: "modal",
+                cardStyleInterpolator: CardStyleInterpolators.forVerticalIOS,
+              }}
+            />
           </>
         ) : (
           <Stack.Screen name="SignIn" component={SignInScreen} />

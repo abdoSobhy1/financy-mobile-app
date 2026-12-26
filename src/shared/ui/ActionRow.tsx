@@ -14,16 +14,40 @@ interface ActionRowProps {
 }
 
 export function ActionRow({ icon, title, subtitle, onPress, rightElement, destructive }: ActionRowProps) {
-  const { colors } = useAppTheme();
+  const { colors, glass } = useAppTheme();
   return (
     <ListRow
-      title={title} subtitle={subtitle} onPress={onPress}
-      leading={<View style={[styles.icon, { backgroundColor: destructive ? colors.errorContainer : colors.primaryContainer }]}>
-        <Ionicons name={icon} size={16} color={destructive ? colors.error : colors.primary} />
-      </View>}
+      title={title}
+      subtitle={subtitle}
+      onPress={onPress}
+      leading={
+        <View
+          style={[
+            styles.icon,
+            {
+              backgroundColor: destructive ? glass.negativeBg : glass.surfaceElevated,
+              borderColor: destructive ? "transparent" : glass.border,
+              borderWidth: 1,
+            },
+          ]}>
+          <Ionicons
+            name={icon}
+            size={16}
+            color={destructive ? glass.negativeText : colors.primary}
+          />
+        </View>
+      }
       trailing={rightElement || <Ionicons name="chevron-forward" size={16} color={colors.onSurfaceVariant} />}
     />
   );
 }
 
-const styles = StyleSheet.create({ icon: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" } });
+const styles = StyleSheet.create({
+  icon: {
+    width: 34,
+    height: 34,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+});

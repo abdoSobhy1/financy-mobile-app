@@ -5,7 +5,6 @@ import React, { useEffect } from "react";
 import { View, Text, TouchableOpacity } from "react-native";
 import Animated, {
   Easing,
-  FadeIn,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
@@ -13,7 +12,7 @@ import Animated, {
 
 import { useAppTheme, type AppTheme } from "../../../shared/theme/ThemeProvider";
 import { Ionicons } from "@expo/vector-icons";
-import { Shimmer } from "../../../shared/ui";
+import { Card, Shimmer } from "../../../shared/ui";
 import { formatCurrency } from "../../../shared/utils";
 
 interface BudgetOverviewProps {
@@ -30,13 +29,14 @@ interface BudgetOverviewProps {
   navigation: BudgetListScreenController["navigation"];
 }
 export function BudgetOverview({ progressLoaded, spacing, colors, typography, totalBudget, isTotalOver, totalRemaining, totalProgressPercentage, totalSpent, ids, navigation }: BudgetOverviewProps) {
+  const { glass, glow } = useAppTheme();
   const clampedTotal = Math.min(100, Math.max(0, totalProgressPercentage));
-  const animatedTotal = useSharedValue(0);
+  const animatedTotal = useSharedValue(progressLoaded ? clampedTotal : 0);
 
   useEffect(() => {
     if (!progressLoaded) return;
     animatedTotal.value = withTiming(clampedTotal, {
-      duration: 560,
+      duration: 420,
       easing: Easing.out(Easing.cubic),
     });
   }, [clampedTotal, progressLoaded, animatedTotal]);
@@ -48,25 +48,16 @@ export function BudgetOverview({ progressLoaded, spacing, colors, typography, to
   if (!progressLoaded) {
     return (
       <View style={{ marginBottom: spacing.lg }}>
-        <View
-          style={[
-            styles.heroCard,
-            {
-              backgroundColor: colors.surface,
-              borderWidth: 1,
-              borderColor: colors.outlineVariant,
-            },
-          ]}
-        >
+        <Card variant="glass" padding="large" borderRadius={24}>
           <View style={styles.heroRow}>
             <View>
               <Text
                 style={[
                   typography.label,
-                  { color: colors.onSurfaceVariant, textTransform: "uppercase" },
+                  { color: colors.onSurfaceVariant },
                 ]}
               >
-                Total Monthly Budget
+                Total monthly budget
               </Text>
               <View style={{ marginTop: 8 }}>
                 <Shimmer width={150} height={32} borderRadius={6} />
@@ -76,7 +67,7 @@ export function BudgetOverview({ progressLoaded, spacing, colors, typography, to
               <Text
                 style={[
                   typography.label,
-                  { color: colors.onSurfaceVariant, textTransform: "uppercase" },
+                  { color: colors.onSurfaceVariant },
                 ]}
               >
                 Remaining
@@ -96,35 +87,23 @@ export function BudgetOverview({ progressLoaded, spacing, colors, typography, to
             <Shimmer width={90} height={14} borderRadius={4} />
             <Shimmer width={60} height={14} borderRadius={4} />
           </View>
-        </View>
+        </Card>
       </View>
     );
   }
 
   return (
-    <Animated.View
-      entering={FadeIn.duration(220)}
-      style={{ marginBottom: spacing.lg }}
-    >
-      <View
-        style={[
-          styles.heroCard,
-          {
-            backgroundColor: colors.surface,
-            borderWidth: 1,
-            borderColor: colors.outlineVariant,
-          },
-        ]}
-      >
+    <View style={{ marginBottom: spacing.lg }}>
+      <Card variant="glass" padding="large" borderRadius={24}>
         <View style={styles.heroRow}>
           <View>
             <Text
               style={[
                 typography.label,
-                { color: colors.onSurfaceVariant, textTransform: "uppercase" },
+                { color: colors.onSurfaceVariant },
               ]}
             >
-              Total Monthly Budget
+              Total monthly budget
             </Text>
             <Text
               style={[
@@ -139,7 +118,7 @@ export function BudgetOverview({ progressLoaded, spacing, colors, typography, to
             <Text
               style={[
                 typography.label,
-                { color: colors.onSurfaceVariant, textTransform: "uppercase" },
+                { color: colors.onSurfaceVariant },
               ]}
             >
               Remaining
@@ -148,7 +127,7 @@ export function BudgetOverview({ progressLoaded, spacing, colors, typography, to
               style={[
                 typography.h2,
                 {
-                  color: isTotalOver ? colors.error : colors.primary,
+                  color: isTotalOver ? glass.negativeText : glass.positiveText,
                   fontSize: 20,
                   marginTop: 4,
                 },
@@ -163,14 +142,14 @@ export function BudgetOverview({ progressLoaded, spacing, colors, typography, to
         <View
           style={[
             styles.progressBarContainer,
-            { backgroundColor: colors.surfaceVariant, marginVertical: 16 },
+            { backgroundColor: glass.inset, marginVertical: 16 },
           ]}
         >
           <Animated.View
             style={[
               styles.progressBarFill,
               {
-                backgroundColor: isTotalOver ? colors.error : colors.primary,
+                backgroundColor: isTotalOver ? glass.negativeText : glow.accentVibrant,
               },
               totalBarStyle,
             ]}
@@ -185,7 +164,7 @@ export function BudgetOverview({ progressLoaded, spacing, colors, typography, to
             {totalProgressPercentage.toFixed(0)}% used
           </Text>
         </View>
-      </View>
+      </Card>
 
       {/* Section header for category budgets with in-flow Add Button */}
       <View
@@ -201,28 +180,31 @@ export function BudgetOverview({ progressLoaded, spacing, colors, typography, to
           Budgets ({ids.length})
         </Text>
         <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Add budget"
+          hitSlop={{ top: 9, bottom: 9, left: 4, right: 4 }}
           style={{
             flexDirection: "row",
             alignItems: "center",
             gap: 4,
-            backgroundColor: colors.primaryContainer,
+            backgroundColor: glow.accentVibrant,
             paddingHorizontal: 12,
             paddingVertical: 6,
-            borderRadius: 16,
+            borderRadius: 999,
           }}
           onPress={() => navigation.navigate("BudgetForm", {})}>
-          <Ionicons name="add" size={18} color={colors.onPrimaryContainer} />
+          <Ionicons name="add" size={18} color={glow.onAccentVibrant} />
           <Text
             style={{
               fontSize: 13,
               fontWeight: "600",
-              color: colors.onPrimaryContainer,
+              color: glow.onAccentVibrant,
             }}>
-            Add Budget
+            Add budget
           </Text>
         </TouchableOpacity>
       </View>
-    </Animated.View>
+    </View>
   );
 
 }

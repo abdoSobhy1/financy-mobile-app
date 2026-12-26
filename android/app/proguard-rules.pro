@@ -11,8 +11,10 @@
 -keep class com.swmansion.reanimated.** { *; }
 -keep class com.facebook.react.turbomodule.** { *; }
 
-# Keep custom SMS receiver, Expo modules, and ML Kit OCR classes
+# Keep custom SMS receiver, Expo modules, ML Kit OCR, and Liquid Glass native classes
 -keep class com.sobhy.financy.** { *; }
+-keep class com.example.liquidglass.** { *; }
+-keep class com.example.blur.** { *; }
 -keep class expo.modules.** { *; }
 -keep class com.google.mlkit.** { *; }
 -keep class com.google.android.gms.** { *; }

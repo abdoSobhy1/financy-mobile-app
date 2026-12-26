@@ -1,8 +1,15 @@
-import React, { createContext, useContext, useMemo, useEffect } from "react";
+import React, { createContext, useContext, useMemo, useEffect, useState, useCallback } from "react";
 import { useColorScheme, StatusBar } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useMaterial3Theme } from "@pchmn/expo-material3-theme";
 import { useSelector } from "react-redux";
 import { setActiveCurrency, getCurrencySymbol } from "../utils";
+import {
+  concentricRadius,
+  deriveAccentDesignTokens,
+  type AccentGlowTokens,
+  type GlassSurfaceTokens,
+} from "../utils/colors";
 
 // Fixed category-icon color palette from last synced github version
 export const CATEGORY_PALETTE = {
@@ -161,8 +168,28 @@ export const RADIUS = {
   pill: 999,
 };
 
-// Refined emerald seed color
+// Refined emerald seed color (fallback when Material 3 wallpaper palette isn't available)
 const FALLBACK_SOURCE_COLOR = "#0D7A55";
+const ACCENT_STORAGE_KEY = "financy_theme_accent_v1";
+
+export interface AccentPreset {
+  id: string;
+  label: string;
+  /** Hex seed passed to Material 3 (`null` = system dynamic wallpaper color) */
+  color: string | null;
+  /** Preview swatch color shown in Settings */
+  preview: string;
+}
+
+export const ACCENT_PRESETS: readonly AccentPreset[] = [
+  { id: "system", label: "Dynamic", color: null, preview: "#2454FF" },
+  { id: "cobalt", label: "Cobalt", color: "#2454FF", preview: "#2E66FF" },
+  { id: "emerald", label: "Emerald", color: "#0D7A55", preview: "#10B981" },
+  { id: "violet", label: "Violet", color: "#7C3AED", preview: "#8B5CF6" },
+  { id: "cyan", label: "Cyan", color: "#0891B2", preview: "#06B6D4" },
+  { id: "rose", label: "Rose", color: "#E11D48", preview: "#F43F5E" },
+  { id: "amber", label: "Amber", color: "#D97706", preview: "#F59E0B" },
+] as const;
 
 /** Darken a hex colour by multiplying each channel by `factor` (0–1). */
 function darkenHex(hex: string, factor: number): string {
@@ -216,6 +243,8 @@ export type ThemeContextType = {
     onSurfaceDisabled: string;
     backdrop: string;
   };
+  glow: AccentGlowTokens;
+  glass: GlassSurfaceTokens;
   isDark: boolean;
   currency: string;
   currencyCode: string;
@@ -224,6 +253,7 @@ export type ThemeContextType = {
   fonts: typeof FONT_FAMILIES;
   spacing: typeof SPACING;
   radius: typeof RADIUS;
+  concentricRadius: typeof concentricRadius;
   categoryPalette: typeof CATEGORY_PALETTE;
   resolveCategoryColor: (colorName?: string | null) => {
     bgColor: string;
@@ -233,6 +263,10 @@ export type ThemeContextType = {
     fg: string;
   };
   resolveFontFamily: typeof resolveFontFamily;
+  /** Currently selected preset hex (`null` = Material 3 System Dynamic) */
+  accentPreset: string | null;
+  accentPresets: readonly AccentPreset[];
+  selectAccentColor: (sourceColor: string | null) => Promise<void>;
   updateTheme?: (sourceColor: string) => void;
   resetTheme?: () => void;
 };
@@ -248,6 +282,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
   const settingsData = useSelector((state: any) => state?.settings?.data);
   const preferredTheme = settingsData?.theme as "dark" | "light" | undefined;
   const currency = settingsData?.currency || "USD";
+  const [accentPreset, setAccentPreset] = useState<string | null>(null);
 
   useEffect(() => {
     if (currency) {
@@ -263,35 +298,78 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
     fallbackSourceColor: FALLBACK_SOURCE_COLOR,
   });
 
+  // Restore saved Material 3 accent preset on startup (`null` keeps System Dynamic M3)
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(ACCENT_STORAGE_KEY)
+      .then((saved) => {
+        if (!active) return;
+        if (saved && /^#[\da-f]{6}$/i.test(saved)) {
+          setAccentPreset(saved);
+          updateTheme(saved);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [updateTheme]);
+
+  const selectAccentColor = useCallback(
+    async (sourceColor: string | null) => {
+      setAccentPreset(sourceColor);
+      if (sourceColor) {
+        updateTheme(sourceColor);
+        await AsyncStorage.setItem(ACCENT_STORAGE_KEY, sourceColor).catch(() => {});
+      } else {
+        resetTheme();
+        await AsyncStorage.removeItem(ACCENT_STORAGE_KEY).catch(() => {});
+      }
+    },
+    [updateTheme, resetTheme]
+  );
+
+  // Derive glow & glass tokens directly from the active Material 3 accent seed
+  const accentSeedHex = theme.light.primary || FALLBACK_SOURCE_COLOR;
+  const { glow, glass } = useMemo(
+    () => deriveAccentDesignTokens(accentSeedHex, isDark),
+    [accentSeedHex, isDark]
+  );
+
   const activeColors = useMemo(() => {
     const baseColors = isDark ? theme.dark : theme.light;
     const colors = { ...baseColors };
 
     if (isDark) {
-      // Darken the Material3 colours proportionally so the seed hue is preserved (from git commit 8a29225)
-      colors.background = darkenHex(colors.background, 0.3);
-      colors.surface = darkenHex(colors.surface, 0.38);
-      colors.surfaceVariant = darkenHex(colors.surfaceVariant, 0.45);
+      // Deep accent-tinted obsidian canvas with translucent glass surfaces and luminous M3 accent roles
+      // so every button, chip, form field, and inner screen speaks the exact same Obsidian Glass language
+      colors.background = glow.canvasBase;
+      colors.surface = "rgba(18, 22, 34, 0.56)";
+      colors.surfaceVariant = "rgba(255, 255, 255, 0.075)";
+      colors.primary = glow.accentVibrant;
+      colors.onPrimary = glow.onAccentVibrant;
+      colors.primaryContainer = glow.accentGlowSoft;
+      colors.onPrimaryContainer = "#F8FAFC";
+      colors.secondaryContainer = glass.surfaceElevated;
+      colors.onSecondaryContainer = "#F8FAFC";
+      colors.tertiary = glass.positiveText;
+      colors.tertiaryContainer = glass.positiveBg;
+      colors.onTertiaryContainer = glass.positiveText;
+      colors.error = glass.negativeText;
+      colors.errorContainer = glass.negativeBg;
+      colors.onErrorContainer = glass.negativeText;
+      colors.outlineVariant = glass.border;
+      colors.outline = glass.borderHighlight;
+      colors.onBackground = "#F8FAFC";
+      colors.onSurface = "#F8FAFC";
+      colors.onSurfaceVariant = "rgba(248, 250, 252, 0.66)";
     } else {
-      // Light Mode: Enhance surface separation, tactile hierarchy, contrast, and visual comfort
-      // while FULLY PRESERVING the active Material 3 theme colors (primary, primaryContainer, secondary, tertiary, etc.)
-
-      // 1. Canvas Background: Soothing cool-slate alabaster canvas that eliminates glare and eye strain
-      // Decoupled from card surfaces so cards visually float above the canvas
-      colors.background = "#F4F6F9";
-
-      // 2. Primary Card Surface: Crisp pure white cards, modals, sheets, and tab bar for distinct separation
+      // Light Mode: Cool-slate alabaster canvas with crisp white translucent surfaces
+      colors.background = glow.canvasBase;
       colors.surface = "#FFFFFF";
-
-      // 3. Inset / Control Surface: Ensure clear inset contrast for inputs, segmented tracks, and keypad keys
-      // Retains active theme tint while ensuring contrast against pure white cards
       colors.surfaceVariant = baseColors.surfaceVariant || "#EAEFF5";
-
-      // 4. Subtle crisp borders framing cards, dividers, and lists
-      colors.outlineVariant = baseColors.outlineVariant || "#DFE4EA";
+      colors.outlineVariant = glass.border;
       colors.outline = baseColors.outline || "#94A3B8";
-
-      // 5. High-contrast typography: Ensure deeply legible dark text (WCAG AAA)
       colors.onBackground = baseColors.onBackground || "#0F172A";
       colors.onSurface = baseColors.onSurface || "#0F172A";
       colors.onSurfaceVariant = baseColors.onSurfaceVariant || "#5A677B";
@@ -326,11 +404,13 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
         (colors as any).backdrop ||
         (isDark ? "rgba(0, 0, 0, 0.7)" : "rgba(15, 23, 42, 0.45)"),
     };
-  }, [isDark, theme]);
+  }, [isDark, theme, glow.canvasBase, glass.border]);
 
   const value = useMemo(
     () => ({
       colors: activeColors,
+      glow,
+      glass,
       isDark,
       currency,
       currencyCode: currency,
@@ -339,14 +419,28 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
       fonts: FONT_FAMILIES,
       spacing: SPACING,
       radius: RADIUS,
+      concentricRadius,
       categoryPalette: CATEGORY_PALETTE,
       resolveCategoryColor: (colorName?: string | null) =>
         resolveCategoryColor(colorName, isDark),
       resolveFontFamily,
+      accentPreset,
+      accentPresets: ACCENT_PRESETS,
+      selectAccentColor,
       updateTheme,
       resetTheme,
     }),
-    [activeColors, isDark, currency, updateTheme, resetTheme]
+    [
+      activeColors,
+      glow,
+      glass,
+      isDark,
+      currency,
+      accentPreset,
+      selectAccentColor,
+      updateTheme,
+      resetTheme,
+    ]
   );
 
   return (

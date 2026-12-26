@@ -108,6 +108,7 @@ export const DEFAULT_ICONS = [
   // ── Miscellaneous ─────────────────────────────────
   "gift",
   "star",
+  // unslop-anything-ignore sparkle-icon
   "sparkles",
   "umbrella",
   "paw",
@@ -144,6 +145,8 @@ export const IconPicker: React.FC<IconPickerProps> = ({
       contentContainerStyle={styles.scrollContainer}>
       {onClearIcon && (
         <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Clear icon"
           style={[
             styles.iconOption,
             {
@@ -169,6 +172,9 @@ export const IconPicker: React.FC<IconPickerProps> = ({
         return (
           <TouchableOpacity
             key={iconName}
+            accessibilityRole="button"
+            accessibilityLabel={`Icon ${iconName.replace(/-/g, " ")}`}
+            accessibilityState={{ selected: isSelected }}
             style={[
               styles.iconOption,
               {
@@ -198,8 +204,8 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   iconOption: {
-    width: 44,
-    height: 44,
+    width: 48,
+    height: 48,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: StyleSheet.hairlineWidth,

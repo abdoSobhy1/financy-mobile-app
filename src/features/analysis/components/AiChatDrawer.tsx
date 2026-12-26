@@ -11,6 +11,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { IconChip } from "../../../shared/ui";
 import { formatRelativeTime } from "../../../shared/utils";
 import type { AnalysisPeriodFilter } from "../model/financialContextBuilder";
 import type { AiChatSession } from "../services/aiChatService";
@@ -85,7 +86,7 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
   onResetQuota,
   onExitChat,
 }) => {
-  const { colors, isDark, categoryPalette } = useAppTheme();
+  const { colors, glass, glow, isDark, categoryPalette } = useAppTheme();
   const insets = useSafeAreaInsets();
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -109,7 +110,7 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
     ? categoryPalette.green.dark
     : categoryPalette.green.light;
 
-  const drawerBg = isDark ? "#000000" : colors.surfaceVariant;
+  const drawerBg = isDark ? colors.background : colors.surfaceVariant;
 
   return (
     <View
@@ -139,16 +140,23 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
               size={18}
               color={colors.onSurfaceVariant}
             />
+            {/* unslop-anything-ignore keyboard-cover -- pinned top search bar inside drawer */}
             <TextInput
               value={searchQuery}
               onChangeText={setSearchQuery}
-              placeholder="Search chats..."
+              placeholder="Search chats"
               placeholderTextColor={colors.onSurfaceVariant}
+              accessibilityLabel="Search chats"
+              returnKeyType="search"
               autoFocus
               style={[styles.searchInput, { color: colors.onBackground }]}
             />
             {searchQuery.length > 0 ? (
-              <TouchableOpacity onPress={() => setSearchQuery("")}>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Clear search"
+                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+                onPress={() => setSearchQuery("")}>
                 <Ionicons
                   name="close-circle"
                   size={17}
@@ -164,7 +172,13 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
         )}
 
         <View style={styles.topActions}>
-          <TouchableOpacity
+          <IconChip
+            variant="glass"
+            shape="circle"
+            size={38}
+            iconName={searchOpen ? "arrow-back" : "search-outline"}
+            iconSize={19}
+            accessibilityLabel="Search chats"
             onPress={() => {
               if (searchOpen) {
                 setSearchQuery("");
@@ -173,29 +187,21 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
                 setSearchOpen(true);
               }
             }}
-            style={styles.topIconBtn}
-            activeOpacity={0.7}
-            accessibilityLabel="Search chats"
-          >
-            <Ionicons
-              name={searchOpen ? "arrow-back" : "search-outline"}
-              size={22}
-              color={colors.onBackground}
-            />
-          </TouchableOpacity>
+          />
 
-          <TouchableOpacity
+          <IconChip
+            variant="glass"
+            shape="circle"
+            size={38}
+            iconName="close"
+            iconSize={20}
+            accessibilityLabel="Close drawer"
             onPress={() => {
               setSearchOpen(false);
               setSearchQuery("");
               onClose();
             }}
-            style={styles.topIconBtn}
-            activeOpacity={0.7}
-            accessibilityLabel="Close drawer"
-          >
-            <Ionicons name="close" size={24} color={colors.onBackground} />
-          </TouchableOpacity>
+          />
         </View>
       </View>
 
@@ -288,7 +294,7 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
           style={styles.navRow}
         >
           <Ionicons
-            name="sparkles-outline"
+            name="hardware-chip-outline"
             size={20}
             color={colors.onSurface}
           />
@@ -560,8 +566,8 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
           style={[
             styles.limitsPill,
             {
-              backgroundColor: colors.surface,
-              borderColor: colors.outlineVariant,
+              backgroundColor: glass.contentSurface,
+              borderColor: glass.contentBorder,
             },
           ]}
         >
@@ -607,7 +613,7 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
           </Text>
         </TouchableOpacity>
 
-        {/* Floating Gemini Android-Style "Chat" Pill */}
+        {/* Floating Prominent Tinted Liquid Glass "Chat" Pill */}
         <TouchableOpacity
           onPress={() => {
             onNewChat();
@@ -616,14 +622,26 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
           activeOpacity={0.85}
           style={[
             styles.floatingChatPill,
-            { backgroundColor: colors.primary },
+            {
+              backgroundColor: glow.accentVibrant,
+              borderWidth: 1,
+              borderColor: "rgba(255, 255, 255, 0.36)",
+              overflow: "hidden",
+            },
           ]}
         >
-          <Ionicons name="create-outline" size={19} color={colors.onPrimary} />
+          <LinearGradient
+            pointerEvents="none"
+            colors={["rgba(255, 255, 255, 0.28)", "rgba(255, 255, 255, 0.0)"]}
+            start={{ x: 0.5, y: 0 }}
+            end={{ x: 0.5, y: 0.55 }}
+            style={StyleSheet.absoluteFill}
+          />
+          <Ionicons name="create-outline" size={19} color={glow.onAccentVibrant} />
           <Text
             style={[
               styles.floatingChatText,
-              { color: colors.onPrimary },
+              { color: glow.onAccentVibrant },
             ]}
           >
             Chat

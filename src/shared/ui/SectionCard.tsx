@@ -3,7 +3,16 @@ import { StyleSheet, type StyleProp, type ViewStyle } from "react-native";
 import Card from "./Card";
 
 export function SectionCard({ children, style }: PropsWithChildren<{ style?: StyleProp<ViewStyle> }>) {
-  return <Card variant="outlined" style={StyleSheet.flatten([styles.card, style])}>{children}</Card>;
+  return (
+    <Card variant="glass" padding="none" style={[styles.card, style]}>
+      {children}
+    </Card>
+  );
 }
 
-const styles = StyleSheet.create({ card: { padding: 0, overflow: "hidden", marginBottom: 16 } });
+const styles = StyleSheet.create({
+  card: {
+    overflow: "hidden",
+    marginBottom: 16,
+  },
+});

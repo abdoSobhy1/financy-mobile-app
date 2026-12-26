@@ -1,17 +1,15 @@
 import React, { useMemo, useState } from "react";
 import {
   ActivityIndicator,
-  Modal,
-  Pressable,
-  ScrollView,
+  SectionList,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { Modal, FilterChips } from "../../../shared/ui";
 import type { AiAnalysisLanguage } from "../services/aiAnalysisService";
 import type { AiVoiceOption } from "../services/aiVoiceService";
 
@@ -34,8 +32,7 @@ export const AiVoicePickerModal: React.FC<AiVoicePickerModalProps> = ({
   onSelectVoice,
   onClose,
 }) => {
-  const { colors, isDark } = useAppTheme();
-  const insets = useSafeAreaInsets();
+  const { colors, glass, isDark } = useAppTheme();
   const [sampleLang, setSampleLang] = useState<AiAnalysisLanguage>("ar");
 
   const cachedSet = useMemo(
@@ -69,8 +66,8 @@ export const AiVoicePickerModal: React.FC<AiVoicePickerModalProps> = ({
           {
             backgroundColor: isSelected
               ? colors.primaryContainer
-              : colors.surfaceVariant,
-            borderColor: isSelected ? colors.primary : colors.outlineVariant,
+              : glass.contentSurface,
+            borderColor: isSelected ? colors.primary : glass.contentBorder,
           },
         ]}
       >
@@ -173,30 +170,13 @@ export const AiVoicePickerModal: React.FC<AiVoicePickerModalProps> = ({
   return (
     <Modal
       visible={visible}
-      transparent
-      animationType="fade"
-      statusBarTranslucent
-      onRequestClose={onClose}
+      onClose={onClose}
+      autoHeight
+      keyboardAvoiding={false}
+      showCloseButton={false}
+      sheetStyle={{ maxHeight: "78%" }}
+      contentStyle={{ paddingHorizontal: 18, paddingTop: 4, paddingBottom: 8 }}
     >
-      <View style={styles.backdrop}>
-        <Pressable style={styles.backdropTap} onPress={onClose} />
-        <View
-          style={[
-            styles.sheet,
-            {
-              backgroundColor: colors.surface,
-              borderColor: colors.outlineVariant,
-              paddingBottom: Math.max(insets.bottom, 16) + 6,
-            },
-          ]}
-        >
-          <View
-            style={[
-              styles.dragHandle,
-              { backgroundColor: colors.outlineVariant },
-            ]}
-          />
-
           <View style={styles.headerRow}>
             <View style={styles.headerTextWrap}>
               <Text style={[styles.title, { color: colors.onBackground }]}>
@@ -213,15 +193,19 @@ export const AiVoicePickerModal: React.FC<AiVoicePickerModalProps> = ({
               onPress={onClose}
               style={[
                 styles.closeBtn,
-                { backgroundColor: colors.surfaceVariant },
+                {
+                  backgroundColor: isDark ? "rgba(255,255,255,0.10)" : "rgba(15,23,42,0.06)",
+                  borderColor: glass.specularEdge,
+                  borderWidth: 1,
+                },
               ]}
               activeOpacity={0.75}
             >
-              <Ionicons name="close" size={18} color={colors.onSurface} />
+              <Ionicons name="close" size={17} color={colors.onSurface} />
             </TouchableOpacity>
           </View>
 
-          {/* Preview sample accent toggle */}
+          {/* Preview sample accent toggle — Apple Liquid Glass segmented control */}
           <View style={styles.sampleLangRow}>
             <Text
               style={[
@@ -231,95 +215,43 @@ export const AiVoicePickerModal: React.FC<AiVoicePickerModalProps> = ({
             >
               Sample accent
             </Text>
-            <View
-              style={[
-                styles.sampleToggle,
-                {
-                  backgroundColor: colors.surfaceVariant,
-                  borderColor: colors.outlineVariant,
-                },
-              ]}
-            >
-              <TouchableOpacity
-                onPress={() => setSampleLang("ar")}
-                style={[
-                  styles.sampleToggleBtn,
-                  sampleLang === "ar" && { backgroundColor: colors.primary },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.sampleToggleText,
-                    {
-                      color:
-                        sampleLang === "ar"
-                          ? colors.onPrimary
-                          : colors.onSurfaceVariant,
-                    },
-                  ]}
-                >
-                  مصري
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => setSampleLang("en")}
-                style={[
-                  styles.sampleToggleBtn,
-                  sampleLang === "en" && { backgroundColor: colors.primary },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.sampleToggleText,
-                    {
-                      color:
-                        sampleLang === "en"
-                          ? colors.onPrimary
-                          : colors.onSurfaceVariant,
-                    },
-                  ]}
-                >
-                  English
-                </Text>
-              </TouchableOpacity>
+            <View style={{ width: 158 }}>
+              <FilterChips
+                variant="segmented"
+                options={["مصري", "English"]}
+                selected={sampleLang === "ar" ? "مصري" : "English"}
+                onSelect={(opt) => setSampleLang(opt === "مصري" ? "ar" : "en")}
+              />
             </View>
           </View>
 
-          <ScrollView
+          <SectionList
             style={styles.scroll}
             contentContainerStyle={styles.scrollContent}
             showsVerticalScrollIndicator={false}
-          >
-            {femaleVoices.length > 0 ? (
-              <View style={styles.group}>
-                <Text
-                  style={[
-                    styles.groupLabel,
-                    { color: colors.onSurfaceVariant },
-                  ]}
-                >
-                  FEMALE VOICES
-                </Text>
-                {femaleVoices.map(renderVoiceCard)}
-              </View>
-            ) : null}
-
-            {maleVoices.length > 0 ? (
-              <View style={styles.group}>
-                <Text
-                  style={[
-                    styles.groupLabel,
-                    { color: colors.onSurfaceVariant },
-                  ]}
-                >
-                  MALE VOICES
-                </Text>
-                {maleVoices.map(renderVoiceCard)}
-              </View>
-            ) : null}
-          </ScrollView>
-        </View>
-      </View>
+            stickySectionHeadersEnabled={false}
+            sections={[
+              ...(femaleVoices.length > 0
+                ? [{ title: "Female voices", data: femaleVoices }]
+                : []),
+              ...(maleVoices.length > 0
+                ? [{ title: "Male voices", data: maleVoices }]
+                : []),
+            ]}
+            keyExtractor={(item) => item.name}
+            renderSectionHeader={({ section }) => (
+              <Text
+                style={[
+                  styles.groupLabel,
+                  { color: colors.onSurfaceVariant },
+                ]}
+              >
+                {section.title}
+              </Text>
+            )}
+            renderItem={({ item }) => renderVoiceCard(item)}
+            ItemSeparatorComponent={() => <View style={{ height: 8 }} />}
+          />
     </Modal>
   );
 };
@@ -410,10 +342,11 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   groupLabel: {
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 0.8,
-    paddingLeft: 4,
+    fontSize: 13,
+    fontWeight: "600",
+    paddingStart: 4,
+    marginTop: 6,
+    marginBottom: 8,
   },
   voiceCard: {
     flexDirection: "row",

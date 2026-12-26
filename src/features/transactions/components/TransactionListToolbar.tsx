@@ -2,10 +2,11 @@ import { createStyles } from "./TransactionListSection.styles";
 import { useMemo } from "react";
 import type { TransactionListScreenController } from "../hooks/useTransactionListScreen";
 
-import { View, Text, TouchableOpacity, ScrollView, TextInput } from "react-native";
+import { View, Text, TouchableOpacity, TextInput } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { Card, FilterChips, IconChip } from "../../../shared/ui";
 
 import { formatCurrency } from "../../../shared/utils";
 
@@ -37,28 +38,44 @@ interface TransactionListToolbarProps {
 
 }
 export function TransactionListToolbar({ searchQuery, setSearchQuery, openFilterModal, selectedCategoryIds, selectedBudgetIds, selectedWalletIds, typeFilter, isSelectionMode, handleSelectAll, selectedTxIds, filteredTransactions, handleMassDelete, isDeletingBulk, setTypeFilter, timeFilter, setTimeFilter, totalAmount }: TransactionListToolbarProps) {
-  const { colors, spacing, radius, typography } = useAppTheme();
+  const { colors, glass, glow, spacing, radius, typography } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  const hasActiveFilters =
+    selectedCategoryIds.size > 0 ||
+    selectedBudgetIds.size > 0 ||
+    selectedWalletIds.size > 0 ||
+    typeFilter === "Transfer";
 
   return (<View style={styles.topContainer}>
     {/* Search Bar & Filter */}
     <View style={styles.searchRow}>
-      <View style={styles.searchBar}>
+      <Card
+        variant="pill"
+        padding="none"
+        style={{ flex: 1 }}
+        contentStyle={[styles.searchBar, { backgroundColor: "transparent", borderWidth: 0, marginRight: 0 }]}>
         <Ionicons
           name="search"
-          size={20}
+          size={19}
           color={colors.onSurfaceVariant}
           style={styles.searchIcon}
         />
+        {/* unslop-anything-ignore keyboard-cover -- pinned top search bar above list */}
         <TextInput
           style={styles.searchInput}
-          placeholder="Search transactions..."
+          placeholder="Search transactions"
           placeholderTextColor={colors.onSurfaceVariant}
+          accessibilityLabel="Search transactions"
+          returnKeyType="search"
           value={searchQuery}
           onChangeText={setSearchQuery}
         />
         {searchQuery.length > 0 && (
-          <TouchableOpacity onPress={() => setSearchQuery("")}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Clear search"
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+            onPress={() => setSearchQuery("")}>
             <Ionicons
               name="close-circle"
               size={18}
@@ -66,40 +83,42 @@ export function TransactionListToolbar({ searchQuery, setSearchQuery, openFilter
             />
           </TouchableOpacity>
         )}
-      </View>
-      <TouchableOpacity style={styles.filterBtn} onPress={openFilterModal}>
-        <Ionicons
-          name="options-outline"
-          size={24}
-          color={colors.onBackground}
+      </Card>
+      <View style={{ position: "relative" }}>
+        <IconChip
+          variant="glass"
+          shape="circle"
+          size={44}
+          iconName="options-outline"
+          iconSize={21}
+          accessibilityLabel="Filter transactions"
+          onPress={openFilterModal}
         />
-        {(selectedCategoryIds.size > 0 ||
-          selectedBudgetIds.size > 0 ||
-          selectedWalletIds.size > 0 ||
-          typeFilter === "Transfer") && (
-            <View
-              style={[
-                styles.filterBadge,
-                { backgroundColor: colors.primaryContainer },
-              ]}
-            />
-          )}
-      </TouchableOpacity>
+        {hasActiveFilters && (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.filterBadge,
+              { backgroundColor: glow.accentVibrant, borderColor: glass.borderHighlight, borderWidth: 1 },
+            ]}
+          />
+        )}
+      </View>
     </View>
 
     {/* Multi-Select Action Banner */}
     {isSelectionMode && (
-      <View
-        style={{
+      <Card
+        variant="glass"
+        padding="none"
+        borderRadius={18}
+        style={{ marginTop: 6, marginBottom: 10 }}
+        contentStyle={{
           flexDirection: "row",
           justifyContent: "space-between",
           alignItems: "center",
-          backgroundColor: colors.surfaceVariant,
           paddingHorizontal: spacing.md,
           paddingVertical: spacing.sm,
-          borderRadius: radius.md,
-          marginTop: 6,
-          marginBottom: 4,
         }}>
         <TouchableOpacity
           onPress={handleSelectAll}
@@ -112,7 +131,7 @@ export function TransactionListToolbar({ searchQuery, setSearchQuery, openFilter
                 : "square-outline"
             }
             size={20}
-            color={colors.primary}
+            color={glow.accentVibrant}
           />
           <Text style={{ fontSize: 13, fontWeight: "600", color: colors.onSurfaceVariant }}>
             {selectedTxIds.size === filteredTransactions.length && filteredTransactions.length > 0
@@ -131,7 +150,7 @@ export function TransactionListToolbar({ searchQuery, setSearchQuery, openFilter
             backgroundColor: selectedTxIds.size > 0 ? colors.error : colors.outlineVariant,
             paddingHorizontal: 12,
             paddingVertical: 7,
-            borderRadius: radius.sm,
+            borderRadius: radius.pill,
             opacity: selectedTxIds.size > 0 ? 1 : 0.5,
           }}
           activeOpacity={0.7}>
@@ -140,79 +159,50 @@ export function TransactionListToolbar({ searchQuery, setSearchQuery, openFilter
             {isDeletingBulk ? "Deleting..." : `Delete (${selectedTxIds.size})`}
           </Text>
         </TouchableOpacity>
-      </View>
+      </Card>
     )}
 
     {/* Segmented Control for Transaction Type (All | Income | Expense | Transfer) */}
-    <View style={styles.segmentedControl}>
-      {(["All", "Income", "Expense", "Transfer"] as const).map((t) => {
-        const isActive = typeFilter === t;
-        return (
-          <TouchableOpacity
-            key={t}
-            style={[styles.segmentBtn, isActive && styles.segmentBtnActive]}
-            onPress={() => setTypeFilter(t)}
-            activeOpacity={0.8}>
-            <Text
-              style={[
-                styles.segmentText,
-                isActive && styles.segmentTextActive,
-              ]}>
-              {t}
-            </Text>
-          </TouchableOpacity>
-        );
-      })}
-    </View>
+    <FilterChips
+      variant="segmented"
+      options={["All", "Income", "Expense", "Transfer"]}
+      selected={typeFilter}
+      onSelect={(t) => setTypeFilter(t as any)}
+      style={{ marginBottom: 12 }}
+    />
 
     {/* Horizontal Time Filter Chips (This Month | Last Month | Year | All Time) */}
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={styles.timeFiltersScroll}>
-      {(
-        ["This Month", "Last Month", "Year", "All Time"] as TimeFilter[]
-      ).map((tf) => {
-        const isActive = timeFilter === tf;
-        return (
-          <TouchableOpacity
-            key={tf}
-            style={[styles.timeChip, isActive && styles.timeChipActive]}
-            onPress={() => setTimeFilter(tf)}
-            activeOpacity={0.8}>
-            <Text
-              style={[
-                styles.timeChipText,
-                isActive && styles.timeChipTextActive,
-              ]}>
-              {tf}
-            </Text>
-          </TouchableOpacity>
-        );
-      })}
-    </ScrollView>
+    <FilterChips
+      variant="chips"
+      options={["This Month", "Last Month", "Year", "All Time"]}
+      selected={timeFilter}
+      onSelect={(tf) => setTimeFilter(tf as TimeFilter)}
+      style={{ marginBottom: 10 }}
+    />
 
     {/* Total Summary */}
-    <View style={{
-      flexDirection: "row",
-      justifyContent: "space-between",
-      alignItems: "center",
-      marginBottom: spacing.md,
-      backgroundColor: colors.surfaceVariant,
-      padding: spacing.md,
-      borderRadius: radius.md,
-      marginTop: 6,
-    }}>
+    <Card
+      variant="glass"
+      padding="none"
+      borderRadius={20}
+      style={{ marginBottom: spacing.md, marginTop: 2 }}
+      contentStyle={{
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        paddingHorizontal: spacing.md,
+        paddingVertical: 14,
+      }}>
       <Text style={[typography.bodyLarge, { color: colors.onSurfaceVariant }]}>
         Total
       </Text>
       <Text
         style={[
           typography.h3,
-          { color: totalAmount >= 0 ? colors.primary : colors.error },
+          { color: totalAmount >= 0 ? glass.positiveText : glass.negativeText },
         ]}>
         {totalAmount > 0 ? "+" : ""}{formatCurrency(totalAmount)}
       </Text>
-    </View>
+    </Card>
   </View>);
 }

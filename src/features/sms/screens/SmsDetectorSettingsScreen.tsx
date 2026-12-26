@@ -5,13 +5,13 @@ import { styles } from "../components/SmsDetectorSections.styles";
 import { useSmsDetectorSettingsScreen } from "../hooks/useSmsDetectorSettingsScreen";
 import { GROUPS } from "../model/settingsOptions";
 import React from "react";
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from "react-native";
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, KeyboardAvoidingView, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { AppHeader } from "../../../shared/ui/AppHeader";
-import { Card, Switch } from "../../../shared/ui";
+import { AmbientGlowBackground, Card, IconChip, Switch } from "../../../shared/ui";
 
 export const SmsDetectorSettingsScreen: React.FC = () => {
   const {
@@ -40,33 +40,37 @@ export const SmsDetectorSettingsScreen: React.FC = () => {
     handleRunTest,
     handleSimulateNotification,
   } = useSmsDetectorSettingsScreen();
-  const { colors, typography, spacing, radius, isDark } = useAppTheme();
+  const { colors, glass, typography, spacing, radius, isDark } = useAppTheme();
 
   return (
-    <SafeAreaView
-      edges={["top"]}
-      style={[styles.container, { backgroundColor: colors.background }]}
-    >
+    <View style={[styles.container, { backgroundColor: colors.background }]}>
+      <AmbientGlowBackground variant="minimal" />
+      <SafeAreaView edges={["top"]} style={{ flex: 1 }}>
       <AppHeader
         title="SMS Detector Settings"
         subtitle="Bank rules & keyword customization"
         showBack={true}
         showSettings={false}
         rightAction={
-          <TouchableOpacity
-            style={[
-              styles.headerResetBtn,
-              { backgroundColor: colors.surfaceVariant },
-            ]}
+          <IconChip
+            variant="glass"
+            shape="circle"
+            size={40}
+            iconName="refresh-outline"
+            iconSize={18}
+            accessibilityLabel="Reset to defaults"
             onPress={handleResetToDefaults}
-            accessibilityLabel="Reset to Defaults"
-          >
-            <Ionicons name="refresh-outline" size={18} color={colors.primary} />
-          </TouchableOpacity>
+          />
         }
       />
 
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        style={{ flex: 1 }}
+      >
+      {/* unslop-anything-ignore unvirtualized-list -- fixed 4 SMS rule groups */}
       <ScrollView
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: spacing.xxl * 2 },
@@ -88,7 +92,7 @@ export const SmsDetectorSettingsScreen: React.FC = () => {
                 { backgroundColor: colors.primary },
               ]}
             >
-              <Ionicons name="sparkles" size={20} color={colors.onPrimary} />
+              <Ionicons name="mail-outline" size={20} color={colors.onPrimary} />
             </View>
             <View style={styles.overviewTextContainer}>
               <Text
@@ -121,7 +125,7 @@ export const SmsDetectorSettingsScreen: React.FC = () => {
                 styles.iconBadge,
                 {
                   backgroundColor: notificationAccessGranted
-                    ? "#DCFCE7"
+                    ? glass.positiveBg
                     : colors.primaryContainer,
                   marginRight: spacing.md,
                 },
@@ -130,7 +134,7 @@ export const SmsDetectorSettingsScreen: React.FC = () => {
               <Ionicons
                 name="notifications-outline"
                 size={20}
-                color={notificationAccessGranted ? "#16A34A" : colors.primary}
+                color={notificationAccessGranted ? glass.positiveText : colors.primary}
               />
             </View>
             <View style={styles.toggleTextContainer}>
@@ -164,7 +168,7 @@ export const SmsDetectorSettingsScreen: React.FC = () => {
               paddingVertical: 10,
               borderRadius: 12,
               backgroundColor: notificationAccessGranted
-                ? "rgba(34, 197, 94, 0.12)"
+                ? glass.positiveBg
                 : colors.primaryContainer,
             }}
           >
@@ -172,25 +176,25 @@ export const SmsDetectorSettingsScreen: React.FC = () => {
               <Ionicons
                 name={notificationAccessGranted ? "checkmark-circle" : "shield-outline"}
                 size={18}
-                color={notificationAccessGranted ? "#16A34A" : colors.primary}
+                color={notificationAccessGranted ? glass.positiveText : colors.primary}
               />
               <Text
                 style={{
                   fontSize: 12.5,
                   fontWeight: "700",
-                  color: notificationAccessGranted ? "#15803D" : colors.onPrimaryContainer,
+                  color: notificationAccessGranted ? glass.positiveText : colors.onPrimaryContainer,
                   flex: 1,
                 }}
               >
                 {notificationAccessGranted
-                  ? "Notification Access Granted — Listening to InstaPay & Banks"
-                  : "Tap to Enable Android Notification Access for Financy"}
+                  ? "Notification access granted. Listening to InstaPay and banks."
+                  : "Enable Android notification access for Financy"}
               </Text>
             </View>
             <Ionicons
               name="chevron-forward"
               size={16}
-              color={notificationAccessGranted ? "#16A34A" : colors.primary}
+              color={notificationAccessGranted ? glass.positiveText : colors.primary}
             />
           </TouchableOpacity>
         </Card>
@@ -205,7 +209,7 @@ export const SmsDetectorSettingsScreen: React.FC = () => {
               ]}
             >
               <Ionicons
-                name="sparkles"
+                name="hardware-chip-outline"
                 size={20}
                 color={colors.primary}
               />
@@ -328,9 +332,11 @@ export const SmsDetectorSettingsScreen: React.FC = () => {
           </Text>
         </TouchableOpacity>
       </ScrollView>
+      </KeyboardAvoidingView>
 
       {/* Add Keyword Modal */}
       <SmsKeywordEditorModal activeGroup={activeGroup} setActiveGroup={setActiveGroup} newKeywordInput={newKeywordInput} setNewKeywordInput={setNewKeywordInput} handleAddKeyword={handleAddKeyword} />
-    </SafeAreaView>
+      </SafeAreaView>
+    </View>
   );
 };

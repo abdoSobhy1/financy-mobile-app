@@ -158,12 +158,12 @@ function buildSmsNotificationContent(
 
   if (parsed.type === "transfer") {
     const title = parsed.isAtmWithdrawal
-      ? "🏧 ATM Withdrawal → Transfer"
-      : "🔄 Transfer Detected";
+      ? "ATM withdrawal (transfer)"
+      : "Transfer detected";
     const route =
       fromWallet && toWallet
-        ? `${fromWallet.name} → ${toWallet.name}`
-        : parsed.description || "Bank → Cash";
+        ? `${fromWallet.name} to ${toWallet.name}`
+        : parsed.description || "Bank to Cash";
     return {
       title,
       body: `${parsed.amount} EGP (${route}). Tap to confirm transfer.`,
@@ -174,17 +174,17 @@ function buildSmsNotificationContent(
     const label = parsed.entityName || parsed.description || "Bank Transfer";
     const detail = parsed.serviceType ? ` (${parsed.serviceType})` : "";
     return {
-      title: parsed.parsedByAI ? "✨ Income Detected" : "💰 Income Detected",
-      body: `+${parsed.amount} EGP — ${label}${detail}. Tap to log it.`,
+      title: "Income detected",
+      body: `+${parsed.amount} EGP, ${label}${detail}. Tap to log.`,
     };
   }
 
   const label = parsed.entityName || parsed.description || "Bank Purchase";
   const detail = parsed.serviceType ? ` (${parsed.serviceType})` : "";
-  const walletTag = fromWallet ? ` • ${fromWallet.name}` : "";
+  const walletTag = fromWallet ? `, ${fromWallet.name}` : "";
   return {
-    title: parsed.parsedByAI ? "✨ Expense Detected" : "💳 Expense Detected",
-    body: `-${parsed.amount} EGP — ${label}${detail}${walletTag}. Tap to log it.`,
+    title: "Expense detected",
+    body: `-${parsed.amount} EGP, ${label}${detail}${walletTag}. Tap to log.`,
   };
 }
 
@@ -361,7 +361,7 @@ export async function processIncomingAppNotification(
   await storeSmsTransaction(customNotifId, parsed);
 
   const notifContent = buildSmsNotificationContent(parsed, wallets || []);
-  const appPrefix = senderLabel === "INSTAPAY" ? "⚡ InstaPay • " : "";
+  const appPrefix = senderLabel === "INSTAPAY" ? "InstaPay: " : "";
 
   const scheduledId = await Notifications.scheduleNotificationAsync({
     identifier: customNotifId,

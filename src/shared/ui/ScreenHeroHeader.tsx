@@ -1,11 +1,10 @@
 import React from "react";
-import { View, Text, StyleSheet, ViewStyle } from "react-native";
+import { View, Text, StyleSheet, StyleProp, ViewStyle } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
-import { UI } from "../constants";
 import { useAppTheme } from "../theme/ThemeProvider";
 
 interface ScreenHeroHeaderProps {
-  /** Small uppercase label above the hero value (e.g. "Total Remaining") */
+  /** Concise sentence-case label above the hero value (e.g. "Total remaining") */
   heroLabel?: string;
   /** Large prominent value displayed center-stage */
   heroValue: string;
@@ -14,79 +13,127 @@ interface ScreenHeroHeaderProps {
   /** Any content rendered below the hero value (mini stats, action pills, etc.) */
   children?: React.ReactNode;
   /** Optional style override for the outer container */
-  style?: ViewStyle;
-  /** Gradient color stops — defaults to the purple TransactionStatsHeader palette */
-  gradientColors?: readonly [string, string, string];
+  style?: StyleProp<ViewStyle>;
+  /** Optional gradient color stops when explicitly requested by caller */
+  gradientColors?: readonly [string, string, ...string[]];
+  /** "glass" = optical glass panel over ambient glow; "transparent" = floating borderless over hero glow */
+  variant?: "glass" | "transparent";
 }
 
 export const ScreenHeroHeader: React.FC<ScreenHeroHeaderProps> = ({
   heroLabel,
   heroValue,
-  heroValueColor = "#fff",
+  heroValueColor,
   children,
   style,
   gradientColors,
+  variant = "glass",
 }) => {
-  const { colors } = useAppTheme();
-  const actualGradientColors = gradientColors || [colors.primary, colors.tertiary, colors.primaryContainer];
-  
-  return (
-  <View style={style}>
-    <LinearGradient
-      colors={actualGradientColors}
-      start={{ x: 0, y: 0 }}
-      end={{ x: 1, y: 1 }}
-      style={styles.heroCard}>
-      {/* Decorative circles */}
-      <View style={[styles.decorCircle, styles.circle1]} />
-      <View style={[styles.decorCircle, styles.circle2]} />
+  const { colors, glass, typography, spacing, radius, resolveFontFamily } = useAppTheme();
+  const usesExplicitGradient = Boolean(gradientColors);
+  const textColor = heroValueColor || (usesExplicitGradient ? "#FFFFFF" : colors.onBackground);
+  const labelColor = heroValueColor
+    ? colors.onSurfaceVariant
+    : usesExplicitGradient
+      ? "rgba(255,255,255,0.82)"
+      : colors.onSurfaceVariant;
 
-      {heroLabel && <Text style={styles.heroLabel}>{heroLabel}</Text>}
-      <Text style={[styles.heroValue, { color: heroValueColor }]}>
+  const content = (
+    <>
+      {heroLabel && (
+        <Text
+          style={[
+            typography.bodySmall,
+            styles.heroLabel,
+            {
+              color: labelColor,
+              fontFamily: resolveFontFamily(heroLabel, "medium"),
+            },
+          ]}>
+          {heroLabel}
+        </Text>
+      )}
+      <Text
+        style={[
+          typography.h1,
+          styles.heroValue,
+          { color: textColor, marginBottom: spacing.md },
+        ]}>
         {heroValue}
       </Text>
-
       {children}
-    </LinearGradient>
-  </View>
-);
+    </>
+  );
+
+  if (gradientColors) {
+    return (
+      <View style={style}>
+        <LinearGradient
+          colors={gradientColors}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={[
+            styles.heroCard,
+            {
+              borderRadius: radius.lg,
+              padding: spacing.lg,
+              borderWidth: 1,
+              borderColor: glass.borderHighlight,
+            },
+          ]}>
+          {content}
+        </LinearGradient>
+      </View>
+    );
+  }
+
+  if (variant === "transparent") {
+    return (
+      <View style={[styles.transparentHero, { paddingVertical: spacing.sm }, style]}>
+        {content}
+      </View>
+    );
+  }
+
+  return (
+    <View style={style}>
+      <View
+        style={[
+          styles.heroCard,
+          {
+            backgroundColor: glass.contentSurface,
+            borderRadius: radius.lg + 4,
+            padding: spacing.lg,
+            borderWidth: 1,
+            borderColor: glass.contentBorder,
+          },
+        ]}>
+        <LinearGradient
+          pointerEvents="none"
+          colors={[glass.gradientTop, glass.gradientBottom]}
+          start={{ x: 0.5, y: 0 }}
+          end={{ x: 0.5, y: 0.6 }}
+          style={StyleSheet.absoluteFill}
+        />
+        {content}
+      </View>
+    </View>
+  );
 };
 
 const styles = StyleSheet.create({
   heroCard: {
-    borderRadius: 20,
-    padding: UI.SPACING.LG,
-    paddingBottom: 24,
+    paddingBottom: 20,
     overflow: "hidden",
-    position: "relative",
   },
-  decorCircle: {
-    position: "absolute",
-    borderRadius: 999,
-    backgroundColor: "rgba(255,255,255,0.07)",
-  },
-  circle1: {
-    width: 180,
-    height: 180,
-    top: -60,
-    right: -40,
-  },
-  circle2: {
-    width: 120,
-    height: 120,
-    bottom: -30,
-    left: -20,
+  transparentHero: {
+    backgroundColor: "transparent",
   },
   heroLabel: {
-    fontSize: 13,
-    color: "rgba(255,255,255,0.55)",
-    letterSpacing: 0.5,
     marginBottom: 4,
   },
   heroValue: {
-    fontSize: 36,
-    fontWeight: "800",
-    letterSpacing: 0.5,
-    marginBottom: UI.SPACING.MD,
+    fontSize: 34,
+    lineHeight: 40,
   },
 });

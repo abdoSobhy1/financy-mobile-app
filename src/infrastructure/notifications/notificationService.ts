@@ -397,8 +397,8 @@ class NotificationService {
 
       const isOver = percentageUsed >= 100;
       const title = isOver
-        ? `🚨 Over Budget: ${budgetName}`
-        : `⚠️ Budget Alert: ${budgetName}`;
+        ? `Over budget: ${budgetName}`
+        : `Budget alert: ${budgetName}`;
       const body = isOver
         ? `You have spent ${spentFormatted} (${Math.round(percentageUsed)}% of your ${limitFormatted} limit).`
         : `You have reached ${Math.round(percentageUsed)}% of your ${budgetName} budget (${spentFormatted} / ${limitFormatted}).`;
@@ -616,7 +616,7 @@ class NotificationService {
       const notificationId = await Notifications.scheduleNotificationAsync({
         identifier: "test-notification",
         content: {
-          title: "🧪 Test Notification",
+          title: "Test notification",
           body: `Scheduled at ${new Date().toLocaleTimeString()} - This should appear in 10 seconds`,
           sound: "default",
           data: { type: "test", scheduledAt: Date.now() },
@@ -632,7 +632,7 @@ class NotificationService {
       const immediateId = await Notifications.scheduleNotificationAsync({
         identifier: "test-immediate",
         content: {
-          title: "🚨 Immediate Test",
+          title: "Immediate test notification",
           body: "This notification should appear right now",
           sound: "default",
         },

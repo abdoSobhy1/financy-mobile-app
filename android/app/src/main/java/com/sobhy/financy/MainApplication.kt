@@ -28,6 +28,7 @@ class MainApplication : Application(), ReactApplication {
           add(NotificationAccessPackage())
           add(LiveOverlayPackage())
           add(HapticsPackage())
+          add(LiquidGlassPackage())
         }
     )
   }

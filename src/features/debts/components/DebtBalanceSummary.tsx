@@ -5,6 +5,7 @@ import { View, Text } from "react-native";
 
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme, type AppTheme } from "../../../shared/theme/ThemeProvider";
+import { Card } from "../../../shared/ui";
 
 import { formatCurrency } from "../../../shared/utils";
 
@@ -18,26 +19,21 @@ interface DebtBalanceSummaryProps {
   iOweList: DebtsScreenController["iOweList"];
 }
 export function DebtBalanceSummary({ colors, typography, totalOwedToYou, owedToMeList, totalYouOwe, overdueList, iOweList }: DebtBalanceSummaryProps) {
+  const { glass } = useAppTheme();
+
   return (<View style={styles.summaryGrid}>
     {/* Owed To You Card */}
-    <View
-      style={[
-        styles.summaryCard,
-        {
-          backgroundColor: colors.surface,
-          borderColor: colors.outlineVariant,
-        },
-      ]}>
+    <Card variant="glass" padding="medium" borderRadius={22} style={{ flex: 1 }}>
       <View style={styles.summaryHeaderRow}>
         <View
           style={[
             styles.miniIconBadge,
-            { backgroundColor: colors.primary + "22" },
+            { backgroundColor: glass.positiveBg },
           ]}>
           <Ionicons
             name="arrow-down-outline"
             size={16}
-            color={colors.primary}
+            color={glass.positiveText}
           />
         </View>
         <Text
@@ -49,7 +45,7 @@ export function DebtBalanceSummary({ colors, typography, totalOwedToYou, owedToM
         </Text>
       </View>
       <Text
-        style={[styles.summaryAmount, { color: colors.primary }]}
+        style={[styles.summaryAmount, { color: glass.positiveText }]}
         numberOfLines={1}
         adjustsFontSizeToFit>
         {formatCurrency(totalOwedToYou)}
@@ -62,27 +58,20 @@ export function DebtBalanceSummary({ colors, typography, totalOwedToYou, owedToM
         {owedToMeList.length} active{" "}
         {owedToMeList.length === 1 ? "record" : "records"}
       </Text>
-    </View>
+    </Card>
 
     {/* You Owe Card */}
-    <View
-      style={[
-        styles.summaryCard,
-        {
-          backgroundColor: colors.surface,
-          borderColor: colors.outlineVariant,
-        },
-      ]}>
+    <Card variant="glass" padding="medium" borderRadius={22} style={{ flex: 1 }}>
       <View style={styles.summaryHeaderRow}>
         <View
           style={[
             styles.miniIconBadge,
-            { backgroundColor: colors.error + "22" },
+            { backgroundColor: glass.negativeBg },
           ]}>
           <Ionicons
             name="arrow-up-outline"
             size={16}
-            color={colors.error}
+            color={glass.negativeText}
           />
         </View>
         <Text
@@ -94,7 +83,7 @@ export function DebtBalanceSummary({ colors, typography, totalOwedToYou, owedToM
         </Text>
       </View>
       <Text
-        style={[styles.summaryAmount, { color: colors.error }]}
+        style={[styles.summaryAmount, { color: glass.negativeText }]}
         numberOfLines={1}
         adjustsFontSizeToFit>
         {formatCurrency(totalYouOwe)}
@@ -105,7 +94,7 @@ export function DebtBalanceSummary({ colors, typography, totalOwedToYou, owedToM
           {
             color:
               overdueList.length > 0
-                ? colors.error
+                ? glass.negativeText
                 : colors.onSurfaceVariant,
           },
         ]}>
@@ -113,6 +102,6 @@ export function DebtBalanceSummary({ colors, typography, totalOwedToYou, owedToM
           ? `${overdueList.length} overdue`
           : `${iOweList.length} active`}
       </Text>
-    </View>
+    </Card>
   </View>);
 }

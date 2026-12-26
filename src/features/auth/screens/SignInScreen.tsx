@@ -6,6 +6,7 @@ import { ActivityIndicator, Image, KeyboardAvoidingView, Platform, ScrollView, T
 
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { AmbientGlowBackground, Button } from "../../../shared/ui";
 
 // Actual app logo (same asset used for the launcher icon in app.json)
 const APP_LOGO = require("../../../../assets/icon.png");
@@ -59,23 +60,23 @@ export const SignInScreen: React.FC = () => {
       style={{ flex: 1, backgroundColor: colors.background }}
       behavior={Platform.OS === "ios" ? "padding" : "height"}
     >
+      <AmbientGlowBackground variant="hero" />
       <ScrollView contentContainerStyle={styles.scrollContainer} showsVerticalScrollIndicator={false}>
 
         {renderLogo()}
 
-        <View style={{ alignItems: "center", marginBottom: 40, width: "100%" }}>
-          {/* Full-width + centered so Android never wraps/clips the last word
-              (previously "Welcome back" rendered as just "Welcome"). */}
+        <View style={{ alignItems: "center", marginBottom: 32, width: "100%" }}>
           <Text
+            accessibilityRole="header"
             style={[
               typography.h1,
               { color: colors.onBackground, marginBottom: 8, fontSize: 28, lineHeight: 36, width: "100%", textAlign: "center" },
             ]}
           >
-            {isSignUp ? "Create an account" : "Welcome back"}
+            {isSignUp ? "Create account" : "Sign in"}
           </Text>
           <Text style={[typography.bodyMedium, { color: colors.onSurfaceVariant, textAlign: "center", width: "100%" }]}>
-            {isSignUp ? "Sign up to start managing your finances." : "Sign in to continue managing your finances."}
+            {isSignUp ? "Back up your budgets and wallets across devices." : "Sync your budgets and wallets across devices."}
           </Text>
         </View>
 
@@ -95,7 +96,7 @@ export const SignInScreen: React.FC = () => {
                 <TextInput
                   ref={nameRef}
                   style={[styles.input, { color: colors.onBackground }]}
-                  placeholder="John Doe"
+                  placeholder="Your name"
                   placeholderTextColor={colors.onSurfaceVariant}
                   value={displayName}
                   onChangeText={(text) => {
@@ -179,7 +180,11 @@ export const SignInScreen: React.FC = () => {
                 onFocus={() => setFocusedField("password")}
                 onBlur={() => setFocusedField(null)}
               />
-              <TouchableOpacity onPress={() => setShowPassword(!showPassword)}>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel={showPassword ? "Hide password" : "Show password"}
+                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+                onPress={() => setShowPassword(!showPassword)}>
                 <Ionicons name={showPassword ? "eye-off-outline" : "eye-outline"} size={20} color={colors.onSurfaceVariant} />
               </TouchableOpacity>
             </View>
@@ -191,77 +196,66 @@ export const SignInScreen: React.FC = () => {
           </View>
 
           {!isSignUp && (
-            <TouchableOpacity onPress={handleForgotPassword} style={{ alignSelf: "flex-end" }}>
-              <Text style={[typography.label, { color: colors.primary, fontWeight: "600" }]}>Forgot Password?</Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              hitSlop={{ top: 12, bottom: 12, left: 8, right: 8 }}
+              onPress={handleForgotPassword}
+              style={{ alignSelf: "flex-end" }}>
+              <Text style={[typography.label, { color: colors.primary, fontWeight: "600" }]}>Forgot password?</Text>
             </TouchableOpacity>
           )}
 
-          <TouchableOpacity
-            style={[styles.primaryButton, { backgroundColor: colors.primary }]}
+          <Button
+            title={isSignUp ? "Create account" : "Sign in"}
             onPress={isSignUp ? handleSignUp : handleSignIn}
-            disabled={loading}
-          >
-            {loading ? (
-              <ActivityIndicator color={colors.onPrimary} />
-            ) : (
-              <Text style={[typography.bodyLarge, { color: colors.onPrimary, fontWeight: "600" }]}>
-                {isSignUp ? "Sign Up" : "Sign In"}
-              </Text>
-            )}
-          </TouchableOpacity>
+            loading={loading}
+            size="large"
+            fullWidth
+            style={{ marginTop: 8 }}
+          />
 
           <View style={styles.dividerRow}>
             <View style={[styles.dividerLine, { backgroundColor: colors.outlineVariant }]} />
-            <Text style={[typography.label, { color: colors.onSurfaceVariant, paddingHorizontal: 12 }]}>
-              OR
+            <Text style={[typography.bodySmall, { color: colors.onSurfaceVariant, paddingHorizontal: 12 }]}>
+              or
             </Text>
             <View style={[styles.dividerLine, { backgroundColor: colors.outlineVariant }]} />
           </View>
 
-          <TouchableOpacity
-            style={[
-              styles.guestButton,
-              {
-                backgroundColor: colors.surfaceVariant,
-                borderColor: colors.outlineVariant,
-              },
-            ]}
-            onPress={handleContinueAsGuest}
+          <Button
+            title="Continue without an account"
+            variant="secondary"
+            icon="person-circle-outline"
+            size="large"
+            fullWidth
             disabled={loading}
-          >
-            <Ionicons
-              name="person-circle-outline"
-              size={22}
-              color={colors.onSurface}
-              style={{ marginRight: 8 }}
-            />
-            <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "600" }]}>
-              Continue as Guest
-            </Text>
-          </TouchableOpacity>
+            onPress={handleContinueAsGuest}
+          />
           <Text
             style={[
-              typography.label,
+              typography.bodySmall,
               {
                 color: colors.onSurfaceVariant,
                 textAlign: "center",
                 marginTop: -12,
-                fontSize: 12,
               },
             ]}
           >
-            Offline local storage only • Cloud backup disabled
+            Stored on this device only. Cloud backup is off.
           </Text>
 
         </View>
 
-        <View style={{ flexDirection: "row", justifyContent: "center", marginTop: 40 }}>
+        <View style={{ flexDirection: "row", justifyContent: "center", alignItems: "center", marginTop: 32 }}>
           <Text style={[typography.bodyMedium, { color: colors.onSurfaceVariant }]}>
             {isSignUp ? "Already have an account? " : "Don't have an account? "}
           </Text>
-          <TouchableOpacity onPress={() => setIsSignUp(!isSignUp)}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            hitSlop={{ top: 12, bottom: 12, left: 8, right: 8 }}
+            onPress={() => setIsSignUp(!isSignUp)}>
             <Text style={[typography.bodyMedium, { color: colors.onBackground, fontWeight: "600" }]}>
-              {isSignUp ? "Sign In" : "Sign Up"}
+              {isSignUp ? "Sign in" : "Sign up"}
             </Text>
           </TouchableOpacity>
         </View>

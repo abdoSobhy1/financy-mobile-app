@@ -8,7 +8,7 @@ import { View, Text, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { isSecretWallet } from "../model/walletVisibility";
 
-import { IconChip } from "../../../shared/ui/IconChip";
+import { Card, IconChip } from "../../../shared/ui";
 
 import { formatCurrency } from "../../../shared/utils";
 
@@ -35,18 +35,22 @@ export function WalletGrid({ filteredWallets, walletBalances, openEditModal, han
       const bal = walletBalances[wallet.id] || 0;
       const isSecret = isSecretWallet(wallet);
       return (
-        <TouchableOpacity
+        <Card
           key={wallet.id}
+          variant="glass"
+          padding="none"
+          borderRadius={22}
           style={[
             styles.walletCard,
             {
-              backgroundColor: colors.surface,
+              backgroundColor: "transparent",
+              padding: 0,
               borderColor: isSecret ? colors.error : colors.outlineVariant,
               borderWidth: isSecret ? 1.5 : 1,
             },
           ]}
-          onPress={() => openEditModal(wallet)}
-          activeOpacity={0.75}>
+          contentStyle={{ padding: 16, alignItems: "center" }}
+          onPress={() => openEditModal(wallet)}>
           <View style={{ alignItems: "center", marginBottom: 10 }}>
             <IconChip
               iconName={
@@ -205,7 +209,7 @@ export function WalletGrid({ filteredWallets, walletBalances, openEditModal, han
               </>
             )}
           </View>
-        </TouchableOpacity>
+        </Card>
       );
     })}
 

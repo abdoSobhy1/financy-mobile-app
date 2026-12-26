@@ -1,16 +1,14 @@
 import React from "react";
 import {
-  Modal,
-  Pressable,
-  ScrollView,
+  FlatList,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { Modal } from "../../../shared/ui";
 
 export interface AiChatModelChoice {
   id: string;
@@ -39,36 +37,18 @@ export const AiModelPickerModal: React.FC<AiModelPickerModalProps> = ({
   onSelectModel,
   onClose,
 }) => {
-  const { colors, isDark } = useAppTheme();
-  const insets = useSafeAreaInsets();
+  const { colors, glass, isDark } = useAppTheme();
 
   return (
     <Modal
       visible={visible}
-      transparent
-      animationType="fade"
-      statusBarTranslucent
-      onRequestClose={onClose}
+      onClose={onClose}
+      autoHeight
+      keyboardAvoiding={false}
+      showCloseButton={false}
+      sheetStyle={{ maxHeight: "78%" }}
+      contentStyle={{ paddingHorizontal: 18, paddingTop: 4, paddingBottom: 8 }}
     >
-      <View style={styles.backdrop}>
-        <Pressable style={styles.backdropTap} onPress={onClose} />
-        <View
-          style={[
-            styles.sheet,
-            {
-              backgroundColor: isDark ? "#0D0F14" : colors.surface,
-              borderColor: colors.outlineVariant,
-              paddingBottom: Math.max(insets.bottom, 16) + 6,
-            },
-          ]}
-        >
-          <View
-            style={[
-              styles.dragHandle,
-              { backgroundColor: colors.outlineVariant },
-            ]}
-          />
-
           <View style={styles.headerRow}>
             <View style={styles.headerTextWrap}>
               <Text style={[styles.title, { color: colors.onBackground }]}>
@@ -77,28 +57,36 @@ export const AiModelPickerModal: React.FC<AiModelPickerModalProps> = ({
               <Text
                 style={[styles.subtitle, { color: colors.onSurfaceVariant }]}
               >
-                Pick a smarter or faster model · Auto-fallback if busy
+                Choose a model for chat. Falls back automatically if busy.
               </Text>
             </View>
 
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Close model picker"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               onPress={onClose}
               style={[
                 styles.closeBtn,
-                { backgroundColor: colors.surfaceVariant },
+                {
+                  backgroundColor: isDark ? "rgba(255,255,255,0.10)" : "rgba(15,23,42,0.06)",
+                  borderColor: glass.specularEdge,
+                  borderWidth: 1,
+                },
               ]}
               activeOpacity={0.75}
             >
-              <Ionicons name="close" size={18} color={colors.onSurface} />
+              <Ionicons name="close" size={17} color={colors.onSurface} />
             </TouchableOpacity>
           </View>
 
-          <ScrollView
+          <FlatList
+            data={models}
+            keyExtractor={(item) => item.id}
             style={styles.scroll}
             contentContainerStyle={styles.scrollContent}
             showsVerticalScrollIndicator={false}
-          >
-            {models.map((item) => {
+            renderItem={({ item }) => {
               const isSelected = item.id === selectedModelId;
               const quotaText =
                 typeof item.rpd === "number"
@@ -109,7 +97,9 @@ export const AiModelPickerModal: React.FC<AiModelPickerModalProps> = ({
 
               return (
                 <TouchableOpacity
-                  key={item.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={item.label}
+                  accessibilityState={{ selected: isSelected }}
                   onPress={() => {
                     onSelectModel(item.id);
                     onClose();
@@ -120,12 +110,10 @@ export const AiModelPickerModal: React.FC<AiModelPickerModalProps> = ({
                     {
                       backgroundColor: isSelected
                         ? colors.primaryContainer
-                        : isDark
-                          ? "#16181D"
-                          : colors.surfaceVariant,
+                        : glass.contentSurface,
                       borderColor: isSelected
                         ? colors.primary
-                        : colors.outlineVariant,
+                        : glass.contentBorder,
                       opacity: item.isRateLimited ? 0.62 : 1,
                     },
                   ]}
@@ -226,10 +214,8 @@ export const AiModelPickerModal: React.FC<AiModelPickerModalProps> = ({
                   ) : null}
                 </TouchableOpacity>
               );
-            })}
-          </ScrollView>
-        </View>
-      </View>
+            }}
+          />
     </Modal>
   );
 };

@@ -1,5 +1,6 @@
 import React from "react";
 import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 import { useAppTheme } from "../theme/ThemeProvider";
 import { Ionicons } from "@expo/vector-icons";
 import { triggerHaptic } from "../utils";
@@ -23,7 +24,7 @@ export const CustomKeypad: React.FC<CustomKeypadProps> = ({
   onClose,
   hasOperator = false,
 }) => {
-  const { colors } = useAppTheme();
+  const { colors, glass, glow, isDark } = useAppTheme();
 
   const keys = [
     ["7", "8", "9", "÷"],
@@ -37,27 +38,42 @@ export const CustomKeypad: React.FC<CustomKeypadProps> = ({
       style={[
         styles.container,
         {
-          backgroundColor: colors.surface,
-          borderTopColor: colors.outlineVariant,
+          backgroundColor: glass.modalSurface,
+          borderColor: glass.specularEdge,
         },
       ]}>
+      <LinearGradient
+        pointerEvents="none"
+        colors={[
+          isDark ? "rgba(255, 255, 255, 0.10)" : "rgba(255, 255, 255, 0.65)",
+          "rgba(255, 255, 255, 0.0)",
+        ]}
+        start={{ x: 0.5, y: 0 }}
+        end={{ x: 0.5, y: 0.25 }}
+        style={StyleSheet.absoluteFill}
+      />
       {onClose && (
         <View style={styles.headerBar}>
           <View
             style={[
               styles.dragHandle,
-              { backgroundColor: colors.outlineVariant },
+              { backgroundColor: glass.specularEdge },
             ]}
           />
           <TouchableOpacity
-            style={styles.closeBtn}
+            style={[
+              styles.closeBtn,
+              {
+                backgroundColor: isDark ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.06)",
+              },
+            ]}
             onPressIn={() => triggerHaptic("tick")}
             onPress={onClose}
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             activeOpacity={0.7}>
             <Ionicons
               name="chevron-down"
-              size={20}
+              size={18}
               color={colors.onSurfaceVariant}
             />
           </TouchableOpacity>
@@ -77,8 +93,10 @@ export const CustomKeypad: React.FC<CustomKeypadProps> = ({
                   styles.key,
                   {
                     backgroundColor: isOperator
-                      ? colors.secondaryContainer
-                      : colors.surfaceVariant,
+                      ? glow.accentGlowSoft
+                      : glass.contentSurfaceElevated,
+                    borderWidth: 1,
+                    borderColor: isOperator ? `${glow.accentVibrant}66` : glass.contentBorder,
                   },
                 ]}
                 onPressIn={() => triggerHaptic(isBackspace ? "tick" : "key")}
@@ -106,7 +124,7 @@ export const CustomKeypad: React.FC<CustomKeypadProps> = ({
                       styles.keyText,
                       {
                         color: isOperator
-                          ? colors.onSecondaryContainer
+                          ? colors.onBackground
                           : colors.onSurface,
                       },
                     ]}>
@@ -127,8 +145,8 @@ export const CustomKeypad: React.FC<CustomKeypadProps> = ({
               style={[
                 styles.clearBtn,
                 {
-                  backgroundColor: colors.surfaceVariant,
-                  borderColor: colors.outlineVariant,
+                  backgroundColor: glass.surfaceElevated,
+                  borderColor: glass.border,
                 },
               ]}
               onPressIn={() => triggerHaptic("medium")}
@@ -142,7 +160,7 @@ export const CustomKeypad: React.FC<CustomKeypadProps> = ({
             activeOpacity={0.8}
             style={[
               styles.submitBtn,
-              { backgroundColor: colors.primaryContainer },
+              { backgroundColor: glow.accentVibrant },
             ]}
             onPressIn={() => triggerHaptic("confirm")}
             onPress={() => {
@@ -157,13 +175,13 @@ export const CustomKeypad: React.FC<CustomKeypadProps> = ({
             <Ionicons
               name={hasOperator ? "calculator-outline" : "checkmark-outline"}
               size={20}
-              color={colors.onPrimaryContainer}
+              color={glow.onAccentVibrant}
               style={{ marginRight: 6 }}
             />
             <Text
               style={[
                 styles.submitText,
-                { color: colors.onPrimaryContainer },
+                { color: glow.onAccentVibrant },
               ]}>
               {hasOperator ? "Calculate (=)" : "Done"}
             </Text>
@@ -177,11 +195,14 @@ export const CustomKeypad: React.FC<CustomKeypadProps> = ({
 const styles = StyleSheet.create({
   container: {
     paddingHorizontal: 14,
-    paddingTop: 8,
+    paddingTop: 10,
     paddingBottom: 18,
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
+    borderTopLeftRadius: 32,
+    borderTopRightRadius: 32,
     borderTopWidth: 1,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    overflow: "hidden",
     shadowColor: "#000",
     shadowOffset: { width: 0, height: -4 },
     shadowOpacity: 0.15,
@@ -189,14 +210,14 @@ const styles = StyleSheet.create({
     elevation: 12,
   },
   headerBar: {
-    height: 24,
+    height: 28,
     justifyContent: "center",
     alignItems: "center",
-    marginBottom: 6,
+    marginBottom: 8,
     position: "relative",
   },
   dragHandle: {
-    width: 36,
+    width: 38,
     height: 4,
     borderRadius: 2,
   },
@@ -204,9 +225,9 @@ const styles = StyleSheet.create({
     position: "absolute",
     right: 4,
     top: 0,
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -220,7 +241,7 @@ const styles = StyleSheet.create({
     height: 48,
     justifyContent: "center",
     alignItems: "center",
-    borderRadius: 14,
+    borderRadius: 16,
     marginHorizontal: 4,
   },
   keyText: {
@@ -230,14 +251,14 @@ const styles = StyleSheet.create({
   actionRow: {
     flexDirection: "row",
     alignItems: "center",
-    marginTop: 4,
+    marginTop: 6,
     paddingHorizontal: 4,
     gap: 8,
   },
   clearBtn: {
     height: 48,
-    paddingHorizontal: 20,
-    borderRadius: 14,
+    paddingHorizontal: 22,
+    borderRadius: 999,
     borderWidth: 1,
     justifyContent: "center",
     alignItems: "center",
@@ -249,7 +270,7 @@ const styles = StyleSheet.create({
   submitBtn: {
     flex: 1,
     height: 48,
-    borderRadius: 14,
+    borderRadius: 999,
     flexDirection: "row",
     justifyContent: "center",
     alignItems: "center",

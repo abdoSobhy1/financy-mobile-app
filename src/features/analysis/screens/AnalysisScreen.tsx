@@ -7,10 +7,14 @@ import { useAnalysisScreen } from "../hooks/useAnalysisScreen";
 import React from "react";
 import { RefreshControl, ScrollView, StatusBar, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Ionicons } from "@expo/vector-icons";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { AnimatedPressable, FilterChips, useTabBarHeight } from "../../../shared/ui";
+import {
+  AmbientGlowBackground,
+  FilterChips,
+  IconChip,
+  useTabBarHeight,
+} from "../../../shared/ui";
 import { AppHeader } from "../../../shared/ui/AppHeader";
 
 export const AnalysisScreen: React.FC = () => {
@@ -24,54 +28,39 @@ export const AnalysisScreen: React.FC = () => {
   const tabBarHeight = useTabBarHeight();
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background, paddingTop: insets.top }}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+      <AmbientGlowBackground variant="subtle" />
       <StatusBar
         barStyle={isDark ? "light-content" : "dark-content"}
         backgroundColor="transparent"
         translucent
       />
 
-      <AppHeader
+      <View style={{ flex: 1, paddingTop: insets.top }}>
+        <AppHeader
         title="Analytics"
         rightAction={
           aiAnalysis.isAvailable ? (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <AnimatedPressable
-                scaleTo={0.96}
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <IconChip
+                variant="glass"
+                shape="circle"
+                size={40}
+                iconName="chatbubble-ellipses-outline"
+                iconSize={19}
+                accessibilityLabel="Open AI assistant chat"
                 haptic="key"
                 onPress={handleOpenAiChat}
-                accessibilityLabel="Open Financy AI Chat"
-                style={{
-                  width: 38,
-                  height: 38,
-                  borderRadius: 19,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  backgroundColor: colors.primaryContainer,
-                }}>
-                <Ionicons
-                  name="sparkles"
-                  size={18}
-                  color={colors.onPrimaryContainer}
-                />
-              </AnimatedPressable>
-              <AnimatedPressable
-                scaleTo={0.96}
-                haptic="tick"
+              />
+              <IconChip
+                variant="glass"
+                shape="circle"
+                size={40}
+                iconName="settings-outline"
+                iconSize={19}
+                accessibilityLabel="Open settings"
                 onPress={() => navigation.navigate("Settings")}
-                accessibilityLabel="Open Settings"
-                style={{
-                  width: 42,
-                  height: 42,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}>
-                <Ionicons
-                  name="settings-outline"
-                  size={24}
-                  color={colors.onBackground}
-                />
-              </AnimatedPressable>
+              />
             </View>
           ) : undefined
         }
@@ -88,10 +77,11 @@ export const AnalysisScreen: React.FC = () => {
         contentContainerStyle={{
           paddingTop: spacing.xs,
           paddingHorizontal: spacing.lg,
-          paddingBottom: tabBarHeight,
+          paddingBottom: tabBarHeight + 12,
         }}
         showsVerticalScrollIndicator={false}>
         <FilterChips
+          variant="segmented"
           options={["This Month", "Last Month", "3 Months"]}
           selected={filter}
           onSelect={(f) => {
@@ -112,6 +102,7 @@ export const AnalysisScreen: React.FC = () => {
         <CashFlowTrend monthlyTrends={monthlyTrends} summary={summary} />
         <BudgetHealth navigation={navigation} budgetUsage={budgetUsage} />
       </ScrollView>
+      </View>
     </View>
   );
 };

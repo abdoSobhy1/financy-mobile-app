@@ -19,120 +19,120 @@ interface WalletBalanceSummaryProps {
 
 }
 export function WalletBalanceSummary({ wallets, totalNetWorth, handleOpenTransfer, openAddModal }: WalletBalanceSummaryProps) {
-  const { colors, spacing, typography, isDark } = useAppTheme();
+  const { colors, glass, glow, spacing, typography, fonts } = useAppTheme();
 
-  return (<Card
-    variant="default"
-    style={{
-      backgroundColor: colors.primaryContainer,
-      borderRadius: 28,
-      padding: spacing.xl,
-      marginBottom: spacing.lg,
-    }}>
-    <View
-      style={{
-        flexDirection: "row",
-        justifyContent: "space-between",
-        alignItems: "center",
-        marginBottom: spacing.xs,
-      }}>
-      <Text
-        style={[
-          typography.label,
-          {
-            color: colors.onPrimaryContainer,
-            textTransform: "uppercase",
-            letterSpacing: 1,
-            opacity: 0.8,
-          },
-        ]}>
-        TOTAL BALANCE
-      </Text>
+  return (
+    <Card
+      variant="glass"
+      padding="large"
+      borderRadius={26}
+      style={{ marginBottom: spacing.lg }}>
       <View
         style={{
-          backgroundColor: isDark ? "rgba(0,0,0,0.12)" : "rgba(255,255,255,0.75)",
-          paddingHorizontal: 10,
-          paddingVertical: 4,
-          borderRadius: 12,
-          borderWidth: isDark ? 0 : 1,
-          borderColor: isDark ? "transparent" : getAlphaColor(colors.onPrimaryContainer, "1F"),
+          flexDirection: "row",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBottom: spacing.xs,
         }}>
         <Text
-          style={{
-            fontSize: 12,
-            fontWeight: "700",
-            color: colors.onPrimaryContainer,
-          }}>
-          {wallets.length} Accounts
+          style={[
+            typography.label,
+            { color: colors.onSurfaceVariant, fontFamily: fonts.medium },
+          ]}>
+          Total balance
         </Text>
+        <View
+          style={{
+            backgroundColor: glass.surfaceElevated,
+            paddingHorizontal: 10,
+            paddingVertical: 4,
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: glass.border,
+          }}>
+          <Text
+            style={{
+              fontSize: 12,
+              fontFamily: fonts.bold,
+              color: colors.onBackground,
+            }}>
+            {wallets.length} accounts
+          </Text>
+        </View>
       </View>
-    </View>
-    <Text
-      style={[
-        typography.h1,
-        {
-          color: colors.onPrimaryContainer,
-          fontSize: 34,
-          fontWeight: "900",
-          marginBottom: spacing.md,
-        },
-      ]}>
-      {formatCurrency(totalNetWorth)}
-    </Text>
+      <Text
+        style={[
+          typography.h1,
+          {
+            color: colors.onBackground,
+            fontSize: 34,
+            fontFamily: fonts.bold,
+            marginBottom: spacing.md,
+          },
+        ]}>
+        {formatCurrency(totalNetWorth)}
+      </Text>
 
-    {/* Transfer & Add Action Buttons inside Header Card */}
-    <View style={{ flexDirection: "row", gap: spacing.sm }}>
-      <TouchableOpacity
-        onPress={() => handleOpenTransfer()}
-        style={{
-          flex: 1,
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "center",
-          gap: 6,
-          backgroundColor: colors.primary,
-          paddingVertical: 10,
-          borderRadius: 16,
-        }}>
-        <Ionicons name="swap-horizontal" size={18} color={colors.onPrimary} />
-        <Text
+      {/* Transfer & Add Action Buttons inside Header Card */}
+      <View style={{ flexDirection: "row", gap: spacing.sm }}>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Transfer between accounts"
+          onPress={() => handleOpenTransfer()}
           style={{
-            color: colors.onPrimary,
-            fontWeight: "700",
-            fontSize: 14,
+            flex: 1,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 6,
+            backgroundColor: glow.accentVibrant,
+            minHeight: 48,
+            paddingVertical: 10,
+            borderRadius: 16,
           }}>
-          Transfer
-        </Text>
-      </TouchableOpacity>
+          <Ionicons name="swap-horizontal" size={18} color={glow.onAccentVibrant} />
+          <Text
+            style={{
+              color: glow.onAccentVibrant,
+              fontFamily: fonts.bold,
+              fontSize: 14,
+            }}>
+            Transfer
+          </Text>
+        </TouchableOpacity>
 
-      <TouchableOpacity
-        onPress={openAddModal}
-        style={{
-          flex: 1,
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "center",
-          gap: 6,
-          backgroundColor: isDark ? "rgba(0,0,0,0.12)" : "rgba(255,255,255,0.75)",
-          paddingVertical: 10,
-          borderRadius: 16,
-          borderWidth: isDark ? 0 : 1,
-          borderColor: isDark ? "transparent" : getAlphaColor(colors.onPrimaryContainer, "1F"),
-        }}>
-        <Ionicons
-          name="add-circle-outline"
-          size={18}
-          color={colors.onPrimaryContainer}
-        />
-        <Text
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Add new account"
+          onPress={openAddModal}
           style={{
-            color: colors.onPrimaryContainer,
-            fontWeight: "700",
-            fontSize: 14,
+            flex: 1,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 6,
+            backgroundColor: glass.surfaceElevated,
+            borderWidth: 1,
+            borderColor: glass.border,
+            minHeight: 48,
+            paddingVertical: 10,
+            borderRadius: 16,
           }}>
-          New Account
-        </Text>
-      </TouchableOpacity>
-    </View>
-  </Card>);
+          <Ionicons
+            name="add-circle-outline"
+            size={18}
+            color={colors.onBackground}
+          />
+          <Text
+            style={{
+              color: colors.onBackground,
+              fontFamily: fonts.bold,
+              fontSize: 14,
+            }}>
+            New account
+          </Text>
+        </TouchableOpacity>
+      </View>
+    </Card>
+  );
 }

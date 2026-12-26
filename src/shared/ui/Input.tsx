@@ -40,7 +40,7 @@ const Input = React.forwardRef<TextInput, InputProps>(
     },
     ref,
   ) => {
-    const { colors, typography, radius, spacing } = useAppTheme();
+    const { colors, glass, glow, typography, radius, spacing } = useAppTheme();
     const [isFocused, setIsFocused] = useState(false);
     const [isSecure, setIsSecure] = useState(secureTextEntry);
 
@@ -58,38 +58,40 @@ const Input = React.forwardRef<TextInput, InputProps>(
     setIsSecure(!isSecure);
   };
 
-  let bgColor = colors.surfaceVariant;
-  let borderColor = colors.outlineVariant;
+  let bgColor = glass.inset;
+  let borderColor = glass.contentBorder;
   let borderWidth = 1;
 
   if (variant === "outlined") {
     bgColor = "transparent";
-    borderColor = colors.outline;
-    borderWidth = 2;
+    borderColor = glass.border;
+    borderWidth = 1.25;
   } else if (variant === "filled") {
-    bgColor = colors.surface;
-    borderColor = "transparent";
+    bgColor = glass.contentSurface;
+    borderColor = glass.contentBorder;
   }
 
   if (isFocused) {
-    borderColor = colors.primary;
+    borderColor = glow.accentVibrant;
+    borderWidth = 1.5;
   }
   if (error) {
     borderColor = colors.error;
+    borderWidth = 1.5;
   }
 
-  let paddingHorizontal = spacing.md;
+  let paddingHorizontal = spacing.md + 2;
   let paddingVertical = spacing.sm;
-  let minHeight = 44;
+  let minHeight = 50;
 
   if (size === "small") {
-    paddingHorizontal = spacing.sm;
-    paddingVertical = spacing.xs;
-    minHeight = 36;
-  } else if (size === "large") {
     paddingHorizontal = spacing.md;
+    paddingVertical = spacing.xs;
+    minHeight = 42;
+  } else if (size === "large") {
+    paddingHorizontal = spacing.lg;
     paddingVertical = spacing.md;
-    minHeight = 52;
+    minHeight = 54;
   }
 
   return (
@@ -108,7 +110,7 @@ const Input = React.forwardRef<TextInput, InputProps>(
             backgroundColor: bgColor,
             borderColor,
             borderWidth,
-            borderRadius: radius.sm,
+            borderRadius: radius.md,
             paddingHorizontal,
             paddingVertical,
             minHeight,
@@ -127,7 +129,12 @@ const Input = React.forwardRef<TextInput, InputProps>(
         />
 
         {secureTextEntry && (
-          <TouchableOpacity style={{ marginLeft: spacing.sm, padding: spacing.xs }} onPress={toggleSecureEntry}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={isSecure ? "Show password" : "Hide password"}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            style={{ marginLeft: spacing.sm, padding: spacing.xs }}
+            onPress={toggleSecureEntry}>
             <Ionicons name={isSecure ? "eye-off" : "eye"} size={20} color={colors.onSurfaceVariant} />
           </TouchableOpacity>
         )}

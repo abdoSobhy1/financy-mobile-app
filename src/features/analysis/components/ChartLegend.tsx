@@ -42,7 +42,7 @@ export function ChartLegend({ data, type, isMultiCategory }: ChartLegendProps) {
                 <Text
                   style={styles.legendName}
                   numberOfLines={1}
-                  allowFontScaling={false}>
+                  maxFontSizeMultiplier={1.5}>
                   {item.name || `Item ${index + 1}`}
                 </Text>
                 <Text style={styles.legendAmount}>
@@ -98,7 +98,7 @@ export function ChartLegend({ data, type, isMultiCategory }: ChartLegendProps) {
                 <Text
                   style={styles.legendName}
                   numberOfLines={1}
-                  allowFontScaling={false}>
+                  maxFontSizeMultiplier={1.5}>
                   {categoryName}
                 </Text>
               </View>

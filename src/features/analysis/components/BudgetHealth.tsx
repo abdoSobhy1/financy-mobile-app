@@ -4,6 +4,7 @@ import { styles } from "./AnalysisSection.styles";
 import { Text, TouchableOpacity, View } from "react-native";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { Card } from "../../../shared/ui";
 
 import { formatCurrency } from "../../../shared/utils";
 
@@ -12,19 +13,10 @@ interface BudgetHealthProps {
   budgetUsage: AnalysisScreenController["budgetUsage"];
 }
 export function BudgetHealth({ navigation, budgetUsage }: BudgetHealthProps) {
-  const { colors, spacing, typography } = useAppTheme();
+  const { colors, glass, glow, spacing, typography } = useAppTheme();
 
   return (
-    <View
-      style={[
-        styles.card,
-        {
-          backgroundColor: colors.surface,
-          borderColor: colors.outlineVariant,
-          borderWidth: 1,
-          marginBottom: spacing.xxl,
-        },
-      ]}>
+    <Card variant="glass" padding="large" borderRadius={24} style={{ marginBottom: spacing.xxl }}>
       <View style={[styles.cardHeader, { marginBottom: 20 }]}>
         <Text style={[typography.h3, { color: colors.onBackground }]}>
           Budget Health
@@ -53,8 +45,8 @@ export function BudgetHealth({ navigation, budgetUsage }: BudgetHealthProps) {
         <View style={{ gap: 20 }}>
           {budgetUsage.map((b, index) => {
             const isOver = b.status === "over";
-            const progressColor = isOver ? colors.error : colors.primary;
-            const trackColor = colors.surfaceVariant;
+            const progressColor = isOver ? glass.negativeText : glow.accentVibrant;
+            const trackColor = glass.inset;
             const remainingOrOver = isOver
               ? b.used - b.budget.amount
               : b.budget.amount - b.used;
@@ -134,7 +126,7 @@ export function BudgetHealth({ navigation, budgetUsage }: BudgetHealthProps) {
           })}
         </View>
       )}
-    </View>
+    </Card>
   );
 
 }

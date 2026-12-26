@@ -3,6 +3,7 @@ import { Pressable, PressableProps, StyleProp, ViewStyle } from "react-native";
 import Animated, {
   Easing,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
@@ -46,6 +47,7 @@ export const AnimatedPressable: React.FC<AnimatedPressableProps> = ({
 }) => {
   const scale = useSharedValue(1);
   const opacity = useSharedValue(1);
+  const reduceMotion = useReducedMotion();
 
   // Keep press scale subtle across all callers (clamp any overly deep scaleTo)
   const clampedScale = Math.max(scaleTo, 0.96);
@@ -60,13 +62,21 @@ export const AnimatedPressable: React.FC<AnimatedPressableProps> = ({
       disabled={disabled}
       style={[style, animatedStyle]}
       onPressIn={(e) => {
-        scale.value = withTiming(clampedScale, PRESS_IN_CONFIG);
-        opacity.value = withTiming(0.88, PRESS_IN_CONFIG);
+        if (reduceMotion) {
+          opacity.value = 0.85;
+        } else {
+          scale.value = withTiming(clampedScale, PRESS_IN_CONFIG);
+          opacity.value = withTiming(0.88, PRESS_IN_CONFIG);
+        }
         onPressIn?.(e);
       }}
       onPressOut={(e) => {
-        scale.value = withTiming(1, PRESS_OUT_CONFIG);
-        opacity.value = withTiming(1, PRESS_OUT_CONFIG);
+        if (reduceMotion) {
+          opacity.value = 1;
+        } else {
+          scale.value = withTiming(1, PRESS_OUT_CONFIG);
+          opacity.value = withTiming(1, PRESS_OUT_CONFIG);
+        }
         onPressOut?.(e);
       }}
       onPress={(e) => {

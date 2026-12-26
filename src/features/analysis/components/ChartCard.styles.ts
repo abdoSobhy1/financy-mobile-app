@@ -93,7 +93,7 @@ export const styles = StyleSheet.create({
     marginBottom: 4,
   },
   legendDot: {
-    width: 10,
+    width: 10, // unslop-anything-ignore status-dot -- chart legend series color swatch
     height: 10,
     borderRadius: 5,
     shadowColor: "#000",

@@ -6,6 +6,7 @@ import Animated, { Easing, FadeIn, LinearTransition } from "react-native-reanima
 
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme, type AppTheme } from "../../../shared/theme/ThemeProvider";
+import { Card, IconChip } from "../../../shared/ui";
 import type { ReactNode } from "react";
 
 import { formatCurrency, formatDate } from "../../../shared/utils";
@@ -21,32 +22,24 @@ interface DebtPortfolioProps {
   renderEmptyState: () => ReactNode;
 }
 export function DebtPortfolio({ colors, typography, filter, filteredDebts, navigation, loading, spacing, renderEmptyState }: DebtPortfolioProps) {
-  return (<View
-    style={[
-      styles.debtsListCard,
-      {
-        backgroundColor: colors.surface,
-        borderColor: colors.outlineVariant,
-        borderWidth: 1,
-      },
-    ]}>
-    <View style={styles.debtsListHeader}>
-      <Text style={[typography.h3, { color: colors.onBackground }]}>
-        {filter} ({filteredDebts.length})
-      </Text>
-      <TouchableOpacity
-        style={[
-          styles.addBtn,
-          { backgroundColor: colors.primaryContainer },
-        ]}
-        onPress={() => navigation.navigate("DebtForm", {})}>
-        <Ionicons
-          name="add"
-          size={22}
-          color={colors.onPrimaryContainer}
+  const { glow } = useAppTheme();
+
+  return (
+    <Card variant="glass" padding="large" borderRadius={24}>
+      <View style={styles.debtsListHeader}>
+        <Text style={[typography.h3, { color: colors.onBackground }]}>
+          {filter} ({filteredDebts.length})
+        </Text>
+        <IconChip
+          variant="glass"
+          shape="circle"
+          size={38}
+          iconName="add"
+          iconSize={20}
+          accessibilityLabel="Add debt"
+          onPress={() => navigation.navigate("DebtForm", {})}
         />
-      </TouchableOpacity>
-    </View>
+      </View>
 
     {loading && filteredDebts.length === 0 ? (
       <ActivityIndicator
@@ -312,5 +305,6 @@ export function DebtPortfolio({ colors, typography, filter, filteredDebts, navig
         );
       })
     )}
-  </View>);
+    </Card>
+  );
 }

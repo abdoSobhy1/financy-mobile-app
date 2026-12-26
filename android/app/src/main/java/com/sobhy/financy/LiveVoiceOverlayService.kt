@@ -693,12 +693,40 @@ private fun colorWithAlpha(color: Int, alpha: Int): Int {
   return Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
 }
 
+private fun deriveSmokeRgbFromAccent(accentColor: Int, isDark: Boolean): FloatArray {
+  val hsv = FloatArray(3)
+  Color.colorToHSV(accentColor, hsv)
+  val h = hsv[0]
+  val s = hsv[1].coerceIn(0.45f, 0.96f)
+  val deepH = (h - 28f + 360f) % 360f
+  val hiH = (h + 14f) % 360f
+
+  val bg = Color.HSVToColor(floatArrayOf(deepH, (s * 0.50f).coerceIn(0.22f, 0.48f), if (isDark) 0.08f else 0.13f))
+  val deep = Color.HSVToColor(floatArrayOf(deepH, (s * 0.88f).coerceIn(0.48f, 0.88f), if (isDark) 0.36f else 0.40f))
+  val mid = Color.HSVToColor(floatArrayOf(h, (s * 1.05f).coerceIn(0.65f, 0.96f), 0.78f))
+  val hot = Color.HSVToColor(floatArrayOf(hiH, (s * 0.28f).coerceIn(0.14f, 0.34f), 0.98f))
+  val rim = Color.HSVToColor(floatArrayOf(hiH, (s * 0.92f).coerceIn(0.58f, 0.94f), 0.86f))
+
+  return floatArrayOf(
+    Color.red(bg) / 255f, Color.green(bg) / 255f, Color.blue(bg) / 255f,
+    Color.red(deep) / 255f, Color.green(deep) / 255f, Color.blue(deep) / 255f,
+    Color.red(mid) / 255f, Color.green(mid) / 255f, Color.blue(mid) / 255f,
+    Color.red(hot) / 255f, Color.green(hot) / 255f, Color.blue(hot) / 255f,
+    Color.red(rim) / 255f, Color.green(rim) / 255f, Color.blue(rim) / 255f
+  )
+}
+
 private const val SMOKE_AGSL_SHADER = """
 uniform float u_time;
 uniform float u_audio;
 uniform float u_saturation;
 uniform float2 u_resolution;
 uniform float2 u_origin;
+uniform float3 u_bg;
+uniform float3 u_deep;
+uniform float3 u_mid;
+uniform float3 u_hot;
+uniform float3 u_rim;
 
 float hash(float2 p) {
   return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123);
@@ -752,19 +780,14 @@ half4 main(float2 fragCoord) {
   float wisp = smoothstep(0.32 - a * 0.07, 0.88, density);
   float fineTendrils = smoothstep(0.45 - a * 0.09, 0.95, fbm(p * 1.8 + r * 2.5));
 
-  float3 bg        = float3(0.03, 0.04, 0.09);
-  float3 deepSmoke = float3(0.24, 0.14, 0.48);
-  float3 midSmoke  = float3(0.05, 0.62, 0.82);
-  float3 hotCore   = float3(0.85, 0.94, 1.00);
-
-  float3 col = mix(bg, deepSmoke, smoothstep(0.15, 0.65, length(q)));
-  col = mix(col, midSmoke, wisp * (0.85 + a * 0.15));
-  col = mix(col, hotCore, fineTendrils * wisp * (0.55 + a * 0.78));
+  float3 col = mix(u_bg, u_deep, smoothstep(0.15, 0.65, length(q)));
+  col = mix(col, u_mid, wisp * (0.85 + a * 0.15));
+  col = mix(col, u_hot, fineTendrils * wisp * (0.55 + a * 0.78));
 
   float vignette = smoothstep(0.52, 0.25, dist);
   float rim = smoothstep(0.38, 0.495, dist);
   col *= 0.65 + 0.35 * vignette;
-  col += float3(0.22, 0.52, 0.88) * rim * (0.40 + a * 0.78);
+  col += u_rim * rim * (0.40 + a * 0.78);
 
   float luma = dot(col, float3(0.299, 0.587, 0.114));
   col = mix(float3(luma), col, u_saturation);
@@ -917,22 +940,31 @@ private class MaterialYouOrbView(context: Context) : View(context) {
     val scaleFactor = if (isDismissHover) 0.84f else 1f + smoothLevel * 0.16f
     val r = baseRadius * scaleFactor
 
-    // Soft unclipped 360° cyan ambient glow (constant hue, scaled by saturation & voice)
+    // Soft unclipped 360° theme-matched ambient glow (scaled by saturation & voice)
     val auraRadius = r * (1.38f + smoothLevel * 0.12f)
     paint.reset()
     paint.isAntiAlias = true
     val satFactor = (currentSaturation / 1.0f).coerceIn(0.2f, 1.2f)
     val auraAlpha1 = ((42f + satFactor * 68f + smoothLevel * 85f).toInt()).coerceIn(28, 195)
     val auraAlpha2 = ((16f + satFactor * 28f + smoothLevel * 38f).toInt()).coerceIn(10, 90)
-    val cyanHalo = Color.rgb(13, 208, 242)
-    val indigoHalo = Color.rgb(61, 36, 122)
+    val smokeRgb = deriveSmokeRgbFromAccent(theme.primary, theme.isDark)
+    val midHalo = Color.rgb(
+      (smokeRgb[6] * 255f).toInt().coerceIn(0, 255),
+      (smokeRgb[7] * 255f).toInt().coerceIn(0, 255),
+      (smokeRgb[8] * 255f).toInt().coerceIn(0, 255)
+    )
+    val deepHalo = Color.rgb(
+      (smokeRgb[3] * 255f).toInt().coerceIn(0, 255),
+      (smokeRgb[4] * 255f).toInt().coerceIn(0, 255),
+      (smokeRgb[5] * 255f).toInt().coerceIn(0, 255)
+    )
     paint.shader = RadialGradient(
       cx,
       cy,
       max(1f, auraRadius),
       intArrayOf(
-        colorWithAlpha(cyanHalo, auraAlpha1),
-        colorWithAlpha(indigoHalo, auraAlpha2),
+        colorWithAlpha(midHalo, auraAlpha1),
+        colorWithAlpha(deepHalo, auraAlpha2),
         Color.TRANSPARENT
       ),
       floatArrayOf(0.45f, 0.74f, 1f),
@@ -955,6 +987,11 @@ private class MaterialYouOrbView(context: Context) : View(context) {
       runtimeShader.setFloatUniform("u_saturation", currentSaturation)
       runtimeShader.setFloatUniform("u_resolution", r * 2f, r * 2f)
       runtimeShader.setFloatUniform("u_origin", cx - r, cy - r)
+      runtimeShader.setFloatUniform("u_bg", smokeRgb[0], smokeRgb[1], smokeRgb[2])
+      runtimeShader.setFloatUniform("u_deep", smokeRgb[3], smokeRgb[4], smokeRgb[5])
+      runtimeShader.setFloatUniform("u_mid", smokeRgb[6], smokeRgb[7], smokeRgb[8])
+      runtimeShader.setFloatUniform("u_hot", smokeRgb[9], smokeRgb[10], smokeRgb[11])
+      runtimeShader.setFloatUniform("u_rim", smokeRgb[12], smokeRgb[13], smokeRgb[14])
 
       paint.reset()
       paint.isAntiAlias = true

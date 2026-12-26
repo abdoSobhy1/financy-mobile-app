@@ -11,7 +11,7 @@ import { View, Text, ScrollView, TouchableOpacity, StatusBar, Dimensions } from 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 
-import { AppHeader } from "../../../shared/ui/AppHeader";
+import { AmbientGlowBackground, AppHeader } from "../../../shared/ui";
 
 import { WalletEditorModal } from "../components/WalletEditorModal";
 import { TransferModal } from "../components/TransferModal";
@@ -57,18 +57,20 @@ export const WalletManagementScreen: React.FC = () => {
 
   // ── Render ──────────────────────────────────────────────────────────
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background, paddingTop: insets.top }}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+      <AmbientGlowBackground variant="subtle" />
       <StatusBar
         barStyle={isDark ? "light-content" : "dark-content"}
         backgroundColor="transparent"
         translucent
       />
 
-      <AppHeader
-        title="Wallets & Accounts"
-        showBack={true}
-        showSettings={false}
-      />
+      <View style={{ flex: 1, paddingTop: insets.top }}>
+        <AppHeader
+          title="Wallets & Accounts"
+          showBack={true}
+          showSettings={false}
+        />
 
       <ScrollView
         contentContainerStyle={{
@@ -136,6 +138,7 @@ export const WalletManagementScreen: React.FC = () => {
           <WalletList filteredWallets={filteredWallets} walletBalances={walletBalances} openEditModal={openEditModal} handleUnarchiveWallet={handleUnarchiveWallet} handleDeleteWallet={handleDeleteWallet} openAddModal={openAddModal} />
         )}
       </ScrollView>
+      </View>
 
       {/* Full-featured Add / Edit Wallet Modal */}
       <WalletEditorModal

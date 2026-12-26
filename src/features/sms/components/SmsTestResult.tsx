@@ -19,6 +19,7 @@ interface SmsTestResultProps {
   } | null;
 }
 export function SmsTestResult({ colors, testResult }: SmsTestResultProps) {
+  const { glass, glow, isDark } = useAppTheme();
   if (!testResult) return null;
   return (<View
     style={[
@@ -32,7 +33,7 @@ export function SmsTestResult({ colors, testResult }: SmsTestResultProps) {
     <Text
       style={[styles.resultTitle, { color: colors.onSurfaceVariant }]}
     >
-      Parse Diagnostics ({testResult.analyzedByAI ? "✨ AI Analyzed" : "Offline Parser"}):
+      Parse diagnostics ({testResult.analyzedByAI ? "AI analyzed" : "Offline parser"}):
     </Text>
 
     {/* Bank Sender check */}
@@ -88,10 +89,27 @@ export function SmsTestResult({ colors, testResult }: SmsTestResultProps) {
         const parsedType = testResult.parsed.type || "expense";
         const isIncome = parsedType === "income";
         const isTransfer = parsedType === "transfer";
-        const bgColor = isTransfer ? "#DBEAFE" : isIncome ? "#DCFCE7" : "#FEE2E2";
-        const borderColor = isTransfer ? "#2563EB" : isIncome ? "#22C55E" : "#EF4444";
-        const badgeColor = isTransfer ? "#1D4ED8" : isIncome ? "#16A34A" : "#DC2626";
-        const amountColor = isTransfer ? "#1E40AF" : isIncome ? "#15803D" : "#B91C1C";
+        const bgColor = isTransfer
+          ? glow.accentGlowSoft
+          : isIncome
+            ? glass.positiveBg
+            : glass.negativeBg;
+        const borderColor = isTransfer
+          ? glow.accentVibrant
+          : isIncome
+            ? glass.positiveText
+            : glass.negativeText;
+        const badgeColor = isTransfer
+          ? glow.accentVibrant
+          : isIncome
+            ? (isDark ? "#059669" : "#16A34A")
+            : (isDark ? "#DC2626" : "#DC2626");
+        const amountColor = isTransfer
+          ? (isDark ? colors.onBackground : glow.accentVibrant)
+          : isIncome
+            ? glass.positiveText
+            : glass.negativeText;
+        const detailTextColor = isDark ? colors.onSurface : undefined;
         const sign = isTransfer ? "⇄ " : isIncome ? "+" : "-";
         return (
           <View
@@ -129,24 +147,24 @@ export function SmsTestResult({ colors, testResult }: SmsTestResultProps) {
               </Text>
             </View>
 
-            <Text style={styles.parsedDetailText}>
+            <Text style={[styles.parsedDetailText, detailTextColor ? { color: detailTextColor } : undefined]}>
               <Text style={{ fontWeight: "700" }}>Description: </Text>
               {testResult.parsed.description}
             </Text>
             {testResult.parsed.entityName && (
-              <Text style={styles.parsedDetailText}>
+              <Text style={[styles.parsedDetailText, detailTextColor ? { color: detailTextColor } : undefined]}>
                 <Text style={{ fontWeight: "700" }}>Entity / Authority: </Text>
                 {testResult.parsed.entityName}
               </Text>
             )}
             {testResult.parsed.serviceType && (
-              <Text style={styles.parsedDetailText}>
+              <Text style={[styles.parsedDetailText, detailTextColor ? { color: detailTextColor } : undefined]}>
                 <Text style={{ fontWeight: "700" }}>Service Type: </Text>
                 {testResult.parsed.serviceType}
               </Text>
             )}
             {(testResult.fromWalletName || testResult.toWalletName) && (
-              <Text style={styles.parsedDetailText}>
+              <Text style={[styles.parsedDetailText, detailTextColor ? { color: detailTextColor } : undefined]}>
                 <Text style={{ fontWeight: "700" }}>Wallet: </Text>
                 {isTransfer
                   ? `${testResult.fromWalletName || "Bank/Card"} → ${testResult.toWalletName || "Cash"}`
@@ -154,12 +172,12 @@ export function SmsTestResult({ colors, testResult }: SmsTestResultProps) {
               </Text>
             )}
             {testResult.parsed.categoryHint && !isTransfer && (
-              <Text style={styles.parsedDetailText}>
+              <Text style={[styles.parsedDetailText, detailTextColor ? { color: detailTextColor } : undefined]}>
                 <Text style={{ fontWeight: "700" }}>Category Hint: </Text>
                 {testResult.parsed.categoryHint}
               </Text>
             )}
-            <Text style={styles.parsedDetailText}>
+            <Text style={[styles.parsedDetailText, detailTextColor ? { color: detailTextColor } : undefined]}>
               <Text style={{ fontWeight: "700" }}>Confidence: </Text>
               {(testResult.parsed.confidence * 100).toFixed(0)}%
             </Text>

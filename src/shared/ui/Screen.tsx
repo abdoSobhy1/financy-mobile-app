@@ -4,18 +4,21 @@ import {
   ScrollView,
   StyleSheet,
   StatusBar,
+  StyleProp,
   ViewStyle,
-  RefreshControl,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { UI } from "../constants";
 import { useAppTheme } from "../theme/ThemeProvider";
+import { AmbientGlowBackground, type GlowVariant } from "./AmbientGlowBackground";
 
 interface ScreenProps {
   children: React.ReactNode;
   scrollable?: boolean;
-  style?: ViewStyle;
-  contentContainerStyle?: ViewStyle;
+  /** Ambient accent glow intensity behind the screen (defaults to "subtle") */
+  glowVariant?: GlowVariant;
+  style?: StyleProp<ViewStyle>;
+  contentContainerStyle?: StyleProp<ViewStyle>;
   showsVerticalScrollIndicator?: boolean;
   keyboardShouldPersistTaps?: "always" | "never" | "handled";
 }
@@ -23,6 +26,7 @@ interface ScreenProps {
 const Screen: React.FC<ScreenProps> = ({
   children,
   scrollable = false,
+  glowVariant = "subtle",
   style,
   contentContainerStyle,
   showsVerticalScrollIndicator = false,
@@ -32,28 +36,34 @@ const Screen: React.FC<ScreenProps> = ({
 
   const content = scrollable ? (
     <ScrollView
-      style={[styles.scrollView, { backgroundColor: colors.background }, style]}
+      style={[styles.scrollView, style]}
       contentContainerStyle={[styles.scrollContent, contentContainerStyle]}
       showsVerticalScrollIndicator={showsVerticalScrollIndicator}
       keyboardShouldPersistTaps={keyboardShouldPersistTaps}>
       {children}
     </ScrollView>
   ) : (
-    <View style={[styles.container, { backgroundColor: colors.background }, style]}>{children}</View>
+    <View style={[styles.container, style]}>{children}</View>
   );
 
   return (
-    <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.background }]}>
+    <View style={[styles.root, { backgroundColor: colors.background }]}>
+      <AmbientGlowBackground variant={glowVariant} />
       <StatusBar
         barStyle={isDark ? "light-content" : "dark-content"}
-        backgroundColor={colors.background}
+        backgroundColor="transparent"
+        translucent
       />
-      {content}
-    </SafeAreaView>
+      <SafeAreaView style={styles.safeArea}>{content}</SafeAreaView>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
+
   safeArea: {
     flex: 1,
   },

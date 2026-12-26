@@ -18,10 +18,10 @@ import {
   BackHandler,
 } from "react-native";
 
-import { Ionicons } from "@expo/vector-icons";
+import { LinearGradient } from "expo-linear-gradient";
 import { useAppTheme } from "../theme/ThemeProvider";
 import { AlertService, AlertButton } from "../services/AlertService";
-import { BlurSurface } from "./BlurSurface";
+import { getNativeLiquidGlass, useReduceTransparency } from "./BlurSurface";
 import { AnimatedPressable } from "./AnimatedPressable";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -45,8 +45,24 @@ interface CustomAlertProps {
   inWindow?: boolean;
 }
 
+const ARABIC_REGEX = /[\u0600-\u06FF]/;
+
+// Concentric Apple iOS 26 Alert geometry: outerRadius (36) = buttonInset (14) + pillRadius (22)
+const ALERT_OUTER_RADIUS = 36;
+const ALERT_BUTTON_INSET = 14;
+const ALERT_BUTTON_HEIGHT = 44;
+const ALERT_BUTTON_RADIUS = ALERT_BUTTON_HEIGHT / 2;
+
 // ─── Presentation component ───────────────────────────────────────────────────
 
+/**
+ * Apple iOS 26 Liquid Glass HIG Alert:
+ * - Icon-free, leading-aligned typography (auto-RTL for Arabic)
+ * - Floating Regular Liquid Glass surface with subtle dimming scrim
+ * - Exact concentric capsule buttons (36 outer = 14 inset + 22 pill radius)
+ * - Restrained button hierarchy: neutral glass cancel, prominent accent confirm, crisp red destructive
+ * - Spring scale + fade presentation
+ */
 export const CustomAlert: React.FC<CustomAlertProps> = ({
   visible,
   title,
@@ -55,9 +71,13 @@ export const CustomAlert: React.FC<CustomAlertProps> = ({
   onRequestClose,
   inWindow = false,
 }) => {
-  const { colors, isDark } = useAppTheme();
-  const scaleAnim = useRef(new Animated.Value(0.88)).current;
+  const { colors, glass, glow, isDark, resolveFontFamily } = useAppTheme();
+  const reduceTransparency = useReduceTransparency();
+  const NativeLiquidGlass = getNativeLiquidGlass();
+  const useLiveGlass = Boolean(NativeLiquidGlass) && !reduceTransparency;
+
   const opacityAnim = useRef(new Animated.Value(0)).current;
+  const scaleAnim = useRef(new Animated.Value(0.92)).current;
 
   useEffect(() => {
     if (!inWindow || !visible) return;
@@ -70,104 +90,186 @@ export const CustomAlert: React.FC<CustomAlertProps> = ({
 
   useEffect(() => {
     if (visible) {
+      opacityAnim.setValue(0);
+      scaleAnim.setValue(0.92);
       Animated.parallel([
-        Animated.spring(scaleAnim, {
-          toValue: 1,
-          useNativeDriver: true,
-          tension: 200,
-          friction: 20,
-        }),
         Animated.timing(opacityAnim, {
           toValue: 1,
           duration: 160,
           useNativeDriver: true,
         }),
+        Animated.spring(scaleAnim, {
+          toValue: 1,
+          speed: 26,
+          bounciness: 4,
+          useNativeDriver: true,
+        }),
       ]).start();
     } else {
-      scaleAnim.setValue(0.85);
       opacityAnim.setValue(0);
+      scaleAnim.setValue(0.92);
     }
-  }, [visible]);
+  }, [visible, opacityAnim, scaleAnim]);
 
   const handleButtonPress = (button: CustomAlertButton) => {
     if (onRequestClose) onRequestClose();
     if (button.onPress) setTimeout(() => button.onPress!(), 60);
   };
 
-  const hasDestructive = buttons.some((b) => b.style === "destructive");
-  const iconName: any = hasDestructive ? "warning" : "information-circle";
-  const iconBgColor = hasDestructive ? "#3A1A1A" : colors.primaryContainer;
-  const iconFgColor = hasDestructive ? "#FFB3A7" : colors.primary;
+  const isRtlTitle = ARABIC_REGEX.test(title);
+  const isRtlMessage = Boolean(message && ARABIC_REGEX.test(message));
+  const stackedButtons = buttons.length > 2 || buttons.some((b) => (b.text?.length ?? 0) > 14);
+  const destructiveFill = isDark ? "#FF453A" : "#FF3B30";
 
   const alertContent = (
     <TouchableWithoutFeedback onPress={onRequestClose}>
-      <View style={styles.overlay}>
-        {inWindow && (
-          <BlurSurface
-            target="app"
-            intensity={66}
-            blurReductionFactor={2}
-            overlayColor={isDark ? "rgba(0,0,0,0.45)" : "rgba(15,23,42,0.28)"}
-            style={StyleSheet.absoluteFill}
-            pointerEvents="none"
-          />
-        )}
+      <Animated.View
+        style={[
+          styles.overlay,
+          {
+            backgroundColor: isDark ? "rgba(0, 0, 0, 0.36)" : "rgba(15, 23, 42, 0.22)",
+            opacity: opacityAnim,
+          },
+        ]}>
         <TouchableWithoutFeedback>
           <Animated.View
             style={[
               styles.card,
               {
-                backgroundColor: colors.surface,
-                borderColor: colors.outlineVariant,
+                backgroundColor: useLiveGlass
+                  ? "transparent"
+                  : glass.regularVeilOpaque,
+                borderColor: glass.specularEdge,
                 transform: [{ scale: scaleAnim }],
-                opacity: opacityAnim,
               },
             ]}>
-            {/* Icon badge */}
-            <View
-              style={[styles.iconCircle, { backgroundColor: iconBgColor }]}>
-              <Ionicons name={iconName} size={28} color={iconFgColor} />
-            </View>
-
-            {/* Title */}
-            <Text style={[styles.title, { color: colors.onBackground }]}>
-              {title}
-            </Text>
-
-            {/* Message */}
-            {message ? (
-              <Text style={[styles.message, { color: colors.onSurfaceVariant }]}>
-                {message}
-              </Text>
+            {useLiveGlass && NativeLiquidGlass ? (
+              <NativeLiquidGlass
+                pointerEvents="none"
+                style={StyleSheet.absoluteFill}
+                cornerRadius={ALERT_OUTER_RADIUS}
+                bevelWidth={24}
+                refractionHeight={18}
+                dispersionStrength={0.18}
+                blurAmount={0.155}
+                saturation={142}
+                sensorHighlight={true}
+                adaptiveTint={false}
+                dynamicBackground={false}
+                overLight={!isDark}
+                material="regular"
+                backdropNativeId="financy_app_backdrop"
+              />
+            ) : null}
+            <LinearGradient
+              pointerEvents="none"
+              colors={
+                useLiveGlass
+                  ? isDark
+                    ? ["rgba(24, 28, 40, 0.58)", "rgba(16, 20, 30, 0.52)"]
+                    : ["rgba(255, 255, 255, 0.66)", "rgba(246, 248, 252, 0.58)"]
+                  : isDark
+                    ? ["rgba(22, 26, 36, 0.96)", "rgba(16, 20, 28, 0.95)"]
+                    : ["rgba(255, 255, 255, 0.98)", "rgba(248, 250, 254, 0.96)"]
+              }
+              start={{ x: 0.1, y: 0 }}
+              end={{ x: 0.9, y: 1 }}
+              style={StyleSheet.absoluteFill}
+            />
+            {!reduceTransparency ? (
+              <LinearGradient
+                pointerEvents="none"
+                colors={
+                  isDark
+                    ? ["rgba(255, 255, 255, 0.20)", "rgba(255, 255, 255, 0.0)"]
+                    : ["rgba(255, 255, 255, 0.72)", "rgba(255, 255, 255, 0.0)"]
+                }
+                start={{ x: 0.5, y: 0 }}
+                end={{ x: 0.5, y: 0.34 }}
+                style={StyleSheet.absoluteFill}
+              />
             ) : null}
 
-            {/* Buttons */}
+            {/* Clean iOS 26 Leading-Aligned Typography Block (No Decorative Icon) */}
+            <View style={styles.textBlock}>
+              <Text
+                accessibilityRole="header"
+                style={[
+                  styles.title,
+                  {
+                    color: colors.onBackground,
+                    fontFamily: resolveFontFamily(title, "bold"),
+                    textAlign: isRtlTitle ? "right" : "left",
+                    writingDirection: isRtlTitle ? "rtl" : "ltr",
+                  },
+                ]}>
+                {title}
+              </Text>
+
+              {message ? (
+                <Text
+                  style={[
+                    styles.message,
+                    {
+                      color: colors.onSurfaceVariant,
+                      fontFamily: resolveFontFamily(message, "regular"),
+                      textAlign: isRtlMessage ? "right" : "left",
+                      writingDirection: isRtlMessage ? "rtl" : "ltr",
+                    },
+                  ]}>
+                  {message}
+                </Text>
+              ) : null}
+            </View>
+
+            {/* Concentric Capsule Action Pills */}
             <View
               style={[
                 styles.buttonRow,
-                { flexDirection: buttons.length > 2 ? "column" : "row" },
+                { flexDirection: stackedButtons ? "column" : "row" },
               ]}>
               {buttons.map((button, index) => {
                 const isDestructive = button.style === "destructive";
                 const isCancel = button.style === "cancel";
                 const btnStyle = [
                   styles.btn,
-                  buttons.length <= 2 && { flex: 1 },
+                  !stackedButtons && { flex: 1 },
                 ];
 
                 if (isDestructive) {
                   return (
                     <AnimatedPressable
                       key={index}
-                      scaleTo={0.95}
+                      scaleTo={0.96}
                       haptic="medium"
+                      accessibilityRole="button"
+                      accessibilityLabel={button.text}
                       style={[
                         btnStyle,
-                        styles.destructiveBtn,
-                        { backgroundColor: "#FFB3A7" },
+                        {
+                          backgroundColor: reduceTransparency
+                            ? destructiveFill
+                            : `${destructiveFill}E8`,
+                          overflow: "hidden",
+                        },
                       ]}
                       onPress={() => handleButtonPress(button)}>
-                      <Text style={[styles.destructiveBtnText, { color: "#7A1C1C" }]}>{button.text}</Text>
+                      {!reduceTransparency ? (
+                        <LinearGradient
+                          pointerEvents="none"
+                          colors={["rgba(255,255,255,0.26)", "rgba(255,255,255,0.0)"]}
+                          start={{ x: 0.5, y: 0 }}
+                          end={{ x: 0.5, y: 0.55 }}
+                          style={StyleSheet.absoluteFill}
+                        />
+                      ) : null}
+                      <Text
+                        style={[
+                          styles.destructiveBtnText,
+                          { fontFamily: resolveFontFamily(button.text, "semibold") },
+                        ]}>
+                        {button.text}
+                      </Text>
                     </AnimatedPressable>
                   );
                 }
@@ -176,14 +278,27 @@ export const CustomAlert: React.FC<CustomAlertProps> = ({
                   return (
                     <AnimatedPressable
                       key={index}
-                      scaleTo={0.95}
+                      scaleTo={0.96}
                       haptic="tick"
-                      style={btnStyle}
+                      accessibilityRole="button"
+                      accessibilityLabel={button.text}
+                      style={[
+                        btnStyle,
+                        {
+                          backgroundColor: isDark
+                            ? "rgba(255, 255, 255, 0.13)"
+                            : "rgba(15, 23, 42, 0.075)",
+                          overflow: "hidden",
+                        },
+                      ]}
                       onPress={() => handleButtonPress(button)}>
                       <Text
                         style={[
                           styles.cancelBtnText,
-                          { color: "#80CAFF" },
+                          {
+                            color: colors.onBackground,
+                            fontFamily: resolveFontFamily(button.text, "semibold"),
+                          },
                         ]}>
                         {button.text}
                       </Text>
@@ -191,22 +306,59 @@ export const CustomAlert: React.FC<CustomAlertProps> = ({
                   );
                 }
 
-                // default / primary
+                // Default / Prominent Tinted Liquid Glass Pill
                 return (
                   <AnimatedPressable
                     key={index}
-                    scaleTo={0.95}
+                    scaleTo={0.96}
                     haptic="key"
+                    accessibilityRole="button"
+                    accessibilityLabel={button.text}
                     onPress={() => handleButtonPress(button)}
-                    style={[btnStyle, { backgroundColor: colors.primaryContainer }]}>
-                    <Text style={[styles.primaryBtnText, { color: colors.onPrimaryContainer }]}>{button.text}</Text>
+                    style={[
+                      btnStyle,
+                      {
+                        backgroundColor: reduceTransparency
+                          ? glow.accentVibrant
+                          : "transparent",
+                        overflow: "hidden",
+                      },
+                    ]}>
+                    {!reduceTransparency ? (
+                      <>
+                        <LinearGradient
+                          pointerEvents="none"
+                          colors={[`${glow.accentVibrant}E8`, `${glow.accentVibrantEnd}CC`]}
+                          start={{ x: 0.1, y: 0 }}
+                          end={{ x: 0.9, y: 1 }}
+                          style={StyleSheet.absoluteFill}
+                        />
+                        <LinearGradient
+                          pointerEvents="none"
+                          colors={["rgba(255, 255, 255, 0.28)", "rgba(255, 255, 255, 0.0)"]}
+                          start={{ x: 0.5, y: 0 }}
+                          end={{ x: 0.5, y: 0.55 }}
+                          style={StyleSheet.absoluteFill}
+                        />
+                      </>
+                    ) : null}
+                    <Text
+                      style={[
+                        styles.primaryBtnText,
+                        {
+                          color: glow.onAccentVibrant,
+                          fontFamily: resolveFontFamily(button.text, "semibold"),
+                        },
+                      ]}>
+                      {button.text}
+                    </Text>
                   </AnimatedPressable>
                 );
               })}
             </View>
           </Animated.View>
         </TouchableWithoutFeedback>
-      </View>
+      </Animated.View>
     </TouchableWithoutFeedback>
   );
 
@@ -319,84 +471,64 @@ export const useCustomAlert = () => {
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: "rgba(0,0,0,0.4)",
     justifyContent: "center",
     alignItems: "center",
-    paddingHorizontal: 24,
+    paddingHorizontal: 28,
   },
   card: {
     width: "100%",
-    maxWidth: 360,
-    borderRadius: 24,
-    paddingTop: 30,
-    paddingBottom: 0,
-    paddingHorizontal: 0,
-    alignItems: "center",
+    maxWidth: 318,
+    borderRadius: ALERT_OUTER_RADIUS,
+    paddingTop: 22,
     borderWidth: 1,
     overflow: "hidden",
-    // shadow
     shadowColor: "#000",
-    shadowOffset: { width: 0, height: 16 },
-    shadowOpacity: 0.55,
-    shadowRadius: 32,
-    elevation: 20,
+    shadowOffset: { width: 0, height: 18 },
+    shadowOpacity: 0.34,
+    shadowRadius: 34,
+    elevation: 0,
   },
-  iconCircle: {
-    width: 56,
-    height: 56,
-    borderRadius: 18,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 18,
+  textBlock: {
+    width: "100%",
+    paddingHorizontal: 22,
+    gap: 8,
   },
   title: {
-    fontSize: 19,
+    fontSize: 17,
+    lineHeight: 22,
     fontWeight: "700",
-    textAlign: "center",
-    marginBottom: 8,
-    paddingHorizontal: 24,
+    letterSpacing: -0.2,
   },
   message: {
-    fontSize: 14,
-    lineHeight: 21,
-    textAlign: "center",
-    marginBottom: 8,
-    paddingHorizontal: 24,
+    fontSize: 14.5,
+    lineHeight: 20,
   },
   buttonRow: {
     width: "100%",
-    paddingHorizontal: 24,
-    paddingBottom: 24,
-    paddingTop: 12,
-    gap: 12,
+    paddingHorizontal: ALERT_BUTTON_INSET,
+    paddingBottom: ALERT_BUTTON_INSET,
+    paddingTop: 20,
+    gap: 10,
   },
   btn: {
-    height: 48,
-    borderRadius: 24,
+    height: ALERT_BUTTON_HEIGHT,
+    borderRadius: ALERT_BUTTON_RADIUS,
     alignItems: "center",
     justifyContent: "center",
-  },
-  destructiveBtn: {
-    // Red background applied in JSX
+    paddingHorizontal: 16,
   },
   destructiveBtnText: {
     fontSize: 15,
-    fontWeight: "700",
-    color: "#FF6B6B",
+    fontWeight: "600",
+    color: "#FFFFFF",
   },
   cancelBtnText: {
     fontSize: 15,
     fontWeight: "600",
   },
-  primaryBtn: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    width: "100%",
-  },
   primaryBtnText: {
     fontSize: 15,
-    fontWeight: "700",
-    color: "#fff",
+    fontWeight: "600",
+    color: "#FFFFFF",
   },
 });

@@ -6,7 +6,7 @@ import { useBudgetFormScreen } from "../hooks/useBudgetFormScreen";
 
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { Switch } from "../../../shared/ui";
+import { AmbientGlowBackground, Button, Card, IconChip, Switch } from "../../../shared/ui";
 
 const BudgetFormScreen: React.FC = () => {
   const {
@@ -28,42 +28,45 @@ const BudgetFormScreen: React.FC = () => {
   } = useBudgetFormScreen();
   const {
     colors,
+    glow,
     typography,
     spacing,
     currencySymbol,
   } = useAppTheme();
 
   return (
-    <SafeAreaView
-      style={{ flex: 1, backgroundColor: colors.background }}
-      edges={["top", "bottom"]}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+      <AmbientGlowBackground variant="minimal" />
+      <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom"]}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : undefined}>
         {/* Top Bar */}
         <View style={styles.topBar}>
-          <TouchableOpacity
-            style={[
-              styles.iconButton,
-              { backgroundColor: colors.surfaceVariant },
-            ]}
-            onPress={() => navigation.goBack()}>
-            <Ionicons name="close" size={24} color={colors.onSurfaceVariant} />
-          </TouchableOpacity>
+          <IconChip
+            variant="glass"
+            shape="circle"
+            size={40}
+            iconName="close"
+            iconSize={22}
+            accessibilityLabel="Close"
+            onPress={() => navigation.goBack()}
+          />
           <Text style={[styles.title, { color: colors.onBackground }]}>
             {budget ? "Edit Budget" : "New Budget"}
           </Text>
           <View style={{ width: 40, height: 40, alignItems: "center", justifyContent: "center" }}>
             {budget ? (
-              <TouchableOpacity
-                style={[
-                  styles.iconButton,
-                  { backgroundColor: "rgba(239, 68, 68, 0.12)" },
-                ]}
+              <IconChip
+                variant="glass"
+                shape="circle"
+                size={40}
+                iconName="trash-outline"
+                iconSize={19}
+                iconColor={colors.error}
+                accessibilityLabel="Delete budget"
                 onPress={handleDelete}
-                disabled={loading}>
-                <Ionicons name="trash-outline" size={20} color={colors.error} />
-              </TouchableOpacity>
+              />
             ) : null}
           </View>
         </View>
@@ -125,15 +128,12 @@ const BudgetFormScreen: React.FC = () => {
           </View>
 
           {/* Options Grouped Card matching AddTransactionScreen */}
-          <View
-            style={[
-              styles.optionsCard,
-              {
-                backgroundColor: colors.surfaceVariant,
-                borderColor: colors.outlineVariant,
-                borderWidth: 1,
-              },
-            ]}>
+          <Card
+            variant="glass"
+            padding="none"
+            borderRadius={22}
+            style={{ marginBottom: 20 }}
+            contentStyle={{ paddingHorizontal: 16, paddingVertical: 6 }}>
             {/* Budget Name */}
             <View
               style={[
@@ -146,7 +146,7 @@ const BudgetFormScreen: React.FC = () => {
               <View
                 style={[
                   styles.optionIcon,
-                  { backgroundColor: colors.surface },
+                  { backgroundColor: colors.surfaceVariant, borderColor: colors.outlineVariant, borderWidth: 1 },
                 ]}>
                 <Ionicons
                   name="pencil-outline"
@@ -188,7 +188,7 @@ const BudgetFormScreen: React.FC = () => {
               <View
                 style={[
                   styles.optionIcon,
-                  { backgroundColor: colors.surface },
+                  { backgroundColor: colors.surfaceVariant, borderColor: colors.outlineVariant, borderWidth: 1 },
                 ]}>
                 <Ionicons
                   name="notifications-outline"
@@ -217,7 +217,7 @@ const BudgetFormScreen: React.FC = () => {
                 onValueChange={setAlertsEnabled}
               />
             </View>
-          </View>
+          </Card>
           {formErrors.name ? (
             <Text
               style={[
@@ -234,31 +234,18 @@ const BudgetFormScreen: React.FC = () => {
           ) : null}
 
           {/* Action Button at bottom */}
-          <TouchableOpacity
-            style={[
-              styles.submitButton,
-              {
-                backgroundColor: colors.primaryContainer,
-                opacity: loading ? 0.7 : 1,
-              },
-            ]}
+          <Button
+            title={loading ? "Saving..." : budget ? "Update Budget" : "Create Budget"}
             onPress={handleSave}
-            disabled={loading}>
-            <Text
-              style={[
-                typography.bodyLarge,
-                { color: colors.onPrimaryContainer, fontWeight: "700" },
-              ]}>
-              {loading
-                ? "Saving..."
-                : budget
-                  ? "Update Budget"
-                  : "Create Budget"}
-            </Text>
-          </TouchableOpacity>
+            loading={loading}
+            size="large"
+            fullWidth
+            style={{ marginTop: spacing.sm }}
+          />
         </ScrollView>
       </KeyboardAvoidingView>
-    </SafeAreaView>
+      </SafeAreaView>
+    </View>
   );
 };
 

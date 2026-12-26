@@ -13,6 +13,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import {
   Gesture,
@@ -81,7 +82,7 @@ const Modal: React.FC<ModalProps> = ({
   sheetStyle,
   contentStyle,
 }) => {
-  const { colors, typography, radius, spacing } = useAppTheme();
+  const { colors, glass, isDark, typography, radius, spacing } = useAppTheme();
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
 
@@ -321,16 +322,16 @@ const Modal: React.FC<ModalProps> = ({
               style={[
                 styles.closeButton,
                 {
-                  backgroundColor: colors.surfaceVariant,
-                  borderColor: colors.outlineVariant,
+                  backgroundColor: isDark ? "rgba(255, 255, 255, 0.10)" : "rgba(15, 23, 42, 0.06)",
+                  borderColor: glass.specularEdge,
                 },
               ]}
               onPress={handleRequestDismiss}
               hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
               <Ionicons
                 name="close"
-                size={16}
-                color={colors.onSurfaceVariant}
+                size={17}
+                color={colors.onSurface}
               />
             </TouchableOpacity>
           )}
@@ -376,15 +377,25 @@ const Modal: React.FC<ModalProps> = ({
         styles.modal,
         !autoHeight && styles.defaultFlexSheet,
         {
-          backgroundColor: colors.surface,
-          borderTopLeftRadius: radius.lg * 1.75,
-          borderTopRightRadius: radius.lg * 1.75,
-          borderColor: colors.outlineVariant,
+          backgroundColor: glass.modalSurface,
+          borderTopLeftRadius: 34,
+          borderTopRightRadius: 34,
+          borderColor: glass.specularEdge,
           paddingBottom: Math.max(insets.bottom, spacing.md),
         },
         sheetStyle,
         sheetAnimStyle,
       ]}>
+      <LinearGradient
+        pointerEvents="none"
+        colors={[
+          isDark ? "rgba(255, 255, 255, 0.11)" : "rgba(255, 255, 255, 0.65)",
+          "rgba(255, 255, 255, 0.0)",
+        ]}
+        start={{ x: 0.5, y: 0 }}
+        end={{ x: 0.5, y: 0.22 }}
+        style={StyleSheet.absoluteFill}
+      />
       {dragAnywhere ? (
         topDragRegion
       ) : (
@@ -513,9 +524,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   closeButton: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 1,

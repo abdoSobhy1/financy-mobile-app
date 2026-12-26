@@ -9,13 +9,26 @@ import { View, Text, ScrollView, TouchableOpacity, Platform } from "react-native
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 
 import { Ionicons } from "@expo/vector-icons";
-import { Switch, useTabBarHeight } from "../../../shared/ui";
+import { AnimatedPressable, Switch, useTabBarHeight } from "../../../shared/ui";
 
 interface SettingsSectionsProps {
   settings: SettingsScreenController;
 }
 export function SettingsSections({ settings }: SettingsSectionsProps) {
-  const { spacing, currencyCode, currencySymbol, typography, colors, isDark } = useAppTheme();
+  const {
+    spacing,
+    currencyCode,
+    currencySymbol,
+    typography,
+    colors,
+    glass,
+    glow,
+    fonts,
+    isDark,
+    accentPreset,
+    accentPresets,
+    selectAccentColor,
+  } = useAppTheme();
   const tabBarHeight = useTabBarHeight();
   const {
     isGuest,
@@ -106,7 +119,7 @@ export function SettingsSections({ settings }: SettingsSectionsProps) {
       <SettingRow
         icon={isDark ? "moon-outline" : "sunny-outline"}
         title="Dark Mode"
-        subtitle={isDark ? "Active — Matte Slate dark theme" : "Disabled — Crisp Alabaster light theme"}
+        subtitle={isDark ? "Active — Obsidian Glass dark theme" : "Disabled — Frosted Alabaster light theme"}
         rightElement={
           <Switch
             value={isDark}
@@ -115,6 +128,79 @@ export function SettingsSections({ settings }: SettingsSectionsProps) {
         }
         onPress={() => handleToggleTheme(!isDark)}
       />
+      <View
+        style={{
+          paddingHorizontal: spacing.md,
+          paddingVertical: spacing.md,
+          borderTopWidth: 1,
+          borderTopColor: glass.border,
+          borderBottomWidth: 1,
+          borderBottomColor: glass.border,
+        }}>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+          <View>
+            <Text style={[typography.bodyLarge, { color: colors.onSurface, fontFamily: fonts.medium }]}>
+              Accent & Ambient Glow
+            </Text>
+            <Text style={[typography.bodySmall, { color: colors.onSurfaceVariant, marginTop: 2 }]}>
+              {accentPreset
+                ? `Material 3 preset • ${accentPresets.find((p) => p.color === accentPreset)?.label ?? "Custom"}`
+                : "Material 3 Dynamic • synced with device accent"}
+            </Text>
+          </View>
+        </View>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingVertical: 2 }}>
+          {accentPresets.map((preset) => {
+            const isSelected = accentPreset === preset.color;
+            const swatchColor = preset.color === null ? glow.accentVibrant : preset.preview;
+            return (
+              <AnimatedPressable
+                key={preset.id}
+                scaleTo={0.94}
+                haptic="tick"
+                accessibilityRole="button"
+                accessibilityLabel={`Accent color ${preset.label}`}
+                accessibilityState={{ selected: isSelected }}
+                onPress={() => selectAccentColor(preset.color)}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 7,
+                  paddingHorizontal: 11,
+                  paddingVertical: 7,
+                  borderRadius: 999,
+                  backgroundColor: isSelected ? glow.accentGlowSoft : glass.surfaceElevated,
+                  borderWidth: 1,
+                  borderColor: isSelected ? glow.accentVibrant : glass.border,
+                }}>
+                <View
+                  style={{
+                    width: 16,
+                    height: 16,
+                    borderRadius: 8,
+                    backgroundColor: swatchColor,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}>
+                  {preset.color === null ? (
+                    <Ionicons name="sparkles" size={10} color="#FFFFFF" />
+                  ) : isSelected ? (
+                    <Ionicons name="checkmark" size={11} color="#FFFFFF" />
+                  ) : null}
+                </View>
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontFamily: isSelected ? fonts.bold : fonts.medium,
+                    color: colors.onSurface,
+                  }}>
+                  {preset.label}
+                </Text>
+              </AnimatedPressable>
+            );
+          })}
+        </ScrollView>
+      </View>
       <SettingRow icon="apps-outline" title="Categories" subtitle="Manage transaction categories and icons" onPress={() => navigation.navigate("CategoryManagement")} />
       <SettingRow
         icon="wallet-outline"

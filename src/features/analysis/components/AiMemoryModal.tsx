@@ -1,10 +1,6 @@
 import React, { useState } from "react";
 import {
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
+  FlatList,
   StyleSheet,
   Text,
   TextInput,
@@ -12,8 +8,8 @@ import {
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { Modal } from "../../../shared/ui";
 import type {
   AiMemoryCategory,
   AiMemoryItem,
@@ -36,7 +32,7 @@ const CATEGORY_META: Record<
   wallet_rule: { label: "Wallet Rule", icon: "wallet-outline" },
   goal: { label: "Goal", icon: "flag-outline" },
   habit: { label: "Habit", icon: "repeat-outline" },
-  preference: { label: "Preference", icon: "sparkles-outline" },
+  preference: { label: "Preference", icon: "options-outline" },
 };
 
 function containsArabic(text: string): boolean {
@@ -51,8 +47,7 @@ export const AiMemoryModal: React.FC<AiMemoryModalProps> = ({
   onClearAll,
   onClose,
 }) => {
-  const { colors, isDark } = useAppTheme();
-  const insets = useSafeAreaInsets();
+  const { colors, glass, glow, isDark } = useAppTheme();
   const [draft, setDraft] = useState("");
 
   const handleSubmit = () => {
@@ -65,33 +60,12 @@ export const AiMemoryModal: React.FC<AiMemoryModalProps> = ({
   return (
     <Modal
       visible={visible}
-      transparent
-      animationType="fade"
-      statusBarTranslucent
-      onRequestClose={onClose}
+      onClose={onClose}
+      autoHeight
+      showCloseButton={false}
+      sheetStyle={{ maxHeight: "82%" }}
+      contentStyle={{ paddingHorizontal: 18, paddingTop: 4, paddingBottom: 8 }}
     >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        style={styles.backdrop}
-      >
-        <Pressable style={styles.backdropTap} onPress={onClose} />
-        <View
-          style={[
-            styles.sheet,
-            {
-              backgroundColor: isDark ? "#0D0F14" : colors.surface,
-              borderColor: colors.outlineVariant,
-              paddingBottom: Math.max(insets.bottom, 16) + 6,
-            },
-          ]}
-        >
-          <View
-            style={[
-              styles.dragHandle,
-              { backgroundColor: colors.outlineVariant },
-            ]}
-          />
-
           <View style={styles.headerRow}>
             <View style={styles.headerTextWrap}>
               <Text style={[styles.title, { color: colors.onBackground }]}>
@@ -105,14 +79,21 @@ export const AiMemoryModal: React.FC<AiMemoryModalProps> = ({
             </View>
 
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Close memory settings"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               onPress={onClose}
               style={[
                 styles.closeBtn,
-                { backgroundColor: colors.surfaceVariant },
+                {
+                  backgroundColor: isDark ? "rgba(255,255,255,0.10)" : "rgba(15,23,42,0.06)",
+                  borderColor: glass.specularEdge,
+                  borderWidth: 1,
+                },
               ]}
               activeOpacity={0.75}
             >
-              <Ionicons name="close" size={18} color={colors.onSurface} />
+              <Ionicons name="close" size={17} color={colors.onSurface} />
             </TouchableOpacity>
           </View>
 
@@ -121,14 +102,15 @@ export const AiMemoryModal: React.FC<AiMemoryModalProps> = ({
             style={[
               styles.addBar,
               {
-                backgroundColor: isDark ? "#16181D" : colors.surfaceVariant,
-                borderColor: colors.outlineVariant,
+                backgroundColor: glass.inset,
+                borderColor: glass.contentBorder,
               },
             ]}
           >
             <TextInput
               value={draft}
               onChangeText={setDraft}
+              accessibilityLabel="Add memory rule"
               placeholder="Add a rule (e.g. مواصلات الشغل دايماً على بادجيت مصاريفي)"
               placeholderTextColor={colors.onSurfaceVariant}
               returnKeyType="done"
@@ -136,6 +118,9 @@ export const AiMemoryModal: React.FC<AiMemoryModalProps> = ({
               style={[styles.addInput, { color: colors.onBackground }]}
             />
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Save memory rule"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               onPress={handleSubmit}
               disabled={!draft.trim()}
               activeOpacity={0.8}
@@ -143,8 +128,8 @@ export const AiMemoryModal: React.FC<AiMemoryModalProps> = ({
                 styles.addBtn,
                 {
                   backgroundColor: draft.trim()
-                    ? colors.primary
-                    : colors.surface,
+                    ? glow.accentVibrant
+                    : glass.contentSurfaceElevated,
                   opacity: draft.trim() ? 1 : 0.5,
                 },
               ]}
@@ -152,17 +137,18 @@ export const AiMemoryModal: React.FC<AiMemoryModalProps> = ({
               <Ionicons
                 name="add"
                 size={18}
-                color={draft.trim() ? colors.onPrimary : colors.onSurfaceVariant}
+                color={draft.trim() ? glow.onAccentVibrant : colors.onSurfaceVariant}
               />
             </TouchableOpacity>
           </View>
 
-          <ScrollView
+          <FlatList
+            data={memories}
+            keyExtractor={(item) => item.id}
             style={styles.scroll}
             contentContainerStyle={styles.scrollContent}
             showsVerticalScrollIndicator={false}
-          >
-            {memories.length === 0 ? (
+            ListEmptyComponent={
               <View style={styles.emptyBox}>
                 <View
                   style={[
@@ -171,7 +157,7 @@ export const AiMemoryModal: React.FC<AiMemoryModalProps> = ({
                   ]}
                 >
                   <Ionicons
-                    name="sparkles-outline"
+                    name="bookmark-outline"
                     size={22}
                     color={colors.primary}
                   />
@@ -184,91 +170,88 @@ export const AiMemoryModal: React.FC<AiMemoryModalProps> = ({
                 <Text
                   style={[styles.emptySub, { color: colors.onSurfaceVariant }]}
                 >
-                  Tell Financy AI any lasting rule in chat — like default
-                  budgets, wallets, or savings goals — and it will remember it
+                  Tell Financy AI any lasting rule in chat, such as default
+                  budgets, wallets, or savings goals, and it will apply it
                   automatically in every new chat.
                 </Text>
               </View>
-            ) : (
-              memories.map((item) => {
-                const meta = CATEGORY_META[item.category] || CATEGORY_META.preference;
-                const isRtl = containsArabic(item.content);
-                return (
+            }
+            renderItem={({ item }) => {
+              const meta = CATEGORY_META[item.category] || CATEGORY_META.preference;
+              const isRtl = containsArabic(item.content);
+              return (
+                <View
+                  style={[
+                    styles.memoryCard,
+                    {
+                      backgroundColor: glass.contentSurface,
+                      borderColor: glass.contentBorder,
+                    },
+                  ]}
+                >
                   <View
-                    key={item.id}
                     style={[
-                      styles.memoryCard,
-                      {
-                        backgroundColor: isDark
-                          ? "#16181D"
-                          : colors.surfaceVariant,
-                        borderColor: colors.outlineVariant,
-                      },
+                      styles.catIconWrap,
+                      { backgroundColor: colors.surface },
                     ]}
                   >
-                    <View
-                      style={[
-                        styles.catIconWrap,
-                        { backgroundColor: colors.surface },
-                      ]}
-                    >
-                      <Ionicons
-                        name={meta.icon}
-                        size={15}
-                        color={colors.primary}
-                      />
-                    </View>
+                    <Ionicons
+                      name={meta.icon}
+                      size={15}
+                      color={colors.primary}
+                    />
+                  </View>
 
-                    <View style={styles.memoryMain}>
-                      <View style={styles.memoryTopRow}>
-                        <Text
-                          style={[
-                            styles.catLabel,
-                            { color: colors.primary },
-                          ]}
-                        >
-                          {meta.label}
-                        </Text>
-                        <Text
-                          style={[
-                            styles.sourceTag,
-                            { color: colors.onSurfaceVariant },
-                          ]}
-                        >
-                          {item.source === "ai" ? "Learned" : "Manual"}
-                        </Text>
-                      </View>
+                  <View style={styles.memoryMain}>
+                    <View style={styles.memoryTopRow}>
                       <Text
                         style={[
-                          styles.memoryText,
-                          {
-                            color: colors.onBackground,
-                            textAlign: isRtl ? "right" : "left",
-                            writingDirection: isRtl ? "rtl" : "ltr",
-                          },
+                          styles.catLabel,
+                          { color: colors.primary },
                         ]}
                       >
-                        {item.content}
+                        {meta.label}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.sourceTag,
+                          { color: colors.onSurfaceVariant },
+                        ]}
+                      >
+                        {item.source === "ai" ? "Learned" : "Manual"}
                       </Text>
                     </View>
-
-                    <TouchableOpacity
-                      onPress={() => onDeleteMemory(item.id)}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      style={styles.deleteBtn}
-                      accessibilityLabel="Delete memory"
+                    <Text
+                      style={[
+                        styles.memoryText,
+                        {
+                          color: colors.onBackground,
+                          textAlign: isRtl ? "right" : "left",
+                          writingDirection: isRtl ? "rtl" : "ltr",
+                        },
+                      ]}
                     >
-                      <Ionicons
-                        name="trash-outline"
-                        size={16}
-                        color={colors.onSurfaceVariant}
-                      />
-                    </TouchableOpacity>
+                      {item.content}
+                    </Text>
                   </View>
-                );
-              })
-            )}
-          </ScrollView>
+
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    onPress={() => onDeleteMemory(item.id)}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                    style={styles.deleteBtn}
+                    accessibilityLabel="Delete memory"
+                  >
+                    <Ionicons
+                      name="trash-outline"
+                      size={16}
+                      color={colors.onSurfaceVariant}
+                    />
+                  </TouchableOpacity>
+                </View>
+              );
+            }}
+          />
 
           {memories.length > 0 ? (
             <TouchableOpacity
@@ -289,8 +272,6 @@ export const AiMemoryModal: React.FC<AiMemoryModalProps> = ({
               </Text>
             </TouchableOpacity>
           ) : null}
-        </View>
-      </KeyboardAvoidingView>
     </Modal>
   );
 };
@@ -339,9 +320,9 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
   },
   closeBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -349,11 +330,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    borderRadius: 16,
+    borderRadius: 999,
     borderWidth: 1,
-    paddingLeft: 12,
-    paddingRight: 6,
-    paddingVertical: 6,
+    paddingLeft: 14,
+    paddingRight: 5,
+    paddingVertical: 5,
     marginBottom: 14,
   },
   addInput: {
@@ -447,9 +428,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
     marginTop: 8,
-    paddingVertical: 10,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 11,
+    borderRadius: 999,
+    borderWidth: 1,
   },
   clearAllText: {
     fontSize: 12.5,

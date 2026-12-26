@@ -22,6 +22,7 @@ import {
   NativeScrollEvent,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { LinearGradient } from "expo-linear-gradient";
 import {
   format,
   startOfMonth,
@@ -224,8 +225,10 @@ const calStyles = StyleSheet.create({
   monthTitle: { fontSize: 21, fontWeight: "700" },
   navRow: { flexDirection: "row", gap: 4 },
   navBtn: {
-    width: 30,
-    height: 30,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: "rgba(148, 163, 184, 0.14)",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -502,10 +505,10 @@ const QuickJump: React.FC<QuickJumpProps> = ({
         </View>
       </View>
       <TouchableOpacity
-        style={[qjStyles.saveBtn, { backgroundColor: colors.primaryContainer }]}
+        style={[qjStyles.saveBtn, { backgroundColor: colors.primary }]}
         onPress={commit}
-        activeOpacity={0.8}>
-        <Text style={[qjStyles.saveBtnText, { color: colors.onPrimaryContainer }]}>
+        activeOpacity={0.85}>
+        <Text style={[qjStyles.saveBtnText, { color: colors.onPrimary }]}>
           Apply
         </Text>
       </TouchableOpacity>
@@ -556,7 +559,7 @@ export const CustomDatePicker: React.FC<CustomDatePickerProps> = ({
   open,
   onClose,
 }) => {
-  const { colors, typography } = useAppTheme();
+  const { colors, glass, isDark, typography } = useAppTheme();
   const [showPicker, setShowPicker] = useState(open || false);
   const [pickerView, setPickerView] = useState<"calendar" | "quickJump">(
     "calendar",
@@ -684,8 +687,8 @@ export const CustomDatePicker: React.FC<CustomDatePickerProps> = ({
             style={[
               triggerStyles.input,
               {
-                backgroundColor: colors.surfaceVariant,
-                borderColor: colors.outlineVariant,
+                backgroundColor: glass.inset,
+                borderColor: glass.border,
               },
               disabled && { opacity: 0.5 },
               style,
@@ -736,10 +739,20 @@ export const CustomDatePicker: React.FC<CustomDatePickerProps> = ({
             style={[
               modalStyles.card,
               {
-                backgroundColor: colors.surface,
-                borderColor: colors.outlineVariant,
+                backgroundColor: glass.modalSurface,
+                borderColor: glass.specularEdge,
               },
             ]}>
+            <LinearGradient
+              pointerEvents="none"
+              colors={[
+                isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(255, 255, 255, 0.72)",
+                "rgba(255, 255, 255, 0.0)",
+              ]}
+              start={{ x: 0.5, y: 0 }}
+              end={{ x: 0.5, y: 0.28 }}
+              style={StyleSheet.absoluteFill}
+            />
             {innerContent}
           </TouchableOpacity>
         </TouchableOpacity>
@@ -781,8 +794,9 @@ const modalStyles = StyleSheet.create({
   card: {
     width: "100%",
     maxWidth: 380,
-    borderRadius: 28,
+    borderRadius: 32,
     borderWidth: 1,
     padding: 22,
+    overflow: "hidden",
   },
 });

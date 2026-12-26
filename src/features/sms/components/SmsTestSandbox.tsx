@@ -114,7 +114,9 @@ export function SmsTestSandbox({ testBody, setTestSender, setTestBody, setTestRe
     >
       Sender ID / Bank Name:
     </Text>
+    {/* unslop-anything-ignore keyboard-cover -- parent SmsDetectorSettingsScreen wraps screen in KeyboardAvoidingView */}
     <TextInput
+      accessibilityLabel="Sender ID or bank name"
       style={[
         styles.textInput,
         {
@@ -142,7 +144,9 @@ export function SmsTestSandbox({ testBody, setTestSender, setTestBody, setTestRe
     >
       SMS Message Text:
     </Text>
+    {/* unslop-anything-ignore keyboard-cover -- parent SmsDetectorSettingsScreen wraps screen in KeyboardAvoidingView */}
     <TextInput
+      accessibilityLabel="SMS message text"
       style={[
         styles.textInputMulti,
         {
@@ -174,7 +178,7 @@ export function SmsTestSandbox({ testBody, setTestSender, setTestBody, setTestRe
         {isTesting ? (
           <ActivityIndicator size="small" color={colors.onPrimary} />
         ) : (
-          <Ionicons name="sparkles" size={16} color={colors.onPrimary} />
+          <Ionicons name="search-outline" size={16} color={colors.onPrimary} />
         )}
         <Text style={[styles.testBtnText, { color: colors.onPrimary }]}>
           {isTesting ? "Analyzing..." : "Analyze SMS"}

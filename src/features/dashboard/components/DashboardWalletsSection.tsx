@@ -1,11 +1,8 @@
 import type { DashboardScreenController } from "../hooks/useDashboardScreen";
-
 import { View, Text, ScrollView, TouchableOpacity } from "react-native";
-
 import { Ionicons } from "@expo/vector-icons";
-
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-
+import { Card } from "../../../shared/ui";
 import { IconChip } from "../../../shared/ui/IconChip";
 
 interface DashboardWalletsSectionProps {
@@ -15,211 +12,164 @@ interface DashboardWalletsSectionProps {
   visibleWallets: DashboardScreenController["visibleWallets"];
   walletBalances: DashboardScreenController["walletBalances"];
   maskCurrency: DashboardScreenController["maskCurrency"];
-
 }
-export function DashboardWalletsSection({ navigation, openAddWalletModal, handleOpenTransferModal, visibleWallets, walletBalances, maskCurrency }: DashboardWalletsSectionProps) {
-  const { spacing, typography, colors } = useAppTheme();
 
-  return (<View style={{ marginBottom: spacing.xl }}>
-    <View
-      style={{
-        flexDirection: "row",
-        justifyContent: "space-between",
-        alignItems: "center",
-        paddingHorizontal: spacing.lg,
-        marginBottom: spacing.sm,
-      }}>
-      <TouchableOpacity
-        onPress={() =>
-          (navigation as any).navigate("Settings", {
-            screen: "WalletManagement",
-          })
-        }
-        style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+export function DashboardWalletsSection({
+  navigation,
+  openAddWalletModal,
+  visibleWallets,
+  walletBalances,
+  maskCurrency,
+}: DashboardWalletsSectionProps) {
+  const { spacing, typography, colors, glass, glow, fonts, resolveFontFamily } =
+    useAppTheme();
+
+  return (
+    <View style={{ marginBottom: spacing.xl }}>
+      <View
+        style={{
+          flexDirection: "row",
+          justifyContent: "space-between",
+          alignItems: "center",
+          paddingHorizontal: spacing.lg,
+          marginBottom: spacing.md,
+        }}>
         <Text
+          accessibilityRole="header"
           style={[
             typography.h3,
             {
               color: colors.onBackground,
-              fontSize: 14,
-              textTransform: "uppercase",
+              fontSize: 17,
+              fontFamily: fonts.bold,
             },
           ]}>
-          WALLETS & ACCOUNTS
+          Wallets
         </Text>
-        <Ionicons
-          name="chevron-forward"
-          size={14}
-          color={colors.onSurfaceVariant}
-        />
-      </TouchableOpacity>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
         <TouchableOpacity
-          onPress={openAddWalletModal}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 4,
-            backgroundColor: colors.primaryContainer,
-            paddingHorizontal: 10,
-            paddingVertical: 5,
-            borderRadius: 12,
-          }}>
-          <Ionicons name="add" size={15} color={colors.onPrimaryContainer} />
-          <Text style={{ fontSize: 12, fontWeight: "700", color: colors.onPrimaryContainer }}>
-            Add
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          onPress={() => handleOpenTransferModal()}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 4,
-            backgroundColor: colors.surface,
-            paddingHorizontal: 10,
-            paddingVertical: 5,
-            borderRadius: 12,
-            borderWidth: 1,
-            borderColor: colors.outlineVariant,
-          }}>
-          <Ionicons name="swap-horizontal" size={14} color={colors.primary} />
-          <Text style={{ fontSize: 12, fontWeight: "700", color: colors.primary }}>
-            Transfer
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Manage wallets"
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 6 }}
           onPress={() =>
             (navigation as any).navigate("Settings", {
               screen: "WalletManagement",
             })
-          }
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 4,
-            backgroundColor: colors.surface,
-            paddingHorizontal: 10,
-            paddingVertical: 5,
-            borderRadius: 12,
-            borderWidth: 1,
-            borderColor: colors.outlineVariant,
-          }}>
-          <Ionicons name="settings-outline" size={14} color={colors.primary} />
-          <Text style={{ fontSize: 12, fontWeight: "700", color: colors.primary }}>
+          }>
+          <Text
+            style={[
+              typography.bodySmall,
+              { color: colors.onSurfaceVariant, fontFamily: fonts.medium },
+            ]}>
             Manage
           </Text>
         </TouchableOpacity>
       </View>
-    </View>
 
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={{
-        paddingHorizontal: spacing.lg,
-        gap: spacing.sm,
-      }}>
-      {visibleWallets.map((w) => {
-        const bal = walletBalances[w.id] || 0;
-        return (
-          <TouchableOpacity
-            key={w.id}
-            onPress={() =>
-              (navigation as any).navigate("Settings", {
-                screen: "WalletManagement",
-              })
-            }
-            activeOpacity={0.7}
-            style={{
-              backgroundColor: colors.surface,
-              borderRadius: 20,
-              paddingHorizontal: 14,
-              paddingVertical: 12,
-              minWidth: 145,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 10,
-              borderWidth: 1,
-              borderColor: colors.outlineVariant,
-            }}>
-            <IconChip
-              iconName={(w.icon || "wallet-outline") as any}
-              colorName={(w.color as any) || "teal"}
-              size={38}
-            />
-            <View style={{ flex: 1 }}>
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: "600",
-                  color: colors.onSurfaceVariant,
-                }}
-                numberOfLines={1}>
-                {w.name}
-              </Text>
-              <Text
-                style={{
-                  fontSize: 15,
-                  fontWeight: "700",
-                  color: colors.onBackground,
-                  marginTop: 2,
-                }}
-                numberOfLines={1}>
-                {maskCurrency(bal)}
-              </Text>
-            </View>
-          </TouchableOpacity>
-        );
-      })}
-
-      {/* Instant Add New Wallet / Account Card */}
-      <TouchableOpacity
-        onPress={openAddWalletModal}
-        activeOpacity={0.7}
-        style={{
-          backgroundColor: colors.surface,
-          borderRadius: 20,
-          paddingHorizontal: 14,
-          paddingVertical: 12,
-          minWidth: 135,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 10,
-          borderWidth: 1,
-          borderStyle: "dashed",
-          borderColor: colors.primary,
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={{
+          paddingHorizontal: spacing.lg,
+          gap: spacing.sm,
         }}>
-        <View
+        {visibleWallets.map((w) => {
+          const bal = walletBalances[w.id] || 0;
+          return (
+            <Card
+              key={w.id}
+              variant="glass"
+              padding="none"
+              borderRadius={18}
+              accessibilityLabel={`${w.name} wallet`}
+              onPress={() =>
+                (navigation as any).navigate("Settings", {
+                  screen: "WalletManagement",
+                })
+              }
+              style={{ minWidth: 148 }}
+              contentStyle={{
+                paddingHorizontal: 13,
+                paddingVertical: 11,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 10,
+              }}>
+              <IconChip
+                iconName={(w.icon || "wallet-outline") as any}
+                colorName={(w.color as any) || "blue"}
+                shape="rounded-square"
+                size={36}
+              />
+              <View style={{ flex: 1 }}>
+                <Text
+                  style={[
+                    typography.bodySmall,
+                    {
+                      fontFamily: resolveFontFamily(w.name, "medium"),
+                      color: colors.onSurfaceVariant,
+                    },
+                  ]}
+                  numberOfLines={1}>
+                  {w.name}
+                </Text>
+                <Text
+                  style={[
+                    typography.label,
+                    {
+                      fontSize: 14,
+                      fontFamily: fonts.bold,
+                      color: colors.onBackground,
+                      marginTop: 2,
+                    },
+                  ]}
+                  numberOfLines={1}>
+                  {maskCurrency(bal)}
+                </Text>
+              </View>
+            </Card>
+          );
+        })}
+
+        {/* Instant Add New Wallet / Account Card */}
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="New account"
+          onPress={openAddWalletModal}
+          activeOpacity={0.75}
           style={{
-            width: 38,
-            height: 38,
-            borderRadius: 19,
-            backgroundColor: colors.primaryContainer,
+            backgroundColor: glass.surface,
+            borderRadius: 18,
+            paddingHorizontal: 14,
+            paddingVertical: 11,
+            minWidth: 132,
+            flexDirection: "row",
             alignItems: "center",
-            justifyContent: "center",
+            gap: 10,
+            borderWidth: 1,
+            borderStyle: "dashed",
+            borderColor: glow.accentVibrant,
           }}>
-          <Ionicons name="add" size={20} color={colors.onPrimaryContainer} />
-        </View>
-        <View>
+          <View
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 12,
+              backgroundColor: glow.accentGlowSoft,
+              alignItems: "center",
+              justifyContent: "center",
+            }}>
+            <Ionicons name="add" size={20} color={glow.accentVibrant} />
+          </View>
           <Text
             style={{
               fontSize: 13,
-              fontWeight: "700",
-              color: colors.primary,
+              fontFamily: fonts.semibold,
+              color: colors.onBackground,
             }}>
-            New Account
+            New
           </Text>
-          <Text
-            style={{
-              fontSize: 11,
-              color: colors.onSurfaceVariant,
-              marginTop: 1,
-            }}>
-            Instant create
-          </Text>
-        </View>
-      </TouchableOpacity>
-    </ScrollView>
-  </View>);
+        </TouchableOpacity>
+      </ScrollView>
+    </View>
+  );
 }

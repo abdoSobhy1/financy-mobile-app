@@ -6,7 +6,7 @@ import { Text, TouchableOpacity, View } from "react-native";
 
 import Svg, { Circle, G } from "react-native-svg";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { IconChip } from "../../../shared/ui";
+import { Card, IconChip } from "../../../shared/ui";
 
 import { formatCurrency } from "../../../shared/utils";
 
@@ -17,7 +17,7 @@ interface SpendingBreakdownProps {
   setSelectedSliceIndex: AnalysisScreenController["setSelectedSliceIndex"];
 }
 export function SpendingBreakdown({ categoryBreakdown, summary, selectedSliceIndex, setSelectedSliceIndex }: SpendingBreakdownProps) {
-  const { colors, typography, resolveCategoryColor } = useAppTheme();
+  const { colors, glass, typography, resolveCategoryColor } = useAppTheme();
 
   const expenses = categoryBreakdown.filter((item) => item.category.type === "expense");
   const totalExpenses = Math.abs(summary.totalExpenses);
@@ -35,15 +35,7 @@ export function SpendingBreakdown({ categoryBreakdown, summary, selectedSliceInd
       : null;
 
   return (
-    <View
-      style={[
-        styles.card,
-        {
-          backgroundColor: colors.surface,
-          borderColor: colors.outlineVariant,
-          borderWidth: 1,
-        },
-      ]}>
+    <Card variant="glass" padding="large" borderRadius={24} style={{ marginBottom: 16 }}>
       <View style={styles.cardHeader}>
         <Text style={[typography.h3, { color: colors.onBackground }]}>
           Spending Breakdown
@@ -196,8 +188,8 @@ export function SpendingBreakdown({ categoryBreakdown, summary, selectedSliceInd
                   {
                     backgroundColor: isSelected
                       ? bgColor
-                      : colors.surfaceVariant,
-                    borderColor: isSelected ? iconColor : "transparent",
+                      : glass.surface,
+                    borderColor: isSelected ? iconColor : glass.border,
                     borderWidth: 1,
                     paddingHorizontal: 12,
                     paddingVertical: 10,
@@ -256,7 +248,7 @@ export function SpendingBreakdown({ categoryBreakdown, summary, selectedSliceInd
           })}
         </View>
       )}
-    </View>
+    </Card>
   );
 
 }

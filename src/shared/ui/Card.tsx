@@ -1,78 +1,136 @@
 import React from "react";
-import { View, StyleSheet, ViewStyle } from "react-native";
+import { View, StyleSheet, StyleProp, ViewStyle } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 import { useAppTheme } from "../theme/ThemeProvider";
 import { AnimatedPressable } from "./AnimatedPressable";
 
+export type CardVariant = "default" | "elevated" | "outlined" | "glass" | "tile" | "pill";
+
 interface CardProps {
   children: React.ReactNode;
-  style?: ViewStyle;
+  style?: StyleProp<ViewStyle>;
+  contentStyle?: StyleProp<ViewStyle>;
   onPress?: () => void;
-  variant?: "default" | "elevated" | "outlined";
+  variant?: CardVariant;
   padding?: "none" | "small" | "medium" | "large";
+  borderRadius?: number;
+  accessibilityLabel?: string;
 }
 
-const Card: React.FC<CardProps> = ({ children, style, onPress, variant = "default", padding = "medium" }) => {
-  const { colors, radius, spacing, isDark } = useAppTheme();
+/**
+ * Content-layer container following Apple's Liquid Glass HIG:
+ * Liquid Glass is reserved exclusively for floating navigation & controls;
+ * content cards, rows, and summaries render calm, legible surface materials
+ * underneath so scrolling content never creates muddy glass-on-glass stacking.
+ */
+const Card: React.FC<CardProps> = ({
+  children,
+  style,
+  contentStyle,
+  onPress,
+  variant = "default",
+  padding = "medium",
+  borderRadius,
+  accessibilityLabel,
+}) => {
+  const { glass, radius, spacing, isDark } = useAppTheme();
 
-  let bgColor = colors.surface;
-  let borderColor = colors.outlineVariant;
-  let borderWidth = 1;
-  let shadowStyle = {};
+  const resolvedRadius =
+    borderRadius ??
+    (variant === "pill" ? radius.pill : variant === "tile" ? radius.md : radius.lg);
 
-  if (variant === "outlined") {
-    borderColor = colors.outlineVariant;
-    borderWidth = 1;
-  } else if (variant === "elevated") {
-    bgColor = colors.surface;
-    borderColor = colors.outlineVariant;
-    borderWidth = 1;
-    shadowStyle = {
-      shadowColor: "#000",
-      shadowOffset: { width: 0, height: 2 },
-      shadowOpacity: isDark ? 0.3 : 0.05,
-      shadowRadius: 6,
-      elevation: 3,
-    };
-  } else {
-    // default
-    bgColor = colors.surface;
-    borderColor = colors.outlineVariant;
-    borderWidth = 1;
-  }
+  const isOutlined = variant === "outlined";
+  const isElevated = variant === "elevated" || variant === "tile" || variant === "pill";
+
+  const bgColor = isOutlined
+    ? "transparent"
+    : isElevated
+      ? glass.contentSurfaceElevated
+      : glass.contentSurface;
+
+  const borderColor = isOutlined
+    ? glass.border
+    : variant === "elevated"
+      ? glass.border
+      : glass.contentBorder;
+
+  const shadowStyle: ViewStyle =
+    variant === "elevated"
+      ? {
+          shadowColor: "#000",
+          shadowOffset: { width: 0, height: 6 },
+          shadowOpacity: isDark ? 0.28 : 0.06,
+          shadowRadius: 14,
+          elevation: isDark ? 0 : 2,
+        }
+      : !isDark && !isOutlined
+        ? {
+            shadowColor: "#0F172A",
+            shadowOffset: { width: 0, height: 2 },
+            shadowOpacity: 0.04,
+            shadowRadius: 8,
+            elevation: 1,
+          }
+        : {};
 
   let paddingValue = spacing.md;
   if (padding === "none") paddingValue = 0;
   if (padding === "small") paddingValue = spacing.sm;
   if (padding === "large") paddingValue = spacing.lg;
 
-  const cardStyle = [
+  const containerStyle: StyleProp<ViewStyle> = [
     styles.card,
     {
       backgroundColor: bgColor,
       borderColor,
-      borderWidth,
-      padding: paddingValue,
-      borderRadius: radius.md,
+      borderWidth: 1,
+      borderRadius: resolvedRadius,
     },
     shadowStyle,
     style,
   ];
 
+  const innerContent = (
+    <View style={[styles.body, { padding: paddingValue }, contentStyle]}>
+      {!isOutlined && isDark ? (
+        <LinearGradient
+          pointerEvents="none"
+          colors={["rgba(255, 255, 255, 0.045)", "rgba(255, 255, 255, 0.0)"]}
+          start={{ x: 0.5, y: 0 }}
+          end={{ x: 0.5, y: 0.45 }}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
+      {children}
+    </View>
+  );
+
   if (onPress) {
     return (
-      <AnimatedPressable scaleTo={0.975} haptic="tick" style={cardStyle} onPress={onPress}>
-        {children}
+      <AnimatedPressable
+        scaleTo={0.975}
+        haptic="tick"
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        style={containerStyle}
+        onPress={onPress}>
+        {innerContent}
       </AnimatedPressable>
     );
   }
 
-  return <View style={cardStyle}>{children}</View>;
+  return <View style={containerStyle}>{innerContent}</View>;
 };
 
 const styles = StyleSheet.create({
   card: {
     overflow: "hidden",
+    position: "relative",
+  },
+  body: {
+    width: "100%",
+    position: "relative",
   },
 });
 
-export default Card;
+export default React.memo(Card);

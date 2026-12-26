@@ -15,22 +15,20 @@ export const getStyles = (colors: any) => StyleSheet.create({
 
   // ── Section label ───────────────────────────────────
   sectionLabel: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: colors.primaryContainer,
-    textTransform: "uppercase",
-    letterSpacing: 1,
+    fontSize: 13,
+    fontWeight: "600",
+    color: colors.onSurfaceVariant,
     marginBottom: 10,
     marginTop: 8,
     paddingHorizontal: 4,
   },
 
-  // ── Glass Card ──────────────────────────────────────
+  // ── Card ────────────────────────────────────────────
   card: {
-    backgroundColor: "rgba(20,20,50,0.55)",
+    backgroundColor: colors.surface,
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: "rgba(108,92,231,0.15)",
+    borderColor: colors.outlineVariant,
     marginBottom: 20,
     overflow: "hidden",
   },
@@ -105,10 +103,8 @@ export const getStyles = (colors: any) => StyleSheet.create({
   // ── Category management ─────────────────────────────
   catGroupTitle: {
     fontSize: 13,
-    fontWeight: "700",
+    fontWeight: "600",
     marginBottom: 8,
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
   },
   catRow: {
     flexDirection: "row",
@@ -124,11 +120,6 @@ export const getStyles = (colors: any) => StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-  },
-  catDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
   },
   catName: {
     fontSize: 14,
@@ -164,7 +155,7 @@ export const getStyles = (colors: any) => StyleSheet.create({
     maxWidth: 380,
     maxHeight: "80%",
     backgroundColor: colors.surface,
-    borderRadius: 22,
+    borderRadius: 28,
     padding: 24,
     borderWidth: 1,
     borderColor: colors.outlineVariant,

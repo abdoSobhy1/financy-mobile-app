@@ -10,7 +10,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { AppHeader } from "../../../shared/ui/AppHeader";
 
-import { useTabBarHeight, FilterChips } from "../../../shared/ui";
+import { AmbientGlowBackground, Card, useTabBarHeight, FilterChips } from "../../../shared/ui";
 import { formatCurrency } from "../../../shared/utils";
 
 const DebtsScreen: React.FC = () => {
@@ -63,65 +63,64 @@ const DebtsScreen: React.FC = () => {
   );
 
   return (
-    <View
-      style={{ flex: 1, backgroundColor: colors.background, paddingTop: insets.top }}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+      <AmbientGlowBackground variant="subtle" />
       <StatusBar
         barStyle={isDark ? "light-content" : "dark-content"}
         backgroundColor="transparent"
         translucent
       />
 
-      <AppHeader title="Debts" />
+      <View style={{ flex: 1, paddingTop: insets.top }}>
+        <AppHeader title="Debts" />
 
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={{
-          paddingHorizontal: spacing.lg,
-          paddingTop: spacing.xs,
-          paddingBottom: tabBarHeight + spacing.xl,
-        }}>
-          {/* Compact Side-by-Side Summary Cards */}
-          <DebtBalanceSummary colors={colors} typography={typography} totalOwedToYou={totalOwedToYou} owedToMeList={owedToMeList} totalYouOwe={totalYouOwe} overdueList={overdueList} iOweList={iOweList} />
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={{
+            paddingHorizontal: spacing.lg,
+            paddingTop: spacing.xs,
+            paddingBottom: tabBarHeight + spacing.xl,
+          }}>
+            {/* Compact Side-by-Side Summary Cards */}
+            <DebtBalanceSummary colors={colors} typography={typography} totalOwedToYou={totalOwedToYou} owedToMeList={owedToMeList} totalYouOwe={totalYouOwe} overdueList={overdueList} iOweList={iOweList} />
 
-          {/* Net Position Banner */}
-          <View
-            style={[
-              styles.netBanner,
-              {
-                backgroundColor: colors.surfaceVariant,
-                borderColor: colors.outlineVariant,
-                marginBottom: spacing.lg,
-              },
-            ]}>
-            <Text
-              style={[typography.bodyMedium, { color: colors.onSurfaceVariant }]}>
-              Net Debt Position
-            </Text>
-            <Text
-              style={[
-                typography.bodyLarge,
-                {
-                  fontWeight: "700",
-                  color:
-                    netPosition >= 0 ? colors.primary : colors.error,
-                },
-              ]}>
-              {netPosition >= 0 ? "+" : "-"}
-              {formatCurrency(Math.abs(netPosition))}
-            </Text>
-          </View>
+            {/* Net Position Banner */}
+            <Card
+              variant="glass"
+              padding="none"
+              borderRadius={18}
+              style={{ marginBottom: spacing.lg }}
+              contentStyle={styles.netBanner}>
+              <Text
+                style={[typography.bodyMedium, { color: colors.onSurfaceVariant }]}>
+                Net Debt Position
+              </Text>
+              <Text
+                style={[
+                  typography.bodyLarge,
+                  {
+                    fontWeight: "700",
+                    color:
+                      netPosition >= 0 ? colors.primary : colors.error,
+                  },
+                ]}>
+                {netPosition >= 0 ? "+" : "-"}
+                {formatCurrency(Math.abs(netPosition))}
+              </Text>
+            </Card>
 
-          {/* Filters */}
-          <FilterChips
-            options={["All Debts", "Owed to Me", "I Owe", "Overdue", "Paid Off"]}
-            selected={filter}
-            onSelect={(f) => setFilter(f as any)}
-            style={{ marginBottom: spacing.lg }}
-          />
+            {/* Filters */}
+            <FilterChips
+              options={["All Debts", "Owed to Me", "I Owe", "Overdue", "Paid Off"]}
+              selected={filter}
+              onSelect={(f) => setFilter(f as any)}
+              style={{ marginBottom: spacing.lg }}
+            />
 
-          {/* Active Debts List */}
-          <DebtPortfolio colors={colors} typography={typography} filter={filter} filteredDebts={filteredDebts} navigation={navigation} loading={loading} spacing={spacing} renderEmptyState={renderEmptyState} />
-        </ScrollView>
+            {/* Active Debts List */}
+            <DebtPortfolio colors={colors} typography={typography} filter={filter} filteredDebts={filteredDebts} navigation={navigation} loading={loading} spacing={spacing} renderEmptyState={renderEmptyState} />
+          </ScrollView>
+      </View>
     </View>
   );
 };

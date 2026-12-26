@@ -1,16 +1,16 @@
-import React, { useEffect } from "react";
-import { View, Text, StyleSheet, Platform, Pressable } from "react-native";
+import React, { useEffect, useState } from "react";
+import { View, Text, StyleSheet, Platform } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
-  Easing,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
-  withTiming,
+  withSpring,
 } from "react-native-reanimated";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { AnimatedPressable, BlurSurface } from "../../../shared/ui";
-import { triggerHaptic } from "../../../shared/utils/haptics";
+import { AnimatedPressable, BlurSurface, FloatingActionButton } from "../../../shared/ui";
 
 const TAB_CONFIG: Record<
   string,
@@ -30,7 +30,15 @@ const TAB_CONFIG: Record<
   },
 };
 
-const ReanimatedPressable = Animated.createAnimatedComponent(Pressable);
+const DOCK_HEIGHT = 62;
+const DOCK_PADDING = 5;
+const PILL_HEIGHT = DOCK_HEIGHT - DOCK_PADDING * 2;
+
+const SPRING_CONFIG = {
+  damping: 22,
+  stiffness: 240,
+  mass: 0.85,
+};
 
 interface TabItemButtonProps {
   isFocused: boolean;
@@ -45,107 +53,88 @@ const TabItemButton: React.FC<TabItemButtonProps> = ({
   label,
   onPress,
 }) => {
-  const { colors, radius, fonts } = useAppTheme();
-  const pillScale = useSharedValue(isFocused ? 1 : 0.85);
-  const pillOpacity = useSharedValue(isFocused ? 1 : 0);
+  const { colors, glow, fonts } = useAppTheme();
 
-  useEffect(() => {
-    const timing = { duration: 170, easing: Easing.out(Easing.cubic) };
-    pillScale.value = withTiming(isFocused ? 1 : 0.85, timing);
-    pillOpacity.value = withTiming(isFocused ? 1 : 0, timing);
-  }, [isFocused, pillScale, pillOpacity]);
-
-  const pillAnimStyle = useAnimatedStyle(() => ({
-    opacity: pillOpacity.value,
-    transform: [{ scaleX: pillScale.value }, { scaleY: pillScale.value }],
-  }));
+  const activeColor = glow.accentVibrant;
+  const inactiveColor = colors.onSurfaceVariant;
 
   return (
     <AnimatedPressable
-      scaleTo={0.97}
+      scaleTo={0.95}
       haptic="tick"
+      accessibilityRole="tab"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: isFocused }}
       onPress={onPress}
       style={styles.tabItem}>
-      <View style={[styles.iconContainer, { borderRadius: radius.pill }]}>
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            {
-              backgroundColor: colors.primaryContainer,
-              borderRadius: radius.pill,
-            },
-            pillAnimStyle,
-          ]}
-        />
-        <Ionicons
-          name={iconName as any}
-          size={20}
-          color={
-            isFocused ? colors.onPrimaryContainer : colors.onSurfaceVariant
-          }
-        />
-      </View>
+      <Ionicons
+        name={iconName as any}
+        size={20}
+        color={isFocused ? activeColor : inactiveColor}
+      />
       <Text
+        numberOfLines={1}
         style={[
           styles.tabLabel,
           {
-            fontFamily: isFocused ? fonts.bold : fonts.medium,
-            color: isFocused ? colors.onSurface : colors.onSurfaceVariant,
+            color: isFocused ? activeColor : inactiveColor,
+            fontFamily: isFocused ? fonts.semibold : fonts.medium,
           },
-        ]}
-        numberOfLines={1}>
+        ]}>
         {label}
       </Text>
     </AnimatedPressable>
   );
 };
 
-const CenterFabButton: React.FC<{ onPress: () => void }> = ({ onPress }) => {
-  const { colors, radius } = useAppTheme();
-  const scale = useSharedValue(1);
-
-  const animStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
-  }));
-
-  return (
-    <ReanimatedPressable
-      style={[
-        styles.fabContainer,
-        { backgroundColor: colors.primary, borderRadius: radius.pill },
-        animStyle,
-      ]}
-      onPressIn={() => {
-        scale.value = withTiming(0.94, {
-          duration: 90,
-          easing: Easing.out(Easing.quad),
-        });
-      }}
-      onPressOut={() => {
-        scale.value = withTiming(1, {
-          duration: 150,
-          easing: Easing.out(Easing.cubic),
-        });
-      }}
-      onPress={() => {
-        triggerHaptic("medium");
-        onPress();
-      }}>
-      <Ionicons name="add" size={28} color={colors.onPrimary} />
-    </ReanimatedPressable>
-  );
-};
-
 export const TabBar = ({ state, descriptors, navigation, blurTarget }: any) => {
   const insets = useSafeAreaInsets();
-  const { spacing, isDark } = useAppTheme();
+  const { spacing, glass, isDark } = useAppTheme();
+  const reduceMotion = useReducedMotion();
+  const [trackWidth, setTrackWidth] = useState(0);
 
   const focusedRoute = state.routes[state.index];
   const focusedDescriptor = descriptors[focusedRoute.key];
   const focusedOptions = focusedDescriptor.options;
 
+  const routeCount = Math.max(1, state.routes.length);
+  const innerWidth = Math.max(0, trackWidth - DOCK_PADDING * 2);
+  const slotWidth = innerWidth / routeCount;
+  const indicatorX = useSharedValue(0);
+
+  useEffect(() => {
+    if (slotWidth <= 0) return;
+    const targetX = state.index * slotWidth;
+    if (reduceMotion) {
+      indicatorX.value = targetX;
+    } else {
+      indicatorX.value = withSpring(targetX, SPRING_CONFIG);
+    }
+  }, [state.index, slotWidth, reduceMotion, indicatorX]);
+
+  const indicatorStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: indicatorX.value }],
+  }));
+
   if (focusedOptions.tabBarStyle?.display === "none") return null;
+
+  const currentRoute = focusedRoute.name;
+  const fabLabel =
+    currentRoute === "Budgets"
+      ? "Add budget"
+      : currentRoute === "Debts"
+        ? "Add debt"
+        : "Add transaction";
+
+  const handleFabPress = () => {
+    if (currentRoute === "Budgets") {
+      navigation.navigate("Budgets", { screen: "BudgetForm" });
+    } else if (currentRoute === "Debts") {
+      navigation.navigate("Debts", { screen: "DebtForm" });
+    } else {
+      navigation.navigate("Transactions", { screen: "AddTransaction" });
+    }
+  };
 
   return (
     <View
@@ -154,80 +143,100 @@ export const TabBar = ({ state, descriptors, navigation, blurTarget }: any) => {
         styles.floatingBarOuter,
         { bottom: Math.max(insets.bottom, spacing.md) },
       ]}>
-      <BlurSurface
-        target={blurTarget}
-        targetKey={focusedRoute.name}
-        intensity={74}
-        blurReductionFactor={2}
-        borderRadius={34}
-        borderWidth={1}
-        borderColor={
-          isDark ? "rgba(255,255,255,0.14)" : "rgba(15,23,42,0.08)"
-        }
-        overlayColor={
-          isDark ? "rgba(10, 14, 16, 0.32)" : "rgba(255, 255, 255, 0.24)"
-        }
-        style={styles.floatingBar}
-        contentStyle={styles.tabItemsContainer}>
-        {state.routes.map((route: any, index: number) => {
-          const isFocused = state.index === index;
-          const cfg = TAB_CONFIG[route.name] || {
-            active: "ellipse",
-            inactive: "ellipse-outline",
-            label: route.name,
-          };
-          const iconName = isFocused ? cfg.active : cfg.inactive;
-
-          const onPress = () => {
-            const event = navigation.emit({
-              type: "tabPress",
-              target: route.key,
-              canPreventDefault: true,
-            });
-            if (!isFocused && !event.defaultPrevented) {
-              navigation.navigate(route.name);
-            }
-          };
-
-          const tabItem = (
-            <TabItemButton
-              key={route.key}
-              isFocused={isFocused}
-              iconName={iconName}
-              label={cfg.label}
-              onPress={onPress}
-            />
-          );
-
-          if (index === 1) {
-            return (
-              <React.Fragment key={route.key + "_fragment"}>
-                {tabItem}
-                <CenterFabButton
-                  key="fab"
-                  onPress={() => {
-                    const currentRoute = state.routes[state.index].name;
-                    if (currentRoute === "Transactions") {
-                      navigation.navigate("Transactions", {
-                        screen: "AddTransaction",
-                      });
-                    } else if (currentRoute === "Budgets") {
-                      navigation.navigate("Budgets", { screen: "BudgetForm" });
-                    } else if (currentRoute === "Debts") {
-                      navigation.navigate("Debts", { screen: "DebtForm" });
-                    } else {
-                      navigation.navigate("Transactions", {
-                        screen: "AddTransaction",
-                      });
-                    }
-                  }}
+      <View style={styles.splitRow} pointerEvents="box-none">
+        {/* Floating Regular Liquid Glass navigation capsule (Apple HIG) */}
+        <BlurSurface
+          target={blurTarget}
+          targetKey={focusedRoute.name}
+          material="regular"
+          borderRadius={999}
+          borderWidth={1}
+          borderColor={glass.specularEdge}
+          sensorHighlight={true}
+          dynamicBackground={true}
+          specularHighlight={true}
+          style={styles.dockCapsule}
+          contentStyle={styles.tabItemsContainer}>
+          <View
+            style={styles.tabTrack}
+            onLayout={(e) => {
+              const w = e.nativeEvent.layout.width;
+              if (w > 0 && Math.abs(w - trackWidth) > 0.5) {
+                setTrackWidth(w);
+              }
+            }}>
+            {/* Concentric sliding glass selection pill */}
+            {slotWidth > 0 ? (
+              <Animated.View
+                pointerEvents="none"
+                style={[
+                  styles.activePill,
+                  {
+                    width: slotWidth,
+                    backgroundColor: glass.selectionPill,
+                    borderColor: glass.selectionPillBorder,
+                  },
+                  !isDark && styles.activePillLightShadow,
+                  indicatorStyle,
+                ]}>
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={[
+                    isDark ? "rgba(255, 255, 255, 0.16)" : "rgba(255, 255, 255, 0.85)",
+                    "rgba(255, 255, 255, 0.0)",
+                  ]}
+                  start={{ x: 0.5, y: 0 }}
+                  end={{ x: 0.5, y: 0.7 }}
+                  style={StyleSheet.absoluteFill}
                 />
-              </React.Fragment>
-            );
-          }
-          return tabItem;
-        })}
-      </BlurSurface>
+              </Animated.View>
+            ) : null}
+
+            {state.routes.map((route: any, index: number) => {
+              const isFocused = state.index === index;
+              const cfg = TAB_CONFIG[route.name] || {
+                active: "ellipse",
+                inactive: "ellipse-outline",
+                label: route.name,
+              };
+              const iconName = isFocused ? cfg.active : cfg.inactive;
+
+              const onPress = () => {
+                const event = navigation.emit({
+                  type: "tabPress",
+                  target: route.key,
+                  canPreventDefault: true,
+                });
+                if (!isFocused && !event.defaultPrevented) {
+                  navigation.navigate(route.name);
+                }
+              };
+
+              return (
+                <TabItemButton
+                  key={route.key}
+                  isFocused={isFocused}
+                  iconName={iconName}
+                  label={cfg.label}
+                  onPress={onPress}
+                />
+              );
+            })}
+          </View>
+        </BlurSurface>
+
+        {/* Detached prominent tinted circular Liquid Glass action button */}
+        <FloatingActionButton
+          icon="add"
+          size={28}
+          accessibilityLabel={fabLabel}
+          onPress={handleFabPress}
+          backdropTarget={blurTarget}
+          targetKey={focusedRoute.name}
+          dynamicBackground={true}
+          style={styles.detachedFab}
+        />
+      </View>
     </View>
   );
 };
@@ -241,48 +250,68 @@ const styles = StyleSheet.create({
     ...Platform.select({
       ios: {
         shadowColor: "#000",
-        shadowOffset: { width: 0, height: -4 },
-        shadowOpacity: 0.18,
-        shadowRadius: 16,
+        shadowOffset: { width: 0, height: 8 },
+        shadowOpacity: 0.22,
+        shadowRadius: 20,
       },
       android: {},
     }),
   },
-  floatingBar: {
+  splitRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
     width: "100%",
     maxWidth: 420,
   },
+  dockCapsule: {
+    flex: 1,
+    height: DOCK_HEIGHT,
+    justifyContent: "center",
+  },
   tabItemsContainer: {
+    height: DOCK_HEIGHT,
+    width: "100%",
+  },
+  tabTrack: {
+    flex: 1,
     flexDirection: "row",
-    paddingVertical: 6,
-    paddingHorizontal: 8,
     alignItems: "center",
+    paddingHorizontal: DOCK_PADDING,
+    position: "relative",
+  },
+  activePill: {
+    position: "absolute",
+    left: DOCK_PADDING,
+    top: DOCK_PADDING,
+    height: PILL_HEIGHT,
+    borderRadius: 999,
+    borderWidth: 1,
+    overflow: "hidden",
+  },
+  activePillLightShadow: {
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 2,
   },
   tabItem: {
     flex: 1,
+    height: "100%",
     alignItems: "center",
     justifyContent: "center",
-    paddingVertical: 4,
-    position: "relative",
-  },
-  iconContainer: {
-    width: 52,
-    height: 28,
-    borderRadius: 14,
-    overflow: "hidden",
-    alignItems: "center",
-    justifyContent: "center",
+    gap: 2,
+    zIndex: 1,
   },
   tabLabel: {
-    fontSize: 11,
-    marginTop: 3,
+    fontSize: 10.5,
+    lineHeight: 13,
     letterSpacing: 0.1,
+    includeFontPadding: false,
   },
-  fabContainer: {
-    width: 48,
-    height: 48,
-    alignItems: "center",
-    justifyContent: "center",
-    marginHorizontal: 6,
+  detachedFab: {
+    width: DOCK_HEIGHT,
+    height: DOCK_HEIGHT,
   },
 });

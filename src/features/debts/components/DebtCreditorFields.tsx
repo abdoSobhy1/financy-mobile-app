@@ -5,6 +5,7 @@ import { View, Text, TextInput, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { Card } from "../../../shared/ui";
 interface DebtCreditorFieldsProps {
   nameRef: DebtFormController["nameRef"];
   formData: DebtFormController["formData"];
@@ -16,30 +17,28 @@ interface DebtCreditorFieldsProps {
 
 }
 export function DebtCreditorFields({ nameRef, formData, updateField, creditorRef, minPaymentRef, setShowDatePicker, setFormData }: DebtCreditorFieldsProps) {
-  const { colors, typography } = useAppTheme();
+  const { colors, glass, typography } = useAppTheme();
 
-  return (<View
-    style={[
-      styles.optionsCard,
-      {
-        backgroundColor: colors.surfaceVariant,
-        borderColor: colors.outlineVariant,
-        borderWidth: 1,
-      },
-    ]}>
+  return (
+    <Card
+      variant="glass"
+      padding="none"
+      borderRadius={22}
+      style={{ marginBottom: 20 }}
+      contentStyle={{ paddingHorizontal: 16, paddingVertical: 6 }}>
     {/* Debt Name */}
     <View
       style={[
         styles.optionRow,
         {
-          borderBottomColor: colors.outlineVariant,
+          borderBottomColor: glass.border,
           borderBottomWidth: 1,
         },
       ]}>
       <View
         style={[
           styles.optionIcon,
-          { backgroundColor: colors.surface },
+          { backgroundColor: glass.surfaceElevated, borderColor: glass.border, borderWidth: 1 },
         ]}>
         <Ionicons
           name="card-outline"
@@ -170,5 +169,6 @@ export function DebtCreditorFields({ nameRef, formData, updateField, creditorRef
         color={colors.onSurfaceVariant}
       />
     </TouchableOpacity>
-  </View>);
+    </Card>
+  );
 }

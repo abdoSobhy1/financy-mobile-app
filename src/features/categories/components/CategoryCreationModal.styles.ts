@@ -17,8 +17,9 @@ export const styles = StyleSheet.create({
   card: {
     width: "90%",
     maxWidth: 400,
-    borderRadius: 36,
+    borderRadius: 32,
     padding: 24,
+    borderWidth: 1,
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 10 },
     shadowOpacity: 0.3,
@@ -27,15 +28,15 @@ export const styles = StyleSheet.create({
   },
   title: {
     fontSize: 22,
-    fontWeight: "600",
-    marginBottom: 24,
+    fontWeight: "700",
+    marginBottom: 20,
   },
   label: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: "700",
-    color: "#E4E4E7",
     marginBottom: 10,
-    letterSpacing: 0.5,
+    letterSpacing: 0.6,
+    textTransform: "uppercase",
   },
   input: {
     height: 56,

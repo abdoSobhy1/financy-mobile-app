@@ -1,11 +1,10 @@
 import { styles } from "./AddTransactionForm.styles";
 import type { AddTransactionScreenController } from "../hooks/useAddTransactionScreen";
 
-import { ScrollView, Text, TouchableOpacity } from "react-native";
-
-import { Ionicons } from "@expo/vector-icons";
+import { ScrollView, Text } from "react-native";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { GlassChip } from "../../../shared/ui";
 
 interface TransactionBudgetPickerProps {
   showKeypad: AddTransactionScreenController["showKeypad"];
@@ -26,8 +25,6 @@ export function TransactionBudgetPicker({ showKeypad, setShowKeypad, setBudgetId
         {
           color: colors.onSurfaceVariant,
           marginBottom: spacing.sm,
-          textTransform: "uppercase",
-          letterSpacing: 0.8,
         },
       ]}>
       Budget
@@ -45,92 +42,33 @@ export function TransactionBudgetPicker({ showKeypad, setShowKeypad, setBudgetId
         gap: spacing.sm,
         marginBottom: spacing.lg,
       }}>
-      <TouchableOpacity
+      <GlassChip
+        label="None"
+        selected={!budgetId}
+        icon="pie-chart-outline"
+        iconColor={colors.onSurfaceVariant}
         onPress={() => {
           if (showKeypad) setShowKeypad(false);
           setBudgetId("");
           setManualBudgetSelected(true);
         }}
-        style={[
-          styles.categoryChip,
-          {
-            backgroundColor: !budgetId
-              ? colors.primaryContainer
-              : colors.surfaceVariant,
-            borderColor: !budgetId
-              ? colors.primaryContainer
-              : colors.outlineVariant,
-          },
-        ]}>
-        <Ionicons
-          name="pie-chart-outline"
-          size={18}
-          color={
-            !budgetId
-              ? colors.onPrimaryContainer
-              : colors.onSurfaceVariant
-          }
-          style={{ marginRight: 6 }}
-        />
-        <Text
-          style={[
-            typography.bodyMedium,
-            {
-              color: !budgetId
-                ? colors.onPrimaryContainer
-                : colors.onBackground,
-              fontWeight: !budgetId ? "700" : "500",
-            },
-          ]}>
-          None
-        </Text>
-      </TouchableOpacity>
+      />
       {Object.values(budgets)
         .filter((b) => !b.deleted)
         .map((b) => {
           const isSelected = b.id === budgetId;
           return (
-            <TouchableOpacity
+            <GlassChip
               key={b.id}
+              label={b.name}
+              selected={isSelected}
+              icon="pie-chart"
               onPress={() => {
                 if (showKeypad) setShowKeypad(false);
                 setBudgetId(b.id);
                 setManualBudgetSelected(true);
               }}
-              style={[
-                styles.categoryChip,
-                {
-                  backgroundColor: isSelected
-                    ? colors.primaryContainer
-                    : colors.surfaceVariant,
-                  borderColor: isSelected
-                    ? colors.primaryContainer
-                    : colors.outlineVariant,
-                },
-              ]}>
-              <Ionicons
-                name="pie-chart"
-                size={18}
-                color={
-                  isSelected
-                    ? colors.onPrimaryContainer
-                    : colors.primary
-                }
-                style={{ marginRight: 6 }}
-              />
-              <Text
-                style={[
-                  typography.bodyMedium,
-                  {
-                    color: isSelected
-                      ? colors.onPrimaryContainer
-                      : colors.onBackground,
-                    fontWeight: isSelected ? "700" : "500",
-                  },
-                ]}>
-                {b.name}
-              </Text>
-            </TouchableOpacity>
+            />
           );
         })}
     </ScrollView>

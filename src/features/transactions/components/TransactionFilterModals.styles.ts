@@ -55,11 +55,9 @@ export const styles = StyleSheet.create({
     paddingBottom: 16,
   },
   sectionLabel: {
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 0.8,
+    fontSize: 13,
+    fontWeight: "600",
     marginBottom: 12,
-    textTransform: "uppercase",
   },
   chipRow: {
     flexDirection: "row",

@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useMemo } from "react";
 import { StyleSheet, View } from "react-native";
 import {
   Canvas,
@@ -19,6 +19,13 @@ import Animated, {
   withSpring,
   withTiming,
 } from "react-native-reanimated";
+import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import {
+  hexToRgb,
+  hslToRgb,
+  hslToRgba,
+  rgbToHsl,
+} from "../../../shared/utils/colors";
 import type { LiveVoiceStatus } from "../services/aiLiveVoiceService";
 
 export type OrbStatus = "idle" | "listening" | "thinking" | "speaking";
@@ -74,8 +81,8 @@ function resolveStatusConfig(
 
 /**
  * Exact 5-octave FBM + Double Domain Warping (3.8*q -> 3.5*r) rising smoke shader
- * with fixed base hues (deep obsidian, deep indigo, cyan-teal, ice-silver wisps),
- * pure luminance-preserving saturation control, stronger voice reactivity,
+ * dynamically bound to the active Material 3 accent theme, with pure
+ * luminance-preserving saturation control, strong voice reactivity,
  * circular vignette + rim glow, and ZERO white specular glass highlights.
  */
 const SMOKE_SHADER_SOURCE = `
@@ -84,6 +91,11 @@ uniform float u_audio;
 uniform float u_saturation;
 uniform vec2 u_resolution;
 uniform vec2 u_origin;
+uniform vec3 u_bg;
+uniform vec3 u_deep;
+uniform vec3 u_mid;
+uniform vec3 u_hot;
+uniform vec3 u_rim;
 
 float hash(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -141,21 +153,16 @@ half4 main(vec2 fragCoord) {
   float wisp = smoothstep(0.32 - a * 0.07, 0.88, density);
   float fineTendrils = smoothstep(0.45 - a * 0.09, 0.95, fbm(p * 1.8 + r * 2.5));
 
-  // Fixed smoke colors (NEVER shift hue across states — ONLY u_saturation changes!)
-  vec3 bg        = vec3(0.03, 0.04, 0.09);
-  vec3 deepSmoke = vec3(0.24, 0.14, 0.48);
-  vec3 midSmoke  = vec3(0.05, 0.62, 0.82);
-  vec3 hotCore   = vec3(0.85, 0.94, 1.00);
+  // Theme-bound smoke palette (constant per theme — ONLY u_saturation shifts across states)
+  vec3 col = mix(u_bg, u_deep, smoothstep(0.15, 0.65, length(q)));
+  col = mix(col, u_mid, wisp * (0.85 + a * 0.15));
+  col = mix(col, u_hot, fineTendrils * wisp * (0.55 + a * 0.78));
 
-  vec3 col = mix(bg, deepSmoke, smoothstep(0.15, 0.65, length(q)));
-  col = mix(col, midSmoke, wisp * (0.85 + a * 0.15));
-  col = mix(col, hotCore, fineTendrils * wisp * (0.55 + a * 0.78));
-
-  // Edge vignette + audio-reactive outer cyan-blue rim glow (zero white specular shine)
+  // Edge vignette + audio-reactive outer accent rim glow (zero white specular shine)
   float vignette = smoothstep(0.52, 0.25, dist);
   float rim = smoothstep(0.38, 0.495, dist);
   col *= 0.65 + 0.35 * vignette;
-  col += vec3(0.22, 0.52, 0.88) * rim * (0.40 + a * 0.78);
+  col += u_rim * rim * (0.40 + a * 0.78);
 
   // Luminance-preserving saturation transition per status
   float luma = dot(col, vec3(0.299, 0.587, 0.114));
@@ -171,7 +178,66 @@ const SMOKE_RUNTIME_EFFECT =
     ? Skia.RuntimeEffect.Make(SMOKE_SHADER_SOURCE)
     : null;
 
-const HALO_COLORS = ["#0dd0f266", "#3d247a28", "#0dd0f200"];
+function clampChannel(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function rgbToNormalizedVec3(rgb: {
+  r: number;
+  g: number;
+  b: number;
+}): [number, number, number] {
+  return [rgb.r / 255, rgb.g / 255, rgb.b / 255];
+}
+
+interface OrbPalette {
+  bg: [number, number, number];
+  deep: [number, number, number];
+  mid: [number, number, number];
+  hot: [number, number, number];
+  rim: [number, number, number];
+  haloColors: [string, string, string];
+}
+
+function deriveOrbPalette(accentHex: string, isDark: boolean): OrbPalette {
+  const { h, s } = rgbToHsl(hexToRgb(accentHex));
+  const richSat = clampChannel(Math.round(s * 1.08), 64, 94);
+  const deepSat = clampChannel(Math.round(s * 0.86), 48, 82);
+  const bgSat = clampChannel(Math.round(s * 0.48), 20, 42);
+  const deepHue = (h - 28 + 360) % 360;
+  const highlightHue = (h + 14) % 360;
+
+  return {
+    bg: rgbToNormalizedVec3(
+      hslToRgb({ h: deepHue, s: bgSat, l: isDark ? 4.5 : 8.5 }),
+    ),
+    deep: rgbToNormalizedVec3(
+      hslToRgb({ h: deepHue, s: deepSat, l: isDark ? 24 : 28 }),
+    ),
+    mid: rgbToNormalizedVec3(
+      hslToRgb({ h, s: richSat, l: isDark ? 48 : 50 }),
+    ),
+    hot: rgbToNormalizedVec3(
+      hslToRgb({
+        h: highlightHue,
+        s: clampChannel(Math.round(s * 0.52), 24, 62),
+        l: 92,
+      }),
+    ),
+    rim: rgbToNormalizedVec3(
+      hslToRgb({
+        h: highlightHue,
+        s: clampChannel(Math.round(s * 0.96), 60, 92),
+        l: 58,
+      }),
+    ),
+    haloColors: [
+      hslToRgba({ h, s: richSat, l: 52 }, isDark ? 0.44 : 0.34),
+      hslToRgba({ h: deepHue, s: deepSat, l: 30 }, isDark ? 0.22 : 0.16),
+      hslToRgba({ h, s: richSat, l: 52 }, 0),
+    ],
+  };
+}
 
 export const AISmokeOrb: React.FC<AISmokeOrbProps> = ({
   size = 144,
@@ -183,12 +249,18 @@ export const AISmokeOrb: React.FC<AISmokeOrbProps> = ({
   showAmbientGlow = true,
   children,
 }) => {
+  const { glow, isDark } = useAppTheme();
+  const palette = useMemo(
+    () => deriveOrbPalette(glow.accentVibrant, isDark),
+    [glow.accentVibrant, isDark],
+  );
+
   const isPill = Boolean(pillWidth && pillWidth > size);
   const width = pillWidth ?? size;
   const height = size;
   const radius = height / 2;
 
-  // Generous GPU-canvas padding so outer cyan glow fades completely to 0 before canvas edges
+  // Generous GPU-canvas padding so outer ambient glow fades completely to 0 before canvas edges
   const glowPad = showAmbientGlow
     ? isPill
       ? Math.round(height * 0.34)
@@ -208,6 +280,19 @@ export const AISmokeOrb: React.FC<AISmokeOrbProps> = ({
   const activeAudio = useSharedValue(0);
   const isSpeakingSV = useSharedValue(config.normalized === "speaking" ? 1 : 0);
   const isThinkingSV = useSharedValue(config.normalized === "thinking" ? 1 : 0);
+  const bgSV = useSharedValue<[number, number, number]>(palette.bg);
+  const deepSV = useSharedValue<[number, number, number]>(palette.deep);
+  const midSV = useSharedValue<[number, number, number]>(palette.mid);
+  const hotSV = useSharedValue<[number, number, number]>(palette.hot);
+  const rimSV = useSharedValue<[number, number, number]>(palette.rim);
+
+  useEffect(() => {
+    bgSV.value = palette.bg;
+    deepSV.value = palette.deep;
+    midSV.value = palette.mid;
+    hotSV.value = palette.hot;
+    rimSV.value = palette.rim;
+  }, [palette, bgSV, deepSV, midSV, hotSV, rimSV]);
 
   // Smoothly interpolate ONLY saturation & turbulence speed (600ms cubic in-out)
   useEffect(() => {
@@ -274,6 +359,11 @@ export const AISmokeOrb: React.FC<AISmokeOrbProps> = ({
     u_saturation: currentSaturation.value,
     u_resolution: [width, height],
     u_origin: [glowPad, glowPad],
+    u_bg: bgSV.value,
+    u_deep: deepSV.value,
+    u_mid: midSV.value,
+    u_hot: hotSV.value,
+    u_rim: rimSV.value,
   }));
 
   // Expressive whole-orb scale pulse synced tightly to voice energy
@@ -302,7 +392,7 @@ export const AISmokeOrb: React.FC<AISmokeOrbProps> = ({
         ]}
       >
         <Canvas style={{ width: canvasW, height: canvasH }}>
-          {/* Unclipped Soft Cyan Ambient Halo fading cleanly to 0 before canvas edge */}
+          {/* Unclipped Soft Theme-Matched Ambient Halo fading cleanly to 0 before canvas edge */}
           {showAmbientGlow ? (
             isPill ? (
               <RoundedRect
@@ -316,7 +406,7 @@ export const AISmokeOrb: React.FC<AISmokeOrbProps> = ({
                 <RadialGradient
                   c={vec(canvasW / 2, canvasH / 2)}
                   r={Math.max(canvasW, canvasH) * 0.48}
-                  colors={HALO_COLORS}
+                  colors={palette.haloColors}
                   positions={[0.35, 0.72, 1.0]}
                 />
               </RoundedRect>
@@ -330,7 +420,7 @@ export const AISmokeOrb: React.FC<AISmokeOrbProps> = ({
                 <RadialGradient
                   c={vec(canvasW / 2, canvasH / 2)}
                   r={canvasW * 0.48}
-                  colors={HALO_COLORS}
+                  colors={palette.haloColors}
                   positions={[0.42, 0.74, 1.0]}
                 />
               </Circle>

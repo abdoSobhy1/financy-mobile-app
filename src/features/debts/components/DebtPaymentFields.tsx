@@ -5,6 +5,7 @@ import { View, Text, TextInput, Keyboard } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { Card } from "../../../shared/ui";
 interface DebtPaymentFieldsProps {
   minPaymentRef: DebtFormController["minPaymentRef"];
   formData: DebtFormController["formData"];
@@ -15,30 +16,28 @@ interface DebtPaymentFieldsProps {
 
 }
 export function DebtPaymentFields({ minPaymentRef, formData, updateField, interestRateRef, showMore, descriptionRef }: DebtPaymentFieldsProps) {
-  const { colors, typography, currencySymbol } = useAppTheme();
+  const { colors, glass, typography, currencySymbol } = useAppTheme();
 
-  return (<View
-    style={[
-      styles.optionsCard,
-      {
-        backgroundColor: colors.surfaceVariant,
-        borderColor: colors.outlineVariant,
-        borderWidth: 1,
-      },
-    ]}>
+  return (
+    <Card
+      variant="glass"
+      padding="none"
+      borderRadius={22}
+      style={{ marginBottom: 20 }}
+      contentStyle={{ paddingHorizontal: 16, paddingVertical: 6 }}>
     {/* Minimum Payment */}
     <View
       style={[
         styles.optionRow,
         {
-          borderBottomColor: colors.outlineVariant,
+          borderBottomColor: glass.border,
           borderBottomWidth: 1,
         },
       ]}>
       <View
         style={[
           styles.optionIcon,
-          { backgroundColor: colors.surface },
+          { backgroundColor: glass.surfaceElevated, borderColor: glass.border, borderWidth: 1 },
         ]}>
         <Ionicons
           name="cash-outline"
@@ -159,5 +158,6 @@ export function DebtPaymentFields({ minPaymentRef, formData, updateField, intere
         </View>
       </View>
     </View>
-  </View>);
+    </Card>
+  );
 }

@@ -13,6 +13,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { AnimatedPressable, BlurSurface } from "../../../shared/ui";
 import type { LiveVoiceStatus } from "../services/aiLiveVoiceService";
 import { MaterialYouFluidOrb } from "./MaterialYouFluidOrb";
 
@@ -54,7 +55,7 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
   onInterrupt,
   onEndCall,
 }) => {
-  const { colors } = useAppTheme();
+  const { colors, glass, glow, fonts, isDark } = useAppTheme();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
 
@@ -273,21 +274,26 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
             style={[
               styles.dismissCircle,
               {
-                backgroundColor: isOverDismiss ? colors.error : colors.primary,
-                shadowColor: isOverDismiss ? colors.error : colors.primary,
+                backgroundColor: isOverDismiss
+                  ? colors.error
+                  : glow.accentVibrant,
+                borderColor: "rgba(255, 255, 255, 0.32)",
+                shadowColor: isOverDismiss
+                  ? colors.error
+                  : glow.accentVibrant,
               },
             ]}
           >
             <Ionicons
               name="close"
               size={28}
-              color={isOverDismiss ? colors.onError : colors.onPrimary}
+              color={isOverDismiss ? "#FFFFFF" : glow.onAccentVibrant}
             />
           </View>
         </Animated.View>
       ) : null}
 
-      {/* STATE A: Minimal Floating Circular Material You Iridescent Fluid Orb */}
+      {/* STATE A: Minimal Floating Circular Theme-Bound Fluid Smoke Orb */}
       {!isDockOpen ? (
         <Animated.View
           {...panResponder.panHandlers}
@@ -307,13 +313,17 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
                 <View
                   style={[
                     styles.orbCenterBadge,
-                    { backgroundColor: hexWithAlpha(colors.surface, "CC") },
+                    {
+                      backgroundColor: glass.modalSurface,
+                      borderColor: glass.borderHighlight,
+                      borderWidth: 1,
+                    },
                   ]}
                 >
                   <Ionicons
                     name="play"
                     size={16}
-                    color={colors.primary}
+                    color={glow.accentVibrant}
                     style={{ marginLeft: 2 }}
                   />
                 </View>
@@ -321,10 +331,14 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
                 <View
                   style={[
                     styles.orbCenterBadge,
-                    { backgroundColor: hexWithAlpha(colors.errorContainer, "DD") },
+                    {
+                      backgroundColor: hexWithAlpha(colors.error, "D8"),
+                      borderColor: "rgba(255, 255, 255, 0.28)",
+                      borderWidth: 1,
+                    },
                   ]}
                 >
-                  <Ionicons name="mic-off" size={14} color={colors.onErrorContainer} />
+                  <Ionicons name="mic-off" size={14} color="#FFFFFF" />
                 </View>
               ) : null}
             </MaterialYouFluidOrb>
@@ -337,12 +351,17 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
               style={[
                 styles.proposalDot,
                 {
-                  backgroundColor: colors.primary,
-                  borderColor: colors.background,
+                  backgroundColor: glow.accentVibrant,
+                  borderColor: glow.canvasBase,
                 },
               ]}
             >
-              <Text style={[styles.proposalDotText, { color: colors.onPrimary }]}>
+              <Text
+                style={[
+                  styles.proposalDotText,
+                  { color: glow.onAccentVibrant, fontFamily: fonts.bold },
+                ]}
+              >
                 {pendingProposalCount}
               </Text>
             </View>
@@ -350,7 +369,7 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
         </Animated.View>
       ) : null}
 
-      {/* STATE B: Compact Floating Bottom Dock (Video 2 tap interaction) */}
+      {/* STATE B: Compact Floating Liquid Glass Bottom Dock */}
       {isDockOpen ? (
         <Animated.View
           pointerEvents="box-none"
@@ -363,59 +382,74 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
             },
           ]}
         >
-          {/* Quick confirmation chip if AI proposed a transaction */}
+          {/* Quick confirmation Liquid Glass chip if AI proposed a transaction */}
           {pendingProposalCount > 0 ? (
-            <TouchableOpacity
+            <AnimatedPressable
+              scaleTo={0.96}
+              haptic="tick"
               onPress={() => {
                 setIsDockOpen(false);
                 onExpand();
-              }}
-              activeOpacity={0.85}
-              style={[
-                styles.confirmChip,
-                {
-                  backgroundColor: colors.primaryContainer,
-                  borderColor: colors.outlineVariant,
-                },
-              ]}
-            >
-              <Ionicons
-                name="checkmark-circle-outline"
-                size={15}
-                color={colors.onPrimaryContainer}
-              />
-              <Text style={[styles.confirmChipText, { color: colors.onPrimaryContainer }]}>
-                {pendingProposalCount} action{pendingProposalCount > 1 ? "s" : ""} ready to confirm
-              </Text>
-              <Ionicons
-                name="chevron-forward"
-                size={14}
-                color={colors.onPrimaryContainer}
-              />
-            </TouchableOpacity>
+              }}>
+              <BlurSurface
+                target="app"
+                material="regular"
+                borderRadius={999}
+                borderWidth={1}
+                borderColor={hexWithAlpha(glow.accentVibrant, isDark ? "66" : "48")}
+                sensorHighlight={true}
+                specularHighlight={true}
+                contentStyle={styles.confirmChipInner}
+              >
+                <Ionicons
+                  name="checkmark-circle-outline"
+                  size={15}
+                  color={glow.accentVibrant}
+                />
+                <Text
+                  style={[
+                    styles.confirmChipText,
+                    { color: colors.onSurface, fontFamily: fonts.bold },
+                  ]}
+                >
+                  {pendingProposalCount} action{pendingProposalCount > 1 ? "s" : ""} ready to confirm
+                </Text>
+                <Ionicons
+                  name="chevron-forward"
+                  size={14}
+                  color={colors.onSurfaceVariant}
+                />
+              </BlurSurface>
+            </AnimatedPressable>
           ) : null}
 
           <View style={styles.dockRow}>
             {/* Left Button: Expand to full Live screen */}
-            <TouchableOpacity
+            <AnimatedPressable
+              scaleTo={0.94}
+              haptic="tick"
+              accessibilityRole="button"
+              accessibilityLabel="Open full Live Voice screen"
               onPress={() => {
                 setIsDockOpen(false);
                 onExpand();
-              }}
-              activeOpacity={0.82}
-              accessibilityLabel="Open full Live Voice screen"
-              style={[
-                styles.dockCircleBtn,
-                {
-                  backgroundColor: colors.surface,
-                  borderColor: colors.outlineVariant,
-                },
-              ]}
-            >
-              <Ionicons name="expand-outline" size={20} color={colors.onSurface} />
-            </TouchableOpacity>
+              }}>
+              <BlurSurface
+                target="app"
+                material="regular"
+                borderRadius={24}
+                borderWidth={1}
+                borderColor={glass.specularEdge}
+                sensorHighlight={true}
+                specularHighlight={true}
+                style={styles.dockCircleCard}
+                contentStyle={styles.dockCircleInner}
+              >
+                <Ionicons name="expand-outline" size={20} color={colors.onBackground} />
+              </BlurSurface>
+            </AnimatedPressable>
 
-            {/* Center Wide Luminous Material You Iridescent Fluid Pill */}
+            {/* Center Wide Luminous Theme-Bound Smoke Pill */}
             <TouchableOpacity
               onPress={handleDockPillPress}
               activeOpacity={0.88}
@@ -436,7 +470,10 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
               >
                 {dockPillHint ? (
                   <Text
-                    style={[styles.dockPillHint, { color: colors.onSurface }]}
+                    style={[
+                      styles.dockPillHint,
+                      { fontFamily: fonts.bold },
+                    ]}
                     numberOfLines={1}
                   >
                     {dockPillHint}
@@ -446,53 +483,76 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
             </TouchableOpacity>
 
             {/* Right Button 1: Mute / Unmute (or Resume when paused) */}
-            <TouchableOpacity
-              onPress={isPaused ? onResume : onToggleMute}
-              activeOpacity={0.82}
+            <AnimatedPressable
+              scaleTo={0.94}
+              haptic="tick"
+              accessibilityRole="button"
               accessibilityLabel={
                 isPaused ? "Resume live voice" : isMuted ? "Unmute mic" : "Mute mic"
               }
-              style={[
-                styles.dockCircleBtn,
-                {
-                  backgroundColor: isPaused
-                    ? colors.primary
-                    : isMuted
-                      ? colors.errorContainer
-                      : colors.surface,
-                  borderColor: colors.outlineVariant,
-                },
-              ]}
-            >
-              <Ionicons
-                name={isPaused ? "play" : isMuted ? "mic-off" : "mic"}
-                size={20}
-                color={
+              onPress={isPaused ? onResume : onToggleMute}>
+              <BlurSurface
+                target="app"
+                material="regular"
+                borderRadius={24}
+                borderWidth={1}
+                borderColor={
                   isPaused
-                    ? colors.onPrimary
+                    ? glow.accentVibrant
                     : isMuted
-                      ? colors.onErrorContainer
-                      : colors.onSurface
+                      ? hexWithAlpha(colors.error, "88")
+                      : glass.specularEdge
                 }
-                style={isPaused ? { marginLeft: 2 } : undefined}
-              />
-            </TouchableOpacity>
+                tintColor={
+                  isPaused
+                    ? hexWithAlpha(glow.accentVibrant, isDark ? "44" : "2E")
+                    : isMuted
+                      ? hexWithAlpha(colors.error, isDark ? "36" : "20")
+                      : undefined
+                }
+                sensorHighlight={true}
+                specularHighlight={true}
+                style={styles.dockCircleCard}
+                contentStyle={styles.dockCircleInner}
+              >
+                <Ionicons
+                  name={isPaused ? "play" : isMuted ? "mic-off" : "mic"}
+                  size={20}
+                  color={
+                    isPaused
+                      ? isDark
+                        ? "#FFFFFF"
+                        : glow.accentVibrant
+                      : isMuted
+                        ? colors.error
+                        : colors.onBackground
+                  }
+                  style={isPaused ? { marginLeft: 2 } : undefined}
+                />
+              </BlurSurface>
+            </AnimatedPressable>
 
             {/* Right Button 2: Collapse back to floating circular orb */}
-            <TouchableOpacity
-              onPress={() => setIsDockOpen(false)}
-              activeOpacity={0.82}
+            <AnimatedPressable
+              scaleTo={0.94}
+              haptic="tick"
+              accessibilityRole="button"
               accessibilityLabel="Collapse to floating bubble"
-              style={[
-                styles.dockCircleBtn,
-                {
-                  backgroundColor: colors.surfaceVariant,
-                  borderColor: colors.outlineVariant,
-                },
-              ]}
-            >
-              <Ionicons name="chevron-down" size={20} color={colors.onSurfaceVariant} />
-            </TouchableOpacity>
+              onPress={() => setIsDockOpen(false)}>
+              <BlurSurface
+                target="app"
+                material="regular"
+                borderRadius={24}
+                borderWidth={1}
+                borderColor={glass.specularEdge}
+                sensorHighlight={true}
+                specularHighlight={true}
+                style={styles.dockCircleCard}
+                contentStyle={styles.dockCircleInner}
+              >
+                <Ionicons name="chevron-down" size={20} color={colors.onSurfaceVariant} />
+              </BlurSurface>
+            </AnimatedPressable>
           </View>
         </Animated.View>
       ) : null}
@@ -510,13 +570,6 @@ const styles = StyleSheet.create({
     zIndex: 9999,
     elevation: 9999,
   },
-  absFill: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-  },
   dockBackdrop: {
     position: "absolute",
     top: 0,
@@ -530,26 +583,6 @@ const styles = StyleSheet.create({
     width: ORB_SIZE,
     height: ORB_SIZE,
     overflow: "visible",
-  },
-  orbSphere: {
-    width: ORB_SIZE,
-    height: ORB_SIZE,
-    borderRadius: ORB_SIZE / 2,
-    overflow: "hidden",
-    borderWidth: 1.2,
-    alignItems: "center",
-    justifyContent: "center",
-    shadowOpacity: 0.36,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 12,
-  },
-  orbGlowLayer: {
-    position: "absolute",
-    width: ORB_SIZE * 1.5,
-    height: ORB_SIZE * 1.25,
-    left: -ORB_SIZE * 0.25,
-    bottom: -ORB_SIZE * 0.25,
   },
   orbCenterBadge: {
     width: 28,
@@ -572,7 +605,6 @@ const styles = StyleSheet.create({
   },
   proposalDotText: {
     fontSize: 10,
-    fontWeight: "800",
   },
   dismissWrap: {
     position: "absolute",
@@ -585,6 +617,7 @@ const styles = StyleSheet.create({
     width: DISMISS_SIZE,
     height: DISMISS_SIZE,
     borderRadius: DISMISS_SIZE / 2,
+    borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
     shadowOpacity: 0.35,
@@ -599,19 +632,15 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
-  confirmChip: {
+  confirmChipInner: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
     paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    elevation: 6,
+    paddingVertical: 8,
   },
   confirmChipText: {
     fontSize: 12,
-    fontWeight: "700",
   },
   dockRow: {
     flexDirection: "row",
@@ -619,42 +648,21 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 10,
   },
-  dockCircleBtn: {
+  dockCircleCard: {
     width: 48,
     height: 48,
-    borderRadius: 24,
-    borderWidth: StyleSheet.hairlineWidth,
+  },
+  dockCircleInner: {
+    flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    elevation: 8,
-    shadowColor: "#000000",
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 3 },
-  },
-  dockVoicePill: {
-    width: 158,
-    height: 52,
-    borderRadius: 26,
-    overflow: "hidden",
-    borderWidth: 1.2,
-    alignItems: "center",
-    justifyContent: "center",
-    elevation: 10,
-    shadowOpacity: 0.34,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
-  },
-  dockGlowLayer: {
-    position: "absolute",
-    width: 220,
-    height: 70,
-    left: -31,
-    bottom: -14,
   },
   dockPillHint: {
     fontSize: 11.5,
-    fontWeight: "700",
+    color: "#FFFFFF",
     paddingHorizontal: 10,
+    textShadowColor: "rgba(0, 0, 0, 0.45)",
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 3,
   },
 });
