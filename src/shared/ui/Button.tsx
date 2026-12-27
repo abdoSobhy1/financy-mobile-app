@@ -4,7 +4,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../theme/ThemeProvider";
 import { AnimatedPressable } from "./AnimatedPressable";
-import { getNativeLiquidGlass, useReduceTransparency } from "./BlurSurface";
+import { useReduceTransparency } from "./BlurSurface";
 
 interface ButtonProps {
   title: string;
@@ -42,7 +42,6 @@ const Button: React.FC<ButtonProps> = ({
 }) => {
   const { colors, glass, glow, isDark, typography, radius, spacing, resolveFontFamily } = useAppTheme();
   const reduceTransparency = useReduceTransparency();
-  const NativeLiquidGlass = getNativeLiquidGlass();
 
   const handlePress = () => {
     if (!disabled && !loading) {
@@ -69,11 +68,7 @@ const Button: React.FC<ButtonProps> = ({
       borderColor = glass.specularEdge;
       gradientColors = reduceTransparency
         ? [glass.regularVeilOpaque, glass.regularVeilOpaque]
-        : NativeLiquidGlass
-          ? isDark
-            ? ["rgba(255, 255, 255, 0.14)", "rgba(255, 255, 255, 0.05)"]
-            : ["rgba(255, 255, 255, 0.68)", "rgba(255, 255, 255, 0.44)"]
-          : [glass.surfaceElevated, glass.surface];
+        : [glass.surfaceElevated, glass.surface];
       break;
     case "danger":
       textColor = "#FFFFFF";
@@ -140,24 +135,6 @@ const Button: React.FC<ButtonProps> = ({
       ]}
       onPress={handlePress}
       disabled={disabled || loading}>
-      {isGlassButton && !reduceTransparency && NativeLiquidGlass ? (
-        <NativeLiquidGlass
-          pointerEvents="none"
-          style={StyleSheet.absoluteFill}
-          cornerRadius={buttonRadius}
-          bevelWidth={20}
-          refractionHeight={16}
-          dispersionStrength={0.16}
-          blurAmount={0.135}
-          saturation={138}
-          sensorHighlight={false}
-          adaptiveTint={false}
-          dynamicBackground={false}
-          overLight={!isDark}
-          material="regular"
-          backdropNativeId="financy_screen_backdrop"
-        />
-      ) : null}
       {isGlassButton ? (
         <LinearGradient
           pointerEvents="none"

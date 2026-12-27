@@ -41,6 +41,11 @@ interface NativeLiquidGlassProps {
 
 let CachedNativeLiquidGlass: React.ComponentType<NativeLiquidGlassProps> | null | undefined;
 
+/**
+ * Returns the native Android AGSL `FinancyLiquidGlassView` when registered.
+ * Reserved exclusively for floating navigation chrome (TabBar, FAB, Toast,
+ * CustomAlert, AiChat composer) — never for high-frequency inline controls.
+ */
 export function getNativeLiquidGlass(): React.ComponentType<NativeLiquidGlassProps> | null {
   if (CachedNativeLiquidGlass !== undefined) return CachedNativeLiquidGlass;
   if (Platform.OS !== "android") {
@@ -71,32 +76,47 @@ export function useAppBlurTarget() {
   return useContext(AppBlurContext);
 }
 
+// Single shared Reduce Transparency subscription so buttons/chips/surfaces never
+// spawn redundant native bridge queries or event listeners per mounted instance.
+let cachedReduceTransparency = false;
+let reduceTransparencyInitialized = false;
+const reduceTransparencyListeners = new Set<(enabled: boolean) => void>();
+
+function ensureReduceTransparencySubscription() {
+  if (reduceTransparencyInitialized) return;
+  reduceTransparencyInitialized = true;
+
+  const notifyAll = (enabled: boolean) => {
+    const next = Boolean(enabled);
+    if (next === cachedReduceTransparency) return;
+    cachedReduceTransparency = next;
+    reduceTransparencyListeners.forEach((listener) => listener(next));
+  };
+
+  const query = (AccessibilityInfo as any)?.isReduceTransparencyEnabled;
+  if (typeof query === "function") {
+    query().then(notifyAll).catch(() => {});
+  }
+  (AccessibilityInfo as any)?.addEventListener?.(
+    "reduceTransparencyChanged",
+    notifyAll,
+  );
+}
+
 /**
- * Apple HIG Accessibility: Tracks OS "Reduce Transparency" preference so Liquid Glass
+ * Apple HIG Accessibility: Tracks OS "Reduce Transparency" preference so glass
  * surfaces gracefully fall back to high-contrast opaque materials when enabled.
  */
 export function useReduceTransparency(): boolean {
-  const [reduced, setReduced] = useState(false);
+  const [reduced, setReduced] = useState(cachedReduceTransparency);
 
   useEffect(() => {
-    let active = true;
-    const query = (AccessibilityInfo as any)?.isReduceTransparencyEnabled;
-    if (typeof query === "function") {
-      query()
-        .then((enabled: boolean) => {
-          if (active) setReduced(Boolean(enabled));
-        })
-        .catch(() => {});
-    }
-    const sub = (AccessibilityInfo as any)?.addEventListener?.(
-      "reduceTransparencyChanged",
-      (enabled: boolean) => {
-        if (active) setReduced(Boolean(enabled));
-      },
-    );
+    ensureReduceTransparencySubscription();
+    setReduced(cachedReduceTransparency);
+    const listener = (enabled: boolean) => setReduced(enabled);
+    reduceTransparencyListeners.add(listener);
     return () => {
-      active = false;
-      sub?.remove?.();
+      reduceTransparencyListeners.delete(listener);
     };
   }, []);
 
@@ -104,8 +124,8 @@ export function useReduceTransparency(): boolean {
 }
 
 /**
- * Wraps the main app tree in a root BlurTargetView (also tagged for Liquid Glass
- * backdrop sampling) and renders sibling overlays (Alerts, Toasts, Loading) outside it.
+ * Wraps the main app tree in a root BlurTargetView and renders sibling overlays
+ * (Alerts, Toasts, Loading) outside it so hardware blur stays smooth at 60fps.
  */
 export const AppBlurProvider: React.FC<{
   children: React.ReactNode;
@@ -211,8 +231,8 @@ export const BlurSurface: React.FC<BlurSurfaceProps> = ({
   refractionHeight,
   bevelWidth,
   dispersionStrength,
-  sensorHighlight = true,
-  dynamicBackground = true,
+  sensorHighlight = false,
+  dynamicBackground = false,
   material = "regular",
   specularHighlight = true,
   tintColor,
@@ -245,16 +265,17 @@ export const BlurSurface: React.FC<BlurSurfaceProps> = ({
   }, [targetKey, appBlurCtx?.readyTick, resolvedRef]);
 
   const isClear = material === "clear";
-  const resolvedIntensity = intensity ?? (isClear ? 56 : 78);
+  const resolvedIntensity = intensity ?? (isClear ? 56 : 74);
   const effectiveIntensity =
     phase >= 2 ? resolvedIntensity : Math.max(4, resolvedIntensity - 2);
 
-  const resolvedRefractionHeight = refractionHeight ?? (isClear ? 22 : 16);
-  const resolvedBevelWidth = bevelWidth ?? (isClear ? 26 : 22);
-  const resolvedDispersion = dispersionStrength ?? (isClear ? 0.24 : 0.16);
+  const resolvedRefractionHeight = refractionHeight ?? (isClear ? 20 : 15);
+  const resolvedBevelWidth = bevelWidth ?? (isClear ? 24 : 20);
+  // Skip chromatic dispersion pass on live-scrolling targets to preserve 60fps
+  const resolvedDispersion = dispersionStrength ?? (dynamicBackground ? 0 : 0.08);
   const resolvedBlurAmount = isClear
     ? Math.min(0.11, Math.max(0.065, resolvedIntensity / 820))
-    : Math.min(0.18, Math.max(0.125, resolvedIntensity / 560));
+    : Math.min(0.16, Math.max(0.115, resolvedIntensity / 580));
 
   const resolvedOverlay = reduceTransparency
     ? (tintColor ??
@@ -298,7 +319,7 @@ export const BlurSurface: React.FC<BlurSurfaceProps> = ({
           refractionHeight={resolvedRefractionHeight}
           dispersionStrength={resolvedDispersion}
           blurAmount={resolvedBlurAmount}
-          saturation={isClear ? 148 : 138}
+          saturation={isClear ? 142 : 134}
           sensorHighlight={sensorHighlight}
           adaptiveTint={false}
           dynamicBackground={dynamicBackground}

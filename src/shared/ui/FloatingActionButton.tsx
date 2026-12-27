@@ -1,10 +1,10 @@
 import React from "react";
-import { findNodeHandle, StyleSheet, StyleProp, ViewStyle, Platform, View } from "react-native";
+import { StyleSheet, StyleProp, ViewStyle, Platform, View } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../theme/ThemeProvider";
 import { AnimatedPressable } from "./AnimatedPressable";
-import { getNativeLiquidGlass, useReduceTransparency } from "./BlurSurface";
+import { BlurSurface, useReduceTransparency } from "./BlurSurface";
 
 interface FloatingActionButtonProps {
   onPress: () => void;
@@ -13,6 +13,8 @@ interface FloatingActionButtonProps {
   size?: number;
   color?: string;
   accessibilityLabel?: string;
+  /** "glass" matches the neutral frosted Liquid Glass TabBar; "accent" uses tinted accent fill */
+  variant?: "glass" | "accent";
   /** Optional sibling backdrop target ref so the FAB refracts live scrolling content */
   backdropTarget?: React.RefObject<View | null>;
   targetKey?: string;
@@ -20,9 +22,8 @@ interface FloatingActionButtonProps {
 }
 
 /**
- * Apple Liquid Glass HIG Prominent Tinted floating action control.
- * Uses Regular Liquid Glass tinted with the active accent color to guide focus
- * toward the primary screen action while preserving optical refraction & specular rim.
+ * Apple Liquid Glass HIG floating action control.
+ * Defaults to neutral Regular Liquid Glass matching the floating TabBar capsule.
  */
 export const FloatingActionButton: React.FC<FloatingActionButtonProps> = ({
   onPress,
@@ -31,18 +32,41 @@ export const FloatingActionButton: React.FC<FloatingActionButtonProps> = ({
   size = 26,
   color,
   accessibilityLabel = "Primary action",
+  variant = "glass",
   backdropTarget,
   targetKey = "fab",
   dynamicBackground = false,
 }) => {
-  const { glow, isDark, radius } = useAppTheme();
+  const { colors, glass, glow, isDark, radius } = useAppTheme();
   const reduceTransparency = useReduceTransparency();
-  const NativeLiquidGlass = getNativeLiquidGlass();
 
-  const backdropTag =
-    !reduceTransparency && NativeLiquidGlass && backdropTarget?.current
-      ? (findNodeHandle(backdropTarget.current) ?? -1)
-      : -1;
+  if (variant === "glass") {
+    return (
+      <AnimatedPressable
+        scaleTo={0.94}
+        haptic="medium"
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        style={[styles.fab, style]}
+        onPress={onPress}>
+        <BlurSurface
+          target={backdropTarget ?? "app"}
+          targetKey={`fab_${targetKey}`}
+          material="regular"
+          borderRadius={radius.pill}
+          borderWidth={1}
+          borderColor={glass.specularEdge}
+          sensorHighlight={false}
+          dynamicBackground={dynamicBackground}
+          dispersionStrength={0}
+          specularHighlight={true}
+          style={styles.glassFill}
+          contentStyle={styles.glassContent}>
+          <Ionicons name={icon} size={size} color={color || colors.onBackground} />
+        </BlurSurface>
+      </AnimatedPressable>
+    );
+  }
 
   const tintGradient: [string, string] = reduceTransparency
     ? [glow.accentVibrant, glow.accentVibrantEnd]
@@ -66,26 +90,6 @@ export const FloatingActionButton: React.FC<FloatingActionButtonProps> = ({
         style,
       ]}
       onPress={onPress}>
-      {!reduceTransparency && NativeLiquidGlass ? (
-        <NativeLiquidGlass
-          key={`fab_${targetKey}`}
-          pointerEvents="none"
-          style={StyleSheet.absoluteFill}
-          cornerRadius={radius.pill}
-          bevelWidth={22}
-          refractionHeight={18}
-          dispersionStrength={0.20}
-          blurAmount={0.125}
-          saturation={144}
-          sensorHighlight={true}
-          adaptiveTint={false}
-          dynamicBackground={dynamicBackground}
-          overLight={!isDark}
-          material="regular"
-          backdropViewTag={backdropTag}
-          backdropNativeId={backdropTag > 0 ? undefined : "financy_screen_backdrop"}
-        />
-      ) : null}
       <LinearGradient
         pointerEvents="none"
         colors={tintGradient}
@@ -114,14 +118,25 @@ const styles = StyleSheet.create({
     zIndex: 1000,
     ...Platform.select({
       ios: {
-        shadowOffset: { width: 0, height: 6 },
-        shadowOpacity: 0.45,
-        shadowRadius: 14,
+        shadowColor: "#000",
+        shadowOffset: { width: 0, height: 8 },
+        shadowOpacity: 0.22,
+        shadowRadius: 20,
       },
       android: {
         elevation: 0,
       },
     }),
+  },
+  glassFill: {
+    width: "100%",
+    height: "100%",
+  },
+  glassContent: {
+    width: "100%",
+    height: "100%",
+    justifyContent: "center",
+    alignItems: "center",
   },
   gradient: {
     width: "100%",

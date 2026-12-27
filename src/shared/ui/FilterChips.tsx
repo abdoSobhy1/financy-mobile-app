@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ScrollView, Text, StyleSheet, StyleProp, ViewStyle, View } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
@@ -11,7 +11,7 @@ import Animated, {
 import { useAppTheme } from "../theme/ThemeProvider";
 import { getContrastText } from "../utils/colors";
 import { AnimatedPressable } from "./AnimatedPressable";
-import { getNativeLiquidGlass, useReduceTransparency } from "./BlurSurface";
+import { useReduceTransparency } from "./BlurSurface";
 
 export interface GlassChipProps {
   label: string;
@@ -71,7 +71,6 @@ export const GlassChip: React.FC<GlassChipProps> = React.memo(
   }) => {
     const { colors, glass, glow, isDark, typography, fonts } = useAppTheme();
     const reduceTransparency = useReduceTransparency();
-    const NativeLiquidGlass = getNativeLiquidGlass();
 
     const activeHex = selectedColor || glow.accentVibrant;
     const activeEndHex = selectedColorEnd || (selectedColor ? selectedColor : glow.accentVibrantEnd);
@@ -83,11 +82,7 @@ export const GlassChip: React.FC<GlassChipProps> = React.memo(
         : [`${activeHex}D8`, `${activeEndHex}BE`]
       : reduceTransparency
         ? [glass.regularVeilOpaque, glass.regularVeilOpaque]
-        : NativeLiquidGlass
-          ? isDark
-            ? ["rgba(255, 255, 255, 0.10)", "rgba(255, 255, 255, 0.04)"]
-            : ["rgba(255, 255, 255, 0.66)", "rgba(255, 255, 255, 0.42)"]
-          : [glass.surfaceElevated, glass.surface];
+        : [glass.surfaceElevated, glass.surface];
 
     const resolvedBorderColor =
       borderColorOverride ??
@@ -127,24 +122,6 @@ export const GlassChip: React.FC<GlassChipProps> = React.memo(
           },
           style,
         ]}>
-        {!reduceTransparency && NativeLiquidGlass ? (
-          <NativeLiquidGlass
-            pointerEvents="none"
-            style={StyleSheet.absoluteFill}
-            cornerRadius={999}
-            bevelWidth={16}
-            refractionHeight={13}
-            dispersionStrength={0.15}
-            blurAmount={0.135}
-            saturation={138}
-            sensorHighlight={false}
-            adaptiveTint={false}
-            dynamicBackground={false}
-            overLight={!isDark}
-            material="regular"
-            backdropNativeId="financy_screen_backdrop"
-          />
-        ) : null}
         <LinearGradient
           pointerEvents="none"
           colors={fillColors}
@@ -244,18 +221,19 @@ const SegmentedLiquidControl: React.FC<{
   const { colors, glass, isDark, typography, fonts, radius } = useAppTheme();
   const reduceTransparency = useReduceTransparency();
   const reduceMotion = useReducedMotion();
-  const NativeLiquidGlass = getNativeLiquidGlass();
   const [trackWidth, setTrackWidth] = useState(0);
 
   const selectedIndex = Math.max(0, options.indexOf(selected));
   const innerWidth = Math.max(0, trackWidth - SEGMENT_PADDING * 2);
   const slotWidth = options.length > 0 ? innerWidth / options.length : 0;
   const thumbX = useSharedValue(0);
+  const hasPositionedThumbRef = useRef(false);
 
   useEffect(() => {
     if (slotWidth <= 0) return;
     const targetX = selectedIndex * slotWidth;
-    if (reduceMotion) {
+    if (reduceMotion || !hasPositionedThumbRef.current) {
+      hasPositionedThumbRef.current = true;
       thumbX.value = targetX;
     } else {
       thumbX.value = withSpring(targetX, SEGMENT_SPRING);
@@ -268,11 +246,7 @@ const SegmentedLiquidControl: React.FC<{
 
   const trackVeil: [string, string] = reduceTransparency
     ? [glass.regularVeilOpaque, glass.regularVeilOpaque]
-    : NativeLiquidGlass
-      ? isDark
-        ? ["rgba(255, 255, 255, 0.08)", "rgba(255, 255, 255, 0.03)"]
-        : ["rgba(15, 23, 42, 0.04)", "rgba(15, 23, 42, 0.02)"]
-      : [glass.inset, glass.inset];
+    : [glass.inset, glass.inset];
 
   return (
     <View
@@ -292,24 +266,6 @@ const SegmentedLiquidControl: React.FC<{
         },
         style,
       ]}>
-      {!reduceTransparency && NativeLiquidGlass ? (
-        <NativeLiquidGlass
-          pointerEvents="none"
-          style={StyleSheet.absoluteFill}
-          cornerRadius={radius.pill}
-          bevelWidth={18}
-          refractionHeight={14}
-          dispersionStrength={0.15}
-          blurAmount={0.135}
-          saturation={138}
-          sensorHighlight={false}
-          adaptiveTint={false}
-          dynamicBackground={false}
-          overLight={!isDark}
-          material="regular"
-          backdropNativeId="financy_screen_backdrop"
-        />
-      ) : null}
       <LinearGradient
         pointerEvents="none"
         colors={trackVeil}

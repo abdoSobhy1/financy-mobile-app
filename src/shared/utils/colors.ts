@@ -238,8 +238,8 @@ export function deriveAccentDesignTokens(
     return {
       glow: {
         canvasBase,
-        glowCore: hslToRgba({ h, s: richSat, l: 50 }, 0.64),
-        glowMid: hslToRgba({ h, s: midSat, l: 26 }, 0.36),
+        glowCore: hslToRgba({ h, s: richSat, l: 50 }, 0.26),
+        glowMid: hslToRgba({ h, s: midSat, l: 26 }, 0.11),
         glowOuter: hslToRgba({ h, s: canvasSat, l: 5 }, 0),
         accentVibrant,
         accentVibrantEnd,
@@ -279,8 +279,8 @@ export function deriveAccentDesignTokens(
   return {
     glow: {
       canvasBase: "#F4F6F9",
-      glowCore: hslToRgba({ h, s: clamp(s * 1.1, 56, 86), l: 58 }, 0.32),
-      glowMid: hslToRgba({ h, s: clamp(s, 44, 74), l: 70 }, 0.16),
+      glowCore: hslToRgba({ h, s: clamp(s * 1.1, 56, 86), l: 58 }, 0.13),
+      glowMid: hslToRgba({ h, s: clamp(s, 44, 74), l: 70 }, 0.05),
       glowOuter: "rgba(244, 246, 249, 0)",
       accentVibrant,
       accentVibrantEnd,

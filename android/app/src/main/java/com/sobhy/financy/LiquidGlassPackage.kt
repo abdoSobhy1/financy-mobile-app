@@ -55,14 +55,14 @@ class FinancyLiquidGlassHostView(context: Context) : LiquidGlassView(context) {
     useHardwareBlurWhenPossible = true
     enableOptimizedCapture = true
     highQualityBlur = false
-    globalDownsampleFactor = 0.45f
-    downsampleScale = 4
-    dispersionDownsample = 0.35f
+    globalDownsampleFactor = 0.35f
+    downsampleScale = 5
+    dispersionDownsample = 0.25f
     material = GlassMaterial.CLEAR
     refractionFalloff = 1.75f
-    dispersionStrength = 0.20f
+    dispersionStrength = 0.08f
     blurAmount = 0.11f
-    saturation = 144f
+    saturation = 136f
     enableSensorHighlight = false
     enableAdaptiveTint = false
   }
@@ -247,8 +247,9 @@ class FinancyLiquidGlassViewManager : SimpleViewManager<FinancyLiquidGlassHostVi
   @ReactProp(name = "dynamicBackground", defaultBoolean = false)
   fun setDynamicBackground(view: FinancyLiquidGlassHostView, enabled: Boolean) {
     view.enableDynamicBackground = enabled
-    view.globalDownsampleFactor = if (enabled) 0.55f else 0.45f
-    view.downsampleScale = if (enabled) 3 else 4
+    // Lighter capture resolution on live-scrolling chrome (~4x fewer shaded pixels per frame)
+    view.globalDownsampleFactor = if (enabled) 0.28f else 0.38f
+    view.downsampleScale = if (enabled) 6 else 5
   }
 
   @ReactProp(name = "overLight", defaultBoolean = false)

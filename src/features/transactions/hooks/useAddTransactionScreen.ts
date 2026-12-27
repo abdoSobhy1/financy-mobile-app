@@ -58,7 +58,16 @@ export function useAddTransactionScreen() {
   const [wallets, setWallets] = useState<WalletAccount[]>(() =>
     walletService.getCachedWallets()
   );
-  const [manualBudgetSelected, setManualBudgetSelected] = useState(false);
+  const [initialDefaults, setInitialDefaults] = useState(() => ({
+    categoryId: prefilledData?.categoryId || initialCategoryId || "",
+    budgetId: prefilledData?.budgetId || "",
+    accountId: prefilledData?.accountId || "default_cash",
+  }));
+  const userTouchedRef = useRef({
+    category: false,
+    budget: false,
+    account: false,
+  });
   const [showMore, setShowMore] = useState(false);
   const [description, setDescription] = useState("");
   const [note, setNote] = useState("");
@@ -186,9 +195,8 @@ export function useAddTransactionScreen() {
       const hasDesc = description.trim() !== "";
       const hasNote = note.trim() !== "";
       const changedType = type !== (prefilledData?.type || "expense");
-      const changedCategory =
-        categoryId !== (prefilledData?.categoryId || initialCategoryId || "");
-      const changedBudget = budgetId !== (prefilledData?.budgetId || "");
+      const changedCategory = categoryId !== initialDefaults.categoryId;
+      const changedBudget = budgetId !== initialDefaults.budgetId;
 
       return (
         hasAmount ||
@@ -209,7 +217,7 @@ export function useAddTransactionScreen() {
     description,
     note,
     prefilledData,
-    initialCategoryId,
+    initialDefaults,
   ]);
 
   const { markAsSaved, resetSaved } = useUnsavedChanges({
@@ -261,10 +269,14 @@ export function useAddTransactionScreen() {
       if (prefilledData.date) setDate(parseTransactionDate(prefilledData.date));
       if (prefilledData.accountId) {
         setAccountId(prefilledData.accountId);
+        setInitialDefaults((prev) => ({ ...prev, accountId: prefilledData.accountId }));
       } else {
         AsyncStorage.getItem(LAST_ACCOUNT_KEY)
           .then((id) => {
-            if (id) setAccountId(id);
+            if (id && !userTouchedRef.current.account) {
+              setAccountId(id);
+              setInitialDefaults((prev) => ({ ...prev, accountId: id }));
+            }
           })
           .catch(() => { });
       }
@@ -273,13 +285,20 @@ export function useAddTransactionScreen() {
       }
     } else if (initialCategoryId) {
       setCategoryId(initialCategoryId);
+      setInitialDefaults((prev) => ({ ...prev, categoryId: initialCategoryId }));
       Promise.all([
         AsyncStorage.getItem(LAST_BUDGET_KEY),
         AsyncStorage.getItem(LAST_ACCOUNT_KEY),
       ])
         .then(([id, accId]) => {
-          if (id) setBudgetId(id);
-          if (accId) setAccountId(accId);
+          if (id && !userTouchedRef.current.budget) {
+            setBudgetId(id);
+            setInitialDefaults((prev) => ({ ...prev, budgetId: id }));
+          }
+          if (accId && !userTouchedRef.current.account) {
+            setAccountId(accId);
+            setInitialDefaults((prev) => ({ ...prev, accountId: accId }));
+          }
         })
         .catch(() => { });
     } else {
@@ -289,9 +308,18 @@ export function useAddTransactionScreen() {
         AsyncStorage.getItem(LAST_ACCOUNT_KEY),
       ])
         .then(([lastCat, lastBudget, lastAcc]) => {
-          if (lastCat) setCategoryId(lastCat);
-          if (lastBudget) setBudgetId(lastBudget);
-          if (lastAcc) setAccountId(lastAcc);
+          if (lastCat && !userTouchedRef.current.category) {
+            setCategoryId(lastCat);
+            setInitialDefaults((prev) => ({ ...prev, categoryId: lastCat }));
+          }
+          if (lastBudget && !userTouchedRef.current.budget) {
+            setBudgetId(lastBudget);
+            setInitialDefaults((prev) => ({ ...prev, budgetId: lastBudget }));
+          }
+          if (lastAcc && !userTouchedRef.current.account) {
+            setAccountId(lastAcc);
+            setInitialDefaults((prev) => ({ ...prev, accountId: lastAcc }));
+          }
         })
         .catch(() => { });
     }
@@ -299,11 +327,26 @@ export function useAddTransactionScreen() {
 
   const handleCategorySelect = (id: string) => {
     if (showKeypad) setShowKeypad(false);
+    userTouchedRef.current.category = true;
     setCategoryId(id);
     if (formErrors.category) {
       setFormErrors((prev) => ({ ...prev, category: undefined }));
     }
   };
+
+  const handleSetBudgetId = useCallback((id: string) => {
+    userTouchedRef.current.budget = true;
+    setBudgetId(id);
+  }, []);
+
+  const handleSetAccountId = useCallback((id: string) => {
+    userTouchedRef.current.account = true;
+    setAccountId(id);
+  }, []);
+
+  const setManualBudgetSelected = useCallback((_val: boolean) => {
+    userTouchedRef.current.budget = true;
+  }, []);
 
   const handleQuickCreateCategory = async (data: {
     name: string;
@@ -478,9 +521,9 @@ export function useAddTransactionScreen() {
     setType,
     categoryId,
     budgetId,
-    setBudgetId,
+    setBudgetId: handleSetBudgetId,
     accountId,
-    setAccountId,
+    setAccountId: handleSetAccountId,
     toAccountId,
     setToAccountId,
     handleSwapTransferWallets,

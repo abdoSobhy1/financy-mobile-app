@@ -397,7 +397,8 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
                 borderRadius={999}
                 borderWidth={1}
                 borderColor={hexWithAlpha(glow.accentVibrant, isDark ? "66" : "48")}
-                sensorHighlight={true}
+                sensorHighlight={false}
+                dynamicBackground={false}
                 specularHighlight={true}
                 contentStyle={styles.confirmChipInner}
               >
@@ -440,7 +441,8 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
                 borderRadius={24}
                 borderWidth={1}
                 borderColor={glass.specularEdge}
-                sensorHighlight={true}
+                sensorHighlight={false}
+                dynamicBackground={false}
                 specularHighlight={true}
                 style={styles.dockCircleCard}
                 contentStyle={styles.dockCircleInner}
@@ -510,7 +512,8 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
                       ? hexWithAlpha(colors.error, isDark ? "36" : "20")
                       : undefined
                 }
-                sensorHighlight={true}
+                sensorHighlight={false}
+                dynamicBackground={false}
                 specularHighlight={true}
                 style={styles.dockCircleCard}
                 contentStyle={styles.dockCircleInner}
@@ -545,7 +548,8 @@ export const AiLiveFloatingBubble: React.FC<AiLiveFloatingBubbleProps> = ({
                 borderRadius={24}
                 borderWidth={1}
                 borderColor={glass.specularEdge}
-                sensorHighlight={true}
+                sensorHighlight={false}
+                dynamicBackground={false}
                 specularHighlight={true}
                 style={styles.dockCircleCard}
                 contentStyle={styles.dockCircleInner}

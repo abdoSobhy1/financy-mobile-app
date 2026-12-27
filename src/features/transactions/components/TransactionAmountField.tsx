@@ -125,9 +125,11 @@ export function TransactionAmountField({
             }}
             onFocus={() => {
               Keyboard.dismiss();
-              setShowKeypad(true);
-              setAmountFocused(true);
-              scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+              if (!showKeypad) {
+                setShowKeypad(true);
+                setAmountFocused(true);
+                scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+              }
             }}
             multiline={false}
             selectTextOnFocus={false}

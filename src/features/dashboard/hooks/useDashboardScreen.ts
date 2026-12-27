@@ -112,8 +112,12 @@ export function useDashboardScreen() {
   const liveVoice = useLiveVoice();
 
   const handleOpenAiChat = useCallback(() => {
+    if (!showAiChat) {
+      showInfo("Configure an AI API key in Settings to use AI Chat.");
+      return;
+    }
     navigation.navigate("AiChat", { initialPeriod: "This Month" });
-  }, [navigation]);
+  }, [navigation, showAiChat, showInfo]);
 
   const handleOpenLiveVoice = useCallback(async () => {
     if (liveVoice.isActive) {

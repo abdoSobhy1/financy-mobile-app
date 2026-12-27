@@ -11,6 +11,7 @@ import { AnimatedPressable } from "../../../shared/ui/AnimatedPressable";
 interface DashboardQuickAddSectionProps {
   quickAddSlots: DashboardScreenController["quickAddSlots"];
   handleQuickAddPress: DashboardScreenController["handleQuickAddPress"];
+  handleOpenAiChat: DashboardScreenController["handleOpenAiChat"];
   handleOpenLiveVoice: DashboardScreenController["handleOpenLiveVoice"];
   isLiveVoiceActive: DashboardScreenController["isLiveVoiceActive"];
   navigation: DashboardScreenController["navigation"];
@@ -20,6 +21,7 @@ interface DashboardQuickAddSectionProps {
 export function DashboardQuickAddSection({
   quickAddSlots,
   handleQuickAddPress,
+  handleOpenAiChat,
   handleOpenLiveVoice,
   isLiveVoiceActive,
   navigation,
@@ -37,17 +39,17 @@ export function DashboardQuickAddSection({
     onPress: () => void;
   }[] = [
     {
-      key: "add",
-      label: "Add",
-      icon: "add",
-      accessibilityLabel: "Add transaction",
-      onPress: () => navigation.navigate("AddTransaction"),
+      key: "ai-chat",
+      label: "AI Chat",
+      icon: "chatbubble-ellipses-outline",
+      accessibilityLabel: "Open AI assistant chat",
+      onPress: handleOpenAiChat,
     },
     {
       key: "live-ai",
       label: isLiveVoiceActive ? "Live On" : "Live AI",
-      icon: isLiveVoiceActive ? "radio" : "sparkles",
-      iconColor: glow.accentVibrant,
+      icon: isLiveVoiceActive ? "radio" : "radio-outline",
+      iconColor: isLiveVoiceActive ? glow.accentVibrant : undefined,
       accessibilityLabel: "Open AI Voice Live Chat",
       onPress: handleOpenLiveVoice,
     },

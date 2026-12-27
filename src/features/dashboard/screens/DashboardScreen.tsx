@@ -259,29 +259,15 @@ export const DashboardScreen: React.FC = () => {
         <AppHeader
           title="Dashboard"
           rightAction={
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              {showAiChat && (
-                <IconChip
-                  variant="glass"
-                  shape="circle"
-                  size={40}
-                  iconName="chatbubble-ellipses-outline"
-                  iconSize={19}
-                  accessibilityLabel="Open AI assistant chat"
-                  haptic="key"
-                  onPress={handleOpenAiChat}
-                />
-              )}
-              <IconChip
-                variant="glass"
-                shape="circle"
-                size={40}
-                iconName="settings-outline"
-                iconSize={19}
-                accessibilityLabel="Open settings"
-                onPress={() => navigation.navigate("Settings")}
-              />
-            </View>
+            <IconChip
+              variant="glass"
+              shape="circle"
+              size={40}
+              iconName="settings-outline"
+              iconSize={19}
+              accessibilityLabel="Open settings"
+              onPress={() => navigation.navigate("Settings")}
+            />
           }
         />
 
@@ -396,6 +382,7 @@ export const DashboardScreen: React.FC = () => {
           <DashboardQuickAddSection
             quickAddSlots={quickAddSlots}
             handleQuickAddPress={handleQuickAddPress}
+            handleOpenAiChat={handleOpenAiChat}
             handleOpenLiveVoice={handleOpenLiveVoice}
             isLiveVoiceActive={isLiveVoiceActive}
             navigation={navigation}

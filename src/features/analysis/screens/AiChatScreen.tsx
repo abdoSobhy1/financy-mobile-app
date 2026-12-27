@@ -843,7 +843,9 @@ export const AiChatScreen: React.FC = () => {
                 borderRadius={28}
                 borderWidth={1}
                 borderColor={isRecording ? colors.error : glass.specularEdge}
-                sensorHighlight={true}
+                sensorHighlight={false}
+                dynamicBackground={true}
+                dispersionStrength={0}
                 specularHighlight={true}
                 style={styles.composerCapsule}
                 contentStyle={styles.inputWrap}

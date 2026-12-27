@@ -14,7 +14,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { AmbientGlowBackground, AnimatedPressable, Button, Card, IconChip } from "../../../shared/ui";
-import { getNativeLiquidGlass, useReduceTransparency } from "../../../shared/ui/BlurSurface";
+import { useReduceTransparency } from "../../../shared/ui/BlurSurface";
 import { LinearGradient } from "expo-linear-gradient";
 import type { AiProposedTransactionAction } from "../services/aiChatService";
 import type {
@@ -80,7 +80,6 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
 }) => {
   const { colors, glass, glow, fonts, resolveFontFamily, isDark } = useAppTheme();
   const reduceTransparency = useReduceTransparency();
-  const NativeLiquidGlass = getNativeLiquidGlass();
   const insets = useSafeAreaInsets();
   const scrollRef = useRef<ScrollView>(null);
 
@@ -165,24 +164,6 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                 },
               ]}
             >
-              {!reduceTransparency && NativeLiquidGlass ? (
-                <NativeLiquidGlass
-                  pointerEvents="none"
-                  style={StyleSheet.absoluteFill}
-                  cornerRadius={999}
-                  bevelWidth={18}
-                  refractionHeight={14}
-                  dispersionStrength={0.16}
-                  blurAmount={0.135}
-                  saturation={138}
-                  sensorHighlight={true}
-                  adaptiveTint={false}
-                  dynamicBackground={false}
-                  overLight={!isDark}
-                  material="regular"
-                  backdropNativeId="financy_screen_backdrop"
-                />
-              ) : null}
               {!reduceTransparency ? (
                 <LinearGradient
                   pointerEvents="none"
@@ -221,24 +202,6 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                 },
               ]}
             >
-              {!reduceTransparency && NativeLiquidGlass ? (
-                <NativeLiquidGlass
-                  pointerEvents="none"
-                  style={StyleSheet.absoluteFill}
-                  cornerRadius={999}
-                  bevelWidth={18}
-                  refractionHeight={14}
-                  dispersionStrength={0.16}
-                  blurAmount={0.135}
-                  saturation={138}
-                  sensorHighlight={false}
-                  adaptiveTint={false}
-                  dynamicBackground={false}
-                  overLight={!isDark}
-                  material="regular"
-                  backdropNativeId="financy_screen_backdrop"
-                />
-              ) : null}
               <View style={styles.liveBadgeInner}>
                 <View style={[styles.liveDot, { backgroundColor: statusMeta.accent }]} />
                 <Text

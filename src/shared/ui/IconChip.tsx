@@ -4,7 +4,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme, CATEGORY_PALETTE } from "../theme/ThemeProvider";
 import { AnimatedPressable } from "./AnimatedPressable";
-import { getNativeLiquidGlass, useReduceTransparency } from "./BlurSurface";
+import { useReduceTransparency } from "./BlurSurface";
 import type { HapticStyle } from "../utils/haptics";
 
 type PaletteColor = keyof typeof CATEGORY_PALETTE | string;
@@ -47,7 +47,6 @@ export const IconChip: React.FC<IconChipProps> = ({
 }) => {
   const { colors, glass, glow, radius, resolveCategoryColor, isDark } = useAppTheme();
   const reduceTransparency = useReduceTransparency();
-  const NativeLiquidGlass = getNativeLiquidGlass();
   const resolvedColorKey = colorName || color || "bluegrey";
   const resolvedIcon = iconName || icon || "receipt-outline";
   const numericSize =
@@ -72,17 +71,12 @@ export const IconChip: React.FC<IconChipProps> = ({
   if (variant === "glass") {
     bgColor = reduceTransparency
       ? glass.regularVeilOpaque
-      : NativeLiquidGlass
-        ? (isDark ? "rgba(255, 255, 255, 0.11)" : "rgba(255, 255, 255, 0.64)")
-        : glass.surfaceElevated;
+      : glass.surfaceElevated;
     fgColor = colors.onBackground;
     borderColor = glass.specularEdge;
     borderWidth = 1;
   } else if (variant === "accent") {
-    bgColor =
-      reduceTransparency || !NativeLiquidGlass
-        ? glow.accentVibrant
-        : `${glow.accentVibrant}CC`;
+    bgColor = glow.accentVibrant;
     fgColor = glow.onAccentVibrant;
     borderColor = isDark ? "rgba(255, 255, 255, 0.42)" : "rgba(255, 255, 255, 0.76)";
     borderWidth = 1;
@@ -111,24 +105,6 @@ export const IconChip: React.FC<IconChipProps> = ({
 
   const glyph = (
     <>
-      {isGlassControl && !reduceTransparency && NativeLiquidGlass ? (
-        <NativeLiquidGlass
-          pointerEvents="none"
-          style={StyleSheet.absoluteFill}
-          cornerRadius={borderRadius}
-          bevelWidth={16}
-          refractionHeight={14}
-          dispersionStrength={0.16}
-          blurAmount={0.135}
-          saturation={138}
-          sensorHighlight={false}
-          adaptiveTint={false}
-          dynamicBackground={false}
-          overLight={!isDark}
-          material="regular"
-          backdropNativeId="financy_screen_backdrop"
-        />
-      ) : null}
       {isGlassControl && !reduceTransparency ? (
         <LinearGradient
           pointerEvents="none"

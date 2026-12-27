@@ -152,8 +152,9 @@ export const TabBar = ({ state, descriptors, navigation, blurTarget }: any) => {
           borderRadius={999}
           borderWidth={1}
           borderColor={glass.specularEdge}
-          sensorHighlight={true}
+          sensorHighlight={false}
           dynamicBackground={true}
+          dispersionStrength={0}
           specularHighlight={true}
           style={styles.dockCapsule}
           contentStyle={styles.tabItemsContainer}>

@@ -155,7 +155,8 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss, index, pendingCo
       <BlurSurface
         target="app"
         material="regular"
-        sensorHighlight={true}
+        sensorHighlight={false}
+        dynamicBackground={false}
         specularHighlight={true}
         borderRadius={28}
         borderWidth={1}

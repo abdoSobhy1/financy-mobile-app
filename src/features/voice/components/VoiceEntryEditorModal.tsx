@@ -117,8 +117,9 @@ export function VoiceEntryEditorModal<T extends VoiceEntryEditData = VoiceEntryE
       </Text>
       <ScrollView
         horizontal
+        nestedScrollEnabled
         showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ gap: 8, paddingBottom: 8 }}
+        contentContainerStyle={{ gap: 8, paddingBottom: 6 }}
         style={{ marginBottom: 14 }}>
         {categoryIds.map((id) => {
           const c = categoriesMap[id];
@@ -152,9 +153,10 @@ export function VoiceEntryEditorModal<T extends VoiceEntryEditData = VoiceEntryE
       </Text>
       <ScrollView
         horizontal
+        nestedScrollEnabled
         showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ gap: 8, paddingBottom: 8 }}
-        style={{ marginBottom: 16 }}>
+        contentContainerStyle={{ gap: 8, paddingBottom: 6 }}
+        style={{ marginBottom: 14 }}>
         <GlassChip
           label="None"
           selected={!editData.budgetId}
@@ -182,9 +184,10 @@ export function VoiceEntryEditorModal<T extends VoiceEntryEditData = VoiceEntryE
           </Text>
           <ScrollView
             horizontal
+            nestedScrollEnabled
             showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ gap: 8, paddingBottom: 8 }}
-            style={{ marginBottom: 12 }}>
+            contentContainerStyle={{ gap: 8, paddingBottom: 6 }}
+            style={{ marginBottom: 10 }}>
             {wallets.map((w) => (
               <GlassChip
                 key={w.id}

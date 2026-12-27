@@ -3,11 +3,9 @@ import { TransactionFormContent } from "../components/TransactionFormContent";
 import { styles } from "../components/AddTransactionForm.styles";
 import { useAddTransactionScreen } from "../hooks/useAddTransactionScreen";
 import React from "react";
-import { View, ScrollView, Text, TouchableOpacity, TouchableWithoutFeedback, KeyboardAvoidingView, Platform, Keyboard, Animated } from "react-native";
+import { View, ScrollView, Text, TouchableWithoutFeedback, KeyboardAvoidingView, Platform, Keyboard, Animated, StatusBar } from "react-native";
 
-import { SafeAreaView } from "react-native-safe-area-context";
-
-import { Ionicons } from "@expo/vector-icons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
@@ -15,7 +13,8 @@ import { AmbientGlowBackground, Button, CustomDatePicker, CustomKeypad, IconChip
 import { CategoryCreationModal } from "../../categories/components/CategoryCreationModal";
 
 export const AddTransactionScreen: React.FC = () => {
-  const { colors, glow, spacing, typography } = useAppTheme();
+  const { colors, spacing, isDark } = useAppTheme();
+  const insets = useSafeAreaInsets();
   const form = useAddTransactionScreen();
   const {
     navigation,
@@ -50,7 +49,12 @@ export const AddTransactionScreen: React.FC = () => {
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <AmbientGlowBackground variant="minimal" />
-      <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom"]}>
+      <StatusBar
+        barStyle={isDark ? "light-content" : "dark-content"}
+        backgroundColor="transparent"
+        translucent
+      />
+      <View style={{ flex: 1, paddingTop: insets.top, paddingBottom: insets.bottom }}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : undefined}>
@@ -176,7 +180,7 @@ export const AddTransactionScreen: React.FC = () => {
           type={type === "income" ? "income" : "expense"}
         />
       </KeyboardAvoidingView>
-      </SafeAreaView>
+      </View>
     </View>
   );
 };

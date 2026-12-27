@@ -219,6 +219,7 @@ const Modal: React.FC<ModalProps> = ({
       Gesture.Pan()
         .enabled(dismissible && scrollable && !dragAnywhere)
         .activeOffsetY(10)
+        .failOffsetX([-12, 12])
         .simultaneousWithExternalGesture(nativeScrollGesture)
         .onUpdate((e) => {
           if (scrollOffsetY.value <= 2 && e.translationY > 0) {
@@ -281,6 +282,13 @@ const Modal: React.FC<ModalProps> = ({
 
   if (!mounted) return null;
 
+  const flatSheetStyle = StyleSheet.flatten(sheetStyle);
+  const hasExplicitHeight = flatSheetStyle?.height !== undefined;
+  // Scrollable sheets without an explicit height (e.g. VoiceEntryEditorModal,
+  // WalletEditorModal, AiSettingsModal) must NOT use flex:1 inside a minHeight:40%
+  // container, otherwise Yoga collapses the ScrollView to ~130dp and hides fields.
+  const useFlexBody = !autoHeight && (!scrollable || hasExplicitHeight);
+
   const topDragRegion = (
     <View>
       {showHandle && (
@@ -342,17 +350,20 @@ const Modal: React.FC<ModalProps> = ({
 
   const bodyNode = scrollable ? (
     <GestureDetector gesture={bodyScrollPanGesture}>
-      <View style={{ flex: 1 }}>
+      <View style={useFlexBody ? { flex: 1 } : { flexShrink: 1 }}>
         <GestureDetector gesture={nativeScrollGesture}>
           <GHScrollView
-            style={{ flex: 1 }}
+            style={useFlexBody ? { flex: 1 } : { flexGrow: 0, flexShrink: 1 }}
             contentContainerStyle={[
-              { flexGrow: 1, paddingBottom: spacing.xl },
+              useFlexBody
+                ? { flexGrow: 1, paddingBottom: spacing.xl }
+                : { paddingBottom: spacing.lg },
               scrollContentStyle,
             ]}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="interactive"
+            nestedScrollEnabled
             bounces={false}
             scrollEventThrottle={16}
             onScroll={(e) => {
@@ -375,8 +386,9 @@ const Modal: React.FC<ModalProps> = ({
       }}
       style={[
         styles.modal,
-        !autoHeight && styles.defaultFlexSheet,
+        useFlexBody && styles.defaultFlexSheet,
         {
+          maxHeight: Math.round(windowHeight * 0.88),
           backgroundColor: glass.modalSurface,
           borderTopLeftRadius: 34,
           borderTopRightRadius: 34,
@@ -404,7 +416,7 @@ const Modal: React.FC<ModalProps> = ({
 
       <View
         style={[
-          !autoHeight && { flex: 1 },
+          useFlexBody ? { flex: 1 } : scrollable ? { flexShrink: 1 } : undefined,
           !contentStyle && {
             paddingHorizontal: spacing.lg,
             paddingTop: spacing.md,
@@ -487,8 +499,11 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0, 0, 0, 0.54)",
   },
   backdropTapArea: {
-    flex: 1,
-    width: "100%",
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
   },
   modal: {
     width: "100%",
