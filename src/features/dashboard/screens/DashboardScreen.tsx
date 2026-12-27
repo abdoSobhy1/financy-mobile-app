@@ -13,6 +13,7 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { DashboardBalanceCards } from "../components/DashboardBalanceCards";
+import { DashboardCaptureInboxSection } from "../components/DashboardCaptureInboxSection";
 import { DashboardWalletsSection } from "../components/DashboardWalletsSection";
 import { DashboardQuickAddSection } from "../components/DashboardQuickAddSection";
 import { DashboardRecentTransactions } from "../components/DashboardRecentTransactions";
@@ -214,6 +215,12 @@ export const DashboardScreen: React.FC = () => {
     setShowAddWalletModal,
     showScanModal,
     setShowScanModal,
+    pendingProposals,
+    dailyInsight,
+    handleApproveProposal,
+    handleReviewProposal,
+    handleDismissProposal,
+    handleDismissDailyInsight,
     fromWalletId,
     toWalletId,
     toggleHideBalances,
@@ -377,6 +384,17 @@ export const DashboardScreen: React.FC = () => {
               ]}
             />
           </View>
+
+          {/* Daily Proactive Insight (C3) & Pending Capture Review Inbox (C1) */}
+          <DashboardCaptureInboxSection
+            pendingProposals={pendingProposals}
+            dailyInsight={dailyInsight}
+            categoriesMap={categoriesMap}
+            onApproveProposal={handleApproveProposal}
+            onReviewProposal={handleReviewProposal}
+            onDismissProposal={handleDismissProposal}
+            onDismissInsight={handleDismissDailyInsight}
+          />
 
           {/* Quick Actions & Quick Add Row */}
           <DashboardQuickAddSection

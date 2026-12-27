@@ -240,8 +240,10 @@ if (process.argv.includes("--login-sync-test")) {
   require("../tests/unit/groupASecurity.test.ts").runGroupASecurityTests();
 } else if (process.argv.includes("--groupB-test")) {
   require("../tests/unit/groupBMoney.test.ts").runGroupBMoneyTests();
+} else if (process.argv.includes("--groupC-test")) {
+  require("../tests/unit/groupCAi.test.ts").runGroupCAiTests();
 } else {
-for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test"]) {
+for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test"]) {
   const regression = require("node:child_process").spawnSync(
     process.execPath, [__filename, flag], { stdio: "inherit" },
   );

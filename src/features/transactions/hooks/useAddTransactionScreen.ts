@@ -19,6 +19,8 @@ import {
   getSmartCaptureSuggestions,
   learnFromUserCorrection,
   recordCapturePattern,
+  recordConfirmedDedupe,
+  resolvePendingProposal,
 } from "../services/learningRulesService";
 
 import { useToast } from "../../../shared/ui";
@@ -79,7 +81,12 @@ export function useAddTransactionScreen() {
     account: false,
   });
   const [showMore, setShowMore] = useState(false);
-  const [description, setDescription] = useState("");
+  const [description, setDescriptionState] = useState("");
+  const descriptionFromTemplateRef = useRef(false);
+  const setDescription = useCallback((value: string) => {
+    descriptionFromTemplateRef.current = false;
+    setDescriptionState(value);
+  }, []);
   const [note, setNote] = useState("");
   const [date, setDate] = useState<Date>(new Date());
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -459,6 +466,28 @@ export function useAddTransactionScreen() {
           note: note.trim() || undefined,
           date,
         });
+        // Learn sender -> wallet mapping from confirmed SMS ATM transfers too (C2)
+        if (prefilledData?.sender && accountId) {
+          learnFromUserCorrection({
+            sender: prefilledData.sender,
+            walletId: accountId,
+            source: "learned",
+          }).catch(() => {});
+        }
+        if (prefilledData?.proposalId) {
+          resolvePendingProposal(prefilledData.proposalId, "approved").catch(() => {});
+        }
+        if (prefilledData?.sender || prefilledData?.reference) {
+          recordConfirmedDedupe({
+            source: "sms_confirm",
+            sender: prefilledData.sender,
+            reference: prefilledData.reference,
+            amount: finalAmount,
+            type: "transfer",
+            merchant: description.trim() || prefilledData.entityName,
+            timestampMs: date.getTime(),
+          }).catch(() => {});
+        }
         dispatch(invalidateTransactions());
         markAsSaved();
         showSuccess("Transfer recorded");
@@ -518,15 +547,39 @@ export function useAddTransactionScreen() {
             : AsyncStorage.removeItem(LAST_BUDGET_KEY),
         ]).catch(() => { });
       }
-      // Teach local merchant/pattern rules only when user provided an explicit description
-      // (avoid overfitting a blank description defaulted to the category name)
+      // Teach local merchant & sender rules ONLY when description was NOT auto-filled from a
+      // smart template and is not identical to the category name (prevents polluting rules with category names).
       const explicitDesc = description.trim();
-      if (explicitDesc && categoryId) {
+      const selectedCatName = (categories[categoryId]?.name || "").trim().toLowerCase();
+      const isGenericCategoryName =
+        Boolean(selectedCatName) && explicitDesc.toLowerCase() === selectedCatName;
+      const shouldLearnMerchant =
+        Boolean(explicitDesc) &&
+        !descriptionFromTemplateRef.current &&
+        !isGenericCategoryName;
+      const senderForLearning = prefilledData?.sender;
+
+      if ((shouldLearnMerchant || senderForLearning) && categoryId) {
         learnFromUserCorrection({
-          merchant: explicitDesc,
+          merchant: shouldLearnMerchant ? explicitDesc : undefined,
+          sender: senderForLearning,
           categoryId,
           walletId: accountId || "default_cash",
           source: "learned",
+        }).catch(() => {});
+      }
+      if (prefilledData?.proposalId) {
+        resolvePendingProposal(prefilledData.proposalId, "approved").catch(() => {});
+      }
+      if (prefilledData?.sender || prefilledData?.reference) {
+        recordConfirmedDedupe({
+          source: "sms_confirm",
+          sender: prefilledData.sender,
+          reference: prefilledData.reference,
+          amount: finalAmount,
+          type,
+          merchant: explicitDesc || prefilledData.entityName || finalDescription,
+          timestampMs: date.getTime(),
         }).catch(() => {});
       }
       if (type === "expense" && categoryId && finalAmount > 0) {
@@ -610,7 +663,8 @@ export function useAddTransactionScreen() {
       setCategoryId(tpl.categoryId);
       setManualBudgetSelected(false);
       setBudgetId("");
-      setDescription(tpl.categoryName);
+      descriptionFromTemplateRef.current = true;
+      setDescriptionState(tpl.categoryName);
       setShowKeypad(false);
       setAmountFocused(false);
     },

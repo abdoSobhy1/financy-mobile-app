@@ -12,6 +12,7 @@ import { Debt, DebtDirection } from "../../../shared/types";
 
 import { AlertService } from "../../../shared/services/AlertService";
 import { useUnsavedChanges } from "../../../shared/hooks";
+import { normalizeNumericString, parseMoneyInput } from "../../../shared/utils";
 interface DebtFormProps {
   debt?: Debt | null;
   onSuccess?: () => void;
@@ -123,11 +124,11 @@ export function useDebtForm({
 
   const validateForm = () => {
     const newErrors: Record<string, string> = {};
-    const amountNum = Number(formData.totalAmount.replace(/,/g, ""));
+    const amountNum = parseMoneyInput(formData.totalAmount);
 
     if (!formData.totalAmount.trim()) {
       newErrors.totalAmount = "Amount is required";
-    } else if (isNaN(amountNum) || amountNum <= 0) {
+    } else if (!Number.isFinite(amountNum) || amountNum <= 0) {
       newErrors.totalAmount = "Please enter a valid amount greater than 0";
     }
 
@@ -135,19 +136,21 @@ export function useDebtForm({
       newErrors.name = "Debt name is required";
     }
 
-    if (
-      formData.interestRate &&
-      (isNaN(Number(formData.interestRate)) || Number(formData.interestRate) < 0)
-    ) {
-      newErrors.interestRate = "Please enter a valid interest rate";
+    const interestRaw = formData.interestRate.trim();
+    if (interestRaw) {
+      const normalizedInterest = normalizeNumericString(interestRaw);
+      const interestNum = normalizedInterest ? Number(normalizedInterest) : NaN;
+      if (!Number.isFinite(interestNum) || interestNum < 0) {
+        newErrors.interestRate = "Please enter a valid interest rate";
+      }
     }
 
-    if (
-      formData.minimumPayment &&
-      (isNaN(Number(formData.minimumPayment)) ||
-        Number(formData.minimumPayment) <= 0)
-    ) {
-      newErrors.minimumPayment = "Please enter a valid minimum payment";
+    const minPayRaw = formData.minimumPayment.trim();
+    if (minPayRaw) {
+      const minPayNum = parseMoneyInput(minPayRaw);
+      if (!Number.isFinite(minPayNum) || minPayNum <= 0) {
+        newErrors.minimumPayment = "Please enter a valid minimum payment";
+      }
     }
 
     setErrors(newErrors);
@@ -169,17 +172,20 @@ export function useDebtForm({
 
     setLoading(true);
     try {
-      const cleanAmount = Number(formData.totalAmount.replace(/,/g, ""));
+      const cleanAmount = parseMoneyInput(formData.totalAmount);
+      const interestNormalized = formData.interestRate.trim()
+        ? normalizeNumericString(formData.interestRate.trim())
+        : "";
       const debtData = {
         name: formData.name.trim(),
         type: formData.type,
         totalAmount: cleanAmount,
         currentBalance: isEditing ? debt!.currentBalance : cleanAmount,
-        interestRate: formData.interestRate
-          ? Number(formData.interestRate)
+        interestRate: interestNormalized
+          ? Number(interestNormalized)
           : undefined,
-        minimumPayment: formData.minimumPayment
-          ? Number(formData.minimumPayment)
+        minimumPayment: formData.minimumPayment.trim()
+          ? parseMoneyInput(formData.minimumPayment)
           : undefined,
         creditor: formData.creditor.trim() || undefined,
         description: formData.description.trim() || undefined,

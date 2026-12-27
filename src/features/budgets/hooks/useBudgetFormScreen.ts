@@ -10,6 +10,7 @@ import { useUnsavedChanges } from "../../../shared/hooks";
 import { AlertService } from "../../../shared/services/AlertService";
 import { BudgetStackParamList } from "../../../shared/types";
 import { useToast } from "../../../shared/ui";
+import { parseMoneyInput } from "../../../shared/utils";
 import { addBudget, deleteBudget, updateBudget } from "../store/budgetsSlice";
 
 type NavigationProp = StackNavigationProp<BudgetStackParamList, "BudgetForm">;
@@ -76,8 +77,8 @@ export function useBudgetFormScreen() {
 
   const validate = (): boolean => {
     const newErrors: { amount?: string; name?: string; } = {};
-    const num = Number(amountStr.replace(/,/g, ""));
-    if (!amountStr.trim() || isNaN(num) || num <= 0) {
+    const num = parseMoneyInput(amountStr);
+    if (!amountStr.trim() || !Number.isFinite(num) || num <= 0) {
       newErrors.amount = "Please enter a valid amount greater than 0";
     }
     if (!name.trim()) {
@@ -99,7 +100,7 @@ export function useBudgetFormScreen() {
   const handleSave = async () => {
     if (!validate()) return;
 
-    const num = Number(amountStr.replace(/,/g, ""));
+    const num = parseMoneyInput(amountStr);
     const budgetData = {
       name: name.trim(),
       amount: num.toString(),

@@ -29,10 +29,36 @@ import { SmsSettingsRepository } from "./smsSettingsRepository";
 import { DatabaseManager } from "../../../infrastructure/database";
 import { db } from "../../../infrastructure/database/repositories";
 import {
-  checkAndRecordDedupe,
   enqueuePendingProposal,
+  inspectDedupeStatus,
+  recordConfirmedDedupe,
   resolveWithLearnedRules,
 } from "../../transactions/services/learningRulesService";
+
+export const SMS_AUTOSAVE_CATEGORY_ID = "financy_sms_autosave";
+export const SMS_ACTION_UNDO = "SMS_UNDO";
+export const SMS_ACTION_CHANGE_CATEGORY = "SMS_CHANGE_CATEGORY";
+
+export async function registerSmsActionCategory(): Promise<void> {
+  try {
+    if (typeof Notifications.setNotificationCategoryAsync === "function") {
+      await Notifications.setNotificationCategoryAsync(SMS_AUTOSAVE_CATEGORY_ID, [
+        {
+          identifier: SMS_ACTION_UNDO,
+          buttonTitle: "Undo",
+          options: { opensAppToForeground: false },
+        },
+        {
+          identifier: SMS_ACTION_CHANGE_CATEGORY,
+          buttonTitle: "Change Category",
+          options: { opensAppToForeground: true },
+        },
+      ]);
+    }
+  } catch (err) {
+    console.warn("[SmsService] Could not register SMS auto-save category:", err);
+  }
+}
 
 // AsyncStorage key prefix — each notification gets its own entry
 export const SMS_TX_KEY_PREFIX = "sms_tx_";
@@ -194,6 +220,191 @@ function buildSmsNotificationContent(
 }
 
 /**
+ * Shared finalization pipeline used identically by BOTH bank SMS and App Notification
+ * detection (C1/C4):
+ * 1. Threads `sender` onto ParsedTransaction.
+ * 2. Evaluates learned rules (merchant/sender) to obtain tier: high / medium / low.
+ * 3. Checks dedupe read-only (NEVER burns fingerprint before actual save/confirmation).
+ * 4. Consumes decision:
+ *    - high: auto-saves transaction atomically, burns dedupe with transactionId, notifies with Undo / Change Category.
+ *    - medium: saves transaction atomically, burns dedupe with transactionId, asks user to confirm/edit.
+ *    - low (or possible_duplicate / foreign currency / missing category): enqueues into SQLite pending_proposals
+ *      Review Inbox (dismissing notification loses nothing; dedupe not burned until approved).
+ */
+async function finalizeCapturedTransaction(params: {
+  source: "sms" | "app_notification";
+  sender: string;
+  parsed: ParsedTransaction;
+  analyzedByAI: boolean;
+  timestampMs: number;
+  wallets: WalletAccount[];
+  titlePrefix?: string;
+}): Promise<ParsedTransaction | null> {
+  const { source, sender, parsed, analyzedByAI, timestampMs, wallets, titlePrefix = "" } = params;
+  parsed.sender = sender;
+
+  let decisionTier: "high" | "medium" | "low" = "low";
+  let possibleDuplicate = false;
+
+  const entity = parsed.entityName?.trim();
+  const merchantLookup =
+    entity && !/^(?:إنستاباي|انستاباي|instapay)$/i.test(entity)
+      ? entity
+      : parsed.description || entity;
+
+  try {
+    const decision = await resolveWithLearnedRules({
+      description: merchantLookup,
+      sender,
+      isForeignCurrency: parsed.isForeignCurrency,
+      parsedCategoryId: parsed.categoryId,
+      parsedWalletId: parsed.accountId,
+      fromAiOnly: Boolean(analyzedByAI && !parsed.categoryId),
+    });
+    if (decision.categoryId) parsed.categoryId = decision.categoryId;
+    if (decision.walletId) parsed.accountId = decision.walletId;
+    parsed.confidence = decision.confidence;
+    decisionTier = decision.tier;
+
+    if (parsed.amount && parsed.amount > 0) {
+      const dedupe = await inspectDedupeStatus({
+        sender,
+        reference: parsed.reference,
+        amount: parsed.amount,
+        type: parsed.type || "expense",
+        merchant: parsed.entityName || parsed.description,
+        timestampMs,
+      });
+      if (dedupe.decision === "exact_duplicate") {
+        return null;
+      }
+      possibleDuplicate = dedupe.decision === "possible_duplicate";
+      parsed.possibleDuplicate = possibleDuplicate;
+    }
+  } catch {
+    // Non-fatal if DB migration tables are unavailable in mock environments
+  }
+
+  const canDirectSave =
+    (decisionTier === "high" || decisionTier === "medium") &&
+    !possibleDuplicate &&
+    !parsed.isForeignCurrency &&
+    Boolean(parsed.amount && parsed.amount > 0) &&
+    (parsed.type === "transfer" ? Boolean(parsed.accountId && parsed.toAccountId) : Boolean(parsed.categoryId)) &&
+    DatabaseManager.getInstance().isReady();
+
+  if (canDirectSave) {
+    try {
+      const txDateIso =
+        parsed.date instanceof Date
+          ? parsed.date.toISOString()
+          : new Date(timestampMs).toISOString();
+      const savedTx = await db.transactions.createTransaction({
+        amount: parsed.amount!,
+        type: parsed.type || "expense",
+        categoryId: parsed.type === "transfer" ? undefined : parsed.categoryId,
+        budgetId: parsed.budgetId,
+        accountId: parsed.accountId || "default_cash",
+        toAccountId: parsed.type === "transfer" ? parsed.toAccountId : undefined,
+        description: (parsed.entityName || parsed.description || "Bank Transaction").slice(0, 120),
+        note: parsed.note || `Auto-captured from ${sender}`,
+        date: txDateIso,
+        updatedAt: Date.now(),
+      });
+
+      await recordConfirmedDedupe({
+        source,
+        sender,
+        reference: parsed.reference,
+        amount: parsed.amount!,
+        type: parsed.type || "expense",
+        merchant: parsed.entityName || parsed.description,
+        timestampMs,
+        transactionId: savedTx.id,
+      }).catch(() => {});
+
+      parsed.autoSavedTransactionId = savedTx.id;
+      const sanitized: ParsedTransaction = { ...parsed, rawText: "" };
+      const customNotifId = `${source}_auto_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      await storeSmsTransaction(customNotifId, sanitized);
+
+      const label = parsed.entityName || parsed.description || "Transaction";
+      const title =
+        decisionTier === "high"
+          ? `${titlePrefix}Auto-logged ${parsed.type || "expense"}`
+          : `${titlePrefix}Saved - tap to confirm`;
+      const body =
+        decisionTier === "high"
+          ? `${parsed.amount} EGP at ${label}. Use Undo or Change Category if needed.`
+          : `${parsed.amount} EGP at ${label} was saved. Tap to verify category or wallet.`;
+
+      await Notifications.scheduleNotificationAsync({
+        identifier: customNotifId,
+        content: {
+          title,
+          body,
+          categoryIdentifier: SMS_AUTOSAVE_CATEGORY_ID,
+          data: {
+            type: "sms-autosave",
+            transactionId: savedTx.id,
+            smsNotifId: customNotifId,
+            sender,
+          },
+          sound: true,
+        },
+        trigger: null,
+      });
+
+      return parsed;
+    } catch (saveErr) {
+      console.warn("[SmsService] Auto-save failed, falling back to review inbox:", saveErr);
+    }
+  }
+
+  // Low confidence, possible duplicate, foreign currency, missing category, or fallback ->
+  // Persist to SQLite Review Inbox so dismissing the notification NEVER loses the detection!
+  try {
+    if (DatabaseManager.getInstance().isReady() && parsed.amount && parsed.amount > 0) {
+      const proposal = await enqueuePendingProposal({
+        source,
+        parsed,
+        possibleDuplicate,
+        now: timestampMs,
+      });
+      parsed.proposalId = proposal.id;
+    }
+  } catch {
+    // Non-fatal in mock environments without SQLite
+  }
+
+  // Strip raw SMS plaintext before persisting pending notification payload (Privacy Guardrail #3)
+  const sanitizedParsed: ParsedTransaction = { ...parsed, rawText: "" };
+  const customNotifId = `${source === "sms" ? "sms" : "appnotif"}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  await storeSmsTransaction(customNotifId, sanitizedParsed);
+
+  const notifContent = buildSmsNotificationContent(parsed, wallets);
+  const scheduledId = await Notifications.scheduleNotificationAsync({
+    identifier: customNotifId,
+    content: {
+      title: `${titlePrefix}${notifContent.title}`,
+      body: notifContent.body,
+      data: {
+        type: "sms-transaction",
+        smsNotifId: customNotifId,
+        proposalId: parsed.proposalId || undefined,
+      },
+      sound: true,
+    },
+    trigger: null,
+  });
+
+  if (scheduledId && scheduledId !== customNotifId) {
+    await storeSmsTransaction(scheduledId, sanitizedParsed);
+  }
+  return parsed;
+}
+
+/**
  * Shared handler used by both Headless JS background task and foreground listener.
  */
 export async function processIncomingSms(
@@ -267,78 +478,19 @@ export async function processIncomingSms(
     return null;
   }
 
-  // Apply learned local rules BEFORE notifying/saving (offline-first, survives process death)
-  try {
-    const decision = await resolveWithLearnedRules({
-      description: parsed.entityName || parsed.description,
-      sender: message.originatingAddress,
-      isForeignCurrency: parsed.isForeignCurrency,
-      parsedCategoryId: parsed.categoryId,
-      parsedWalletId: parsed.accountId,
-      fromAiOnly: Boolean(analysis.analyzedByAI && !parsed.categoryId),
-    });
-    if (decision.categoryId) parsed.categoryId = decision.categoryId;
-    if (decision.walletId) parsed.accountId = decision.walletId;
-    parsed.confidence = decision.confidence;
-
-    if (parsed.amount && parsed.amount > 0) {
-      const dedupe = await checkAndRecordDedupe({
-        source: "sms",
-        sender: message.originatingAddress,
-        reference: parsed.reference,
-        amount: parsed.amount,
-        type: parsed.type || "expense",
-        merchant: parsed.entityName || parsed.description,
-        timestampMs: message.timestamp || Date.now(),
-      });
-      if (dedupe.decision === "exact_duplicate") {
-        return null;
-      }
-      if (dedupe.decision === "possible_duplicate" || decision.action === "review_inbox") {
-        parsed.possibleDuplicate = dedupe.decision === "possible_duplicate";
-        await enqueuePendingProposal({
-          source: "sms",
-          parsed,
-          possibleDuplicate: parsed.possibleDuplicate,
-        });
-      }
-    }
-  } catch {
-    // Non-fatal if DB migration tables are unavailable in mock environments
-  }
-
-  // Pre-generate notification ID and store transaction BEFORE scheduling
-  // to avoid any race condition if the user taps the notification immediately
-  // Strip raw SMS plaintext before persisting pending notification payload (Privacy Guardrail #3)
-  const sanitizedParsed: ParsedTransaction = { ...parsed, rawText: "" };
-  const customNotifId = `sms_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  await storeSmsTransaction(customNotifId, sanitizedParsed);
-
-  const notifContent = buildSmsNotificationContent(parsed, wallets || []);
-
-  const scheduledId = await Notifications.scheduleNotificationAsync({
-    identifier: customNotifId,
-    content: {
-      title: notifContent.title,
-      body: notifContent.body,
-      data: {
-        type: "sms-transaction",
-        smsNotifId: customNotifId,
-      },
-      sound: true,
-    },
-    trigger: null,
+  return finalizeCapturedTransaction({
+    source: "sms",
+    sender: message.originatingAddress,
+    parsed,
+    analyzedByAI: analysis.analyzedByAI,
+    timestampMs: message.timestamp || Date.now(),
+    wallets: wallets || [],
   });
-
-  if (scheduledId && scheduledId !== customNotifId) {
-    await storeSmsTransaction(scheduledId, sanitizedParsed);
-  }
-  return parsed;
 }
 
 /**
  * Shared handler for Android push notifications from financial apps (e.g., InstaPay, Telda, Fawry, Banks).
- * Called by both foreground listener ("onAppNotificationReceived") and AppNotificationHeadlessTask.
+ * Routes through the exact same learned-rules, dedupe, auto-save, and Review Inbox pipeline as SMS.
  */
 export async function processIncomingAppNotification(
   notif: AppNotificationMessage,
@@ -404,31 +556,15 @@ export async function processIncomingAppNotification(
     return null;
   }
 
-  const sanitizedAppParsed: ParsedTransaction = { ...parsed, rawText: "" };
-  const customNotifId = `appnotif_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  await storeSmsTransaction(customNotifId, sanitizedAppParsed);
-
-  const notifContent = buildSmsNotificationContent(parsed, wallets || []);
-  const appPrefix = senderLabel === "INSTAPAY" ? "InstaPay: " : "";
-
-  const scheduledId = await Notifications.scheduleNotificationAsync({
-    identifier: customNotifId,
-    content: {
-      title: `${appPrefix}${notifContent.title}`,
-      body: notifContent.body,
-      data: {
-        type: "sms-transaction",
-        smsNotifId: customNotifId,
-      },
-      sound: true,
-    },
-    trigger: null,
+  return finalizeCapturedTransaction({
+    source: "app_notification",
+    sender: senderLabel,
+    parsed,
+    analyzedByAI: analysis.analyzedByAI,
+    timestampMs: notif.timestamp || Date.now(),
+    wallets: wallets || [],
+    titlePrefix: senderLabel === "INSTAPAY" ? "InstaPay: " : "",
   });
-
-  if (scheduledId && scheduledId !== customNotifId) {
-    await storeSmsTransaction(scheduledId, sanitizedAppParsed);
-  }
-  return parsed;
 }
 
 // ── Main service class ────────────────────────────────────────────────

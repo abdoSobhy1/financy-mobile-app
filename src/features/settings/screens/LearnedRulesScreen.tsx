@@ -14,12 +14,27 @@ export const LearnedRulesScreen: React.FC = () => {
     wallets,
     categoriesMap,
     expenseCategories,
+    editingMerchantRuleId,
     keywordInput,
     setKeywordInput,
     selectedCategoryId,
     setSelectedCategoryId,
-    handleAddRule,
+    selectedWalletId,
+    setSelectedWalletId,
+    resetMerchantForm,
+    handleStartEditMerchantRule,
+    handleSaveMerchantRule,
     handleDeleteMerchantRule,
+    editingSenderRuleId,
+    senderInput,
+    setSenderInput,
+    senderWalletId,
+    setSenderWalletId,
+    senderCategoryId,
+    setSenderCategoryId,
+    resetSenderForm,
+    handleStartEditSenderRule,
+    handleSaveSenderRule,
     handleDeleteSenderRule,
   } = useLearnedRulesScreen();
 
@@ -41,7 +56,7 @@ export const LearnedRulesScreen: React.FC = () => {
         <ScrollView contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: 80 }}>
           <Card variant="default" style={{ padding: spacing.md }}>
             <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
-              Add Manual Merchant Rule
+              {editingMerchantRuleId ? "Edit Merchant Rule" : "Add Manual Merchant Rule"}
             </Text>
             <TextInput
               value={keywordInput}
@@ -59,7 +74,10 @@ export const LearnedRulesScreen: React.FC = () => {
                 marginBottom: spacing.sm,
               }}
             />
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: spacing.md }}>
+            <Text style={[typography.caption, { color: colors.onSurfaceVariant, marginBottom: 6 }]}>
+              Category
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: spacing.sm }}>
               {expenseCategories.map((cat) => {
                 const active = selectedCategoryId === cat.id;
                 return (
@@ -84,7 +102,68 @@ export const LearnedRulesScreen: React.FC = () => {
                 );
               })}
             </ScrollView>
-            <Button title="Save Rule" onPress={handleAddRule} size="medium" fullWidth />
+
+            <Text style={[typography.caption, { color: colors.onSurfaceVariant, marginBottom: 6 }]}>
+              Wallet (optional)
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: spacing.md }}>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Wallet Auto"
+                onPress={() => setSelectedWalletId("")}
+                style={{
+                  minHeight: 40,
+                  justifyContent: "center",
+                  paddingHorizontal: 12,
+                  borderRadius: radius.pill,
+                  borderWidth: 1,
+                  borderColor: selectedWalletId === "" ? colors.primary : glass.border,
+                  backgroundColor: selectedWalletId === "" ? colors.primaryContainer : glass.surfaceElevated,
+                }}>
+                <Text style={{ color: selectedWalletId === "" ? colors.onPrimaryContainer : colors.onSurface, fontWeight: "600" }}>
+                  Auto
+                </Text>
+              </TouchableOpacity>
+              {wallets.map((w) => {
+                const active = selectedWalletId === w.id;
+                return (
+                  <TouchableOpacity
+                    key={w.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Select wallet ${w.name}`}
+                    onPress={() => setSelectedWalletId(w.id)}
+                    style={{
+                      minHeight: 40,
+                      justifyContent: "center",
+                      paddingHorizontal: 12,
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: active ? colors.primary : glass.border,
+                      backgroundColor: active ? colors.primaryContainer : glass.surfaceElevated,
+                    }}>
+                    <Text style={{ color: active ? colors.onPrimaryContainer : colors.onSurface, fontWeight: "600" }}>
+                      {w.name}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              {editingMerchantRuleId && (
+                <View style={{ flex: 1 }}>
+                  <Button title="Cancel" variant="secondary" onPress={resetMerchantForm} size="medium" fullWidth />
+                </View>
+              )}
+              <View style={{ flex: 2 }}>
+                <Button
+                  title={editingMerchantRuleId ? "Update Rule" : "Save Rule"}
+                  onPress={handleSaveMerchantRule}
+                  size="medium"
+                  fullWidth
+                />
+              </View>
+            </View>
           </Card>
 
           <Text style={[typography.label, { color: colors.onSurfaceVariant }]}>
@@ -99,7 +178,7 @@ export const LearnedRulesScreen: React.FC = () => {
           ) : (
             merchantRules.map((rule) => (
               <Card key={rule.id} variant="default" style={{ padding: spacing.md }}>
-                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                   <View style={{ flex: 1 }}>
                     <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>
                       {rule.displayKeyword}
@@ -110,15 +189,115 @@ export const LearnedRulesScreen: React.FC = () => {
                   </View>
                   <TouchableOpacity
                     accessibilityRole="button"
+                    accessibilityLabel={`Edit rule ${rule.displayKeyword}`}
+                    onPress={() => handleStartEditMerchantRule(rule)}
+                    style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
+                    <Ionicons name="pencil-outline" size={20} color={colors.primary} />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    accessibilityRole="button"
                     accessibilityLabel={`Delete rule ${rule.displayKeyword}`}
                     onPress={() => handleDeleteMerchantRule(rule.id)}
-                    style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center" }}>
+                    style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
                     <Ionicons name="trash-outline" size={20} color={colors.error} />
                   </TouchableOpacity>
                 </View>
               </Card>
             ))
           )}
+
+          <Card variant="default" style={{ padding: spacing.md, marginTop: spacing.sm }}>
+            <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
+              {editingSenderRuleId ? "Edit Bank / App Sender Rule" : "Add Bank / App Sender Rule"}
+            </Text>
+            <TextInput
+              value={senderInput}
+              onChangeText={setSenderInput}
+              placeholder="e.g. CIB, NBE, or INSTAPAY"
+              placeholderTextColor={colors.onSurfaceVariant}
+              accessibilityLabel="Bank or app sender ID"
+              style={{
+                minHeight: 48,
+                borderWidth: 1,
+                borderColor: glass.border,
+                borderRadius: radius.md,
+                paddingHorizontal: 12,
+                color: colors.onSurface,
+                marginBottom: spacing.sm,
+              }}
+            />
+            <Text style={[typography.caption, { color: colors.onSurfaceVariant, marginBottom: 6 }]}>
+              Default Wallet
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: spacing.sm }}>
+              {wallets.map((w) => {
+                const active = senderWalletId === w.id;
+                return (
+                  <TouchableOpacity
+                    key={w.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Sender wallet ${w.name}`}
+                    onPress={() => setSenderWalletId(active ? "" : w.id)}
+                    style={{
+                      minHeight: 40,
+                      justifyContent: "center",
+                      paddingHorizontal: 12,
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: active ? colors.primary : glass.border,
+                      backgroundColor: active ? colors.primaryContainer : glass.surfaceElevated,
+                    }}>
+                    <Text style={{ color: active ? colors.onPrimaryContainer : colors.onSurface, fontWeight: "600" }}>
+                      {w.name}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+            <Text style={[typography.caption, { color: colors.onSurfaceVariant, marginBottom: 6 }]}>
+              Default Category (optional)
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: spacing.md }}>
+              {expenseCategories.map((cat) => {
+                const active = senderCategoryId === cat.id;
+                return (
+                  <TouchableOpacity
+                    key={cat.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Sender category ${cat.name}`}
+                    onPress={() => setSenderCategoryId(active ? "" : cat.id)}
+                    style={{
+                      minHeight: 40,
+                      justifyContent: "center",
+                      paddingHorizontal: 12,
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: active ? colors.primary : glass.border,
+                      backgroundColor: active ? colors.primaryContainer : glass.surfaceElevated,
+                    }}>
+                    <Text style={{ color: active ? colors.onPrimaryContainer : colors.onSurface, fontWeight: "600" }}>
+                      {cat.name}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              {editingSenderRuleId && (
+                <View style={{ flex: 1 }}>
+                  <Button title="Cancel" variant="secondary" onPress={resetSenderForm} size="medium" fullWidth />
+                </View>
+              )}
+              <View style={{ flex: 2 }}>
+                <Button
+                  title={editingSenderRuleId ? "Update Sender Rule" : "Save Sender Rule"}
+                  onPress={handleSaveSenderRule}
+                  size="medium"
+                  fullWidth
+                />
+              </View>
+            </View>
+          </Card>
 
           {senderRules.length > 0 && (
             <>
@@ -127,20 +306,27 @@ export const LearnedRulesScreen: React.FC = () => {
               </Text>
               {senderRules.map((s) => (
                 <Card key={s.id} variant="default" style={{ padding: spacing.md }}>
-                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                     <View style={{ flex: 1 }}>
                       <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>
                         {s.normalizedSender}
                       </Text>
                       <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>
-                        Wallet: {walletName(s.walletId)} · {s.hitCount}×
+                        Wallet: {walletName(s.walletId)} · Category: {s.defaultCategoryId ? categoriesMap[s.defaultCategoryId]?.name || "—" : "Auto"} · {s.hitCount}×
                       </Text>
                     </View>
                     <TouchableOpacity
                       accessibilityRole="button"
+                      accessibilityLabel={`Edit sender rule ${s.normalizedSender}`}
+                      onPress={() => handleStartEditSenderRule(s)}
+                      style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
+                      <Ionicons name="pencil-outline" size={20} color={colors.primary} />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      accessibilityRole="button"
                       accessibilityLabel={`Delete sender rule ${s.normalizedSender}`}
                       onPress={() => handleDeleteSenderRule(s.id)}
-                      style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center" }}>
+                      style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
                       <Ionicons name="trash-outline" size={20} color={colors.error} />
                     </TouchableOpacity>
                   </View>

@@ -3,8 +3,9 @@ import { TextInput } from "react-native";
 
 import { WalletAccount, WalletType } from "../../../shared/types";
 import {
-  arabicToWesternDigits,
   formatMoneyInput,
+  normalizeNumericString,
+  parseMoneyInput,
   toMinorUnits,
 } from "../../../shared/utils";
 
@@ -82,12 +83,16 @@ export function useWalletEditorModal({
       newErrors.name = "Account name is required";
     }
 
-    const cleanedBalance = arabicToWesternDigits(formInitialBalance)
-      .trim()
-      .replace(/,/g, "");
-    if (cleanedBalance && isNaN(Number(cleanedBalance))) {
+    const rawBalanceTrimmed = formInitialBalance.trim();
+    const normalizedBalance = rawBalanceTrimmed
+      ? normalizeNumericString(rawBalanceTrimmed)
+      : "";
+    if (rawBalanceTrimmed && (!normalizedBalance || !Number.isFinite(Number(normalizedBalance)))) {
       newErrors.initialBalance = "Please enter a valid amount";
     }
+    const cleanedBalance = rawBalanceTrimmed
+      ? formatMoneyInput(parseMoneyInput(rawBalanceTrimmed))
+      : "";
 
     if (Object.keys(newErrors).length > 0) {
       setErrors(newErrors);

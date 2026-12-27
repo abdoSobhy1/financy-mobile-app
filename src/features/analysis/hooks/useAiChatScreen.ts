@@ -12,7 +12,7 @@ import type {
   Transaction,
   WalletAccount,
 } from "../../../shared/types";
-import { getActiveCurrency, parseTransactionDate } from "../../../shared/utils";
+import { getActiveCurrency, parseMoneyInput, parseTransactionDate } from "../../../shared/utils";
 import { useToast } from "../../../shared/ui";
 import { getAIConfigStatus } from "../../../infrastructure/ai/aiConfigService";
 import {
@@ -1644,7 +1644,7 @@ export function useAiChatScreen() {
 
   const handleSaveProposedActionEdit = useCallback(() => {
     if (!editingProposalTarget) return;
-    const numericAmount = parseFloat(proposalEditData.amount.replace(/,/g, ""));
+    const numericAmount = parseMoneyInput(proposalEditData.amount);
     if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
       showError("Enter a valid amount greater than 0.");
       return;

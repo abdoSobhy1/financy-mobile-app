@@ -6,6 +6,7 @@ import {
   type AIChatTurn,
 } from "../../../infrastructure/ai/aiService";
 import type { TransactionType } from "../../../shared/types";
+import { parseMoneyInput } from "../../../shared/utils";
 import type {
   AnalysisPeriodFilter,
   FinancialContextSnapshot,
@@ -441,7 +442,7 @@ export function normalizeProposedActions(
 
       const rawAmount =
         item.amount !== undefined && item.amount !== null
-          ? Number(item.amount)
+          ? parseMoneyInput(item.amount as any)
           : existing.amount;
       if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 100_000_000) {
         continue;
@@ -532,7 +533,7 @@ export function normalizeProposedActions(
       continue;
     }
 
-    const rawAmount = Number(item.amount);
+    const rawAmount = parseMoneyInput(item.amount as any);
     if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 100_000_000) {
       continue;
     }

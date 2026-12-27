@@ -9,6 +9,8 @@ import {
   learnFromUserCorrection,
   MerchantRule,
   SenderRule,
+  updateMerchantRule,
+  upsertSenderRule,
 } from "../../transactions/services/learningRulesService";
 import { walletService } from "../../wallets/services/walletService";
 import { WalletAccount } from "../../../shared/types";
@@ -21,8 +23,19 @@ export function useLearnedRulesScreen() {
   const [merchantRules, setMerchantRules] = useState<MerchantRule[]>([]);
   const [senderRules, setSenderRules] = useState<SenderRule[]>([]);
   const [wallets, setWallets] = useState<WalletAccount[]>([]);
+
+  // Merchant rule form (supports add + real edit + wallet selector)
+  const [editingMerchantRuleId, setEditingMerchantRuleId] = useState<string | null>(null);
   const [keywordInput, setKeywordInput] = useState("");
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>("");
+  const [selectedWalletId, setSelectedWalletId] = useState<string>("");
+
+  // Sender rule form (supports add + real edit)
+  const [editingSenderRuleId, setEditingSenderRuleId] = useState<string | null>(null);
+  const [senderInput, setSenderInput] = useState("");
+  const [senderWalletId, setSenderWalletId] = useState<string>("");
+  const [senderCategoryId, setSenderCategoryId] = useState<string>("");
+
   const [loading, setLoading] = useState(true);
 
   const loadRules = useCallback(async () => {
@@ -47,37 +60,115 @@ export function useLearnedRulesScreen() {
     loadRules();
   }, [loadRules]);
 
-  const handleAddRule = useCallback(async () => {
+  const resetMerchantForm = useCallback(() => {
+    setEditingMerchantRuleId(null);
+    setKeywordInput("");
+    setSelectedCategoryId("");
+    setSelectedWalletId("");
+  }, []);
+
+  const handleStartEditMerchantRule = useCallback((rule: MerchantRule) => {
+    setEditingMerchantRuleId(rule.id);
+    setKeywordInput(rule.displayKeyword);
+    setSelectedCategoryId(rule.categoryId || "");
+    setSelectedWalletId(rule.walletId || "");
+  }, []);
+
+  const handleSaveMerchantRule = useCallback(async () => {
     const trimmed = keywordInput.trim();
     if (trimmed.length < 2 || !selectedCategoryId) {
       showError("Enter a merchant keyword and select a category");
       return;
     }
     try {
-      await learnFromUserCorrection({
-        merchant: trimmed,
-        categoryId: selectedCategoryId,
-        source: "manual",
-      });
-      setKeywordInput("");
+      if (editingMerchantRuleId) {
+        await updateMerchantRule(editingMerchantRuleId, {
+          displayKeyword: trimmed,
+          categoryId: selectedCategoryId,
+          walletId: selectedWalletId || null,
+        });
+        showSuccess("Rule updated");
+      } else {
+        await learnFromUserCorrection({
+          merchant: trimmed,
+          categoryId: selectedCategoryId,
+          walletId: selectedWalletId || null,
+          source: "manual",
+        });
+        showSuccess("Rule saved");
+      }
+      resetMerchantForm();
       await loadRules();
-      showSuccess("Rule saved");
     } catch {
       showError("Could not save rule");
     }
-  }, [keywordInput, selectedCategoryId, loadRules, showError, showSuccess]);
+  }, [
+    editingMerchantRuleId,
+    keywordInput,
+    selectedCategoryId,
+    selectedWalletId,
+    resetMerchantForm,
+    loadRules,
+    showError,
+    showSuccess,
+  ]);
+
+  const resetSenderForm = useCallback(() => {
+    setEditingSenderRuleId(null);
+    setSenderInput("");
+    setSenderWalletId("");
+    setSenderCategoryId("");
+  }, []);
+
+  const handleStartEditSenderRule = useCallback((rule: SenderRule) => {
+    setEditingSenderRuleId(rule.id);
+    setSenderInput(rule.normalizedSender);
+    setSenderWalletId(rule.walletId || "");
+    setSenderCategoryId(rule.defaultCategoryId || "");
+  }, []);
+
+  const handleSaveSenderRule = useCallback(async () => {
+    const trimmed = senderInput.trim();
+    if (trimmed.length < 2 || (!senderWalletId && !senderCategoryId)) {
+      showError("Enter a bank/app sender and choose a wallet or default category");
+      return;
+    }
+    try {
+      await upsertSenderRule({
+        id: editingSenderRuleId || undefined,
+        sender: trimmed,
+        walletId: senderWalletId || null,
+        defaultCategoryId: senderCategoryId || null,
+      });
+      showSuccess(editingSenderRuleId ? "Sender rule updated" : "Sender rule saved");
+      resetSenderForm();
+      await loadRules();
+    } catch {
+      showError("Could not save sender rule");
+    }
+  }, [
+    editingSenderRuleId,
+    senderInput,
+    senderWalletId,
+    senderCategoryId,
+    resetSenderForm,
+    loadRules,
+    showError,
+    showSuccess,
+  ]);
 
   const handleDeleteMerchantRule = useCallback(
     async (id: string) => {
       try {
         await deleteMerchantRule(id);
         setMerchantRules((prev) => prev.filter((r) => r.id !== id));
+        if (editingMerchantRuleId === id) resetMerchantForm();
         showSuccess("Rule deleted");
       } catch {
         showError("Could not delete rule");
       }
     },
-    [showError, showSuccess],
+    [editingMerchantRuleId, resetMerchantForm, showError, showSuccess],
   );
 
   const handleDeleteSenderRule = useCallback(
@@ -85,12 +176,13 @@ export function useLearnedRulesScreen() {
       try {
         await deleteSenderRule(id);
         setSenderRules((prev) => prev.filter((r) => r.id !== id));
+        if (editingSenderRuleId === id) resetSenderForm();
         showSuccess("Sender rule deleted");
       } catch {
         showError("Could not delete sender rule");
       }
     },
-    [showError, showSuccess],
+    [editingSenderRuleId, resetSenderForm, showError, showSuccess],
   );
 
   const expenseCategories = Object.values(categoriesMap).filter(
@@ -103,13 +195,29 @@ export function useLearnedRulesScreen() {
     wallets,
     categoriesMap,
     expenseCategories,
+    editingMerchantRuleId,
     keywordInput,
     setKeywordInput,
     selectedCategoryId,
     setSelectedCategoryId,
-    loading,
-    handleAddRule,
+    selectedWalletId,
+    setSelectedWalletId,
+    resetMerchantForm,
+    handleStartEditMerchantRule,
+    handleAddRule: handleSaveMerchantRule,
+    handleSaveMerchantRule,
     handleDeleteMerchantRule,
+    editingSenderRuleId,
+    senderInput,
+    setSenderInput,
+    senderWalletId,
+    setSenderWalletId,
+    senderCategoryId,
+    setSenderCategoryId,
+    resetSenderForm,
+    handleStartEditSenderRule,
+    handleSaveSenderRule,
     handleDeleteSenderRule,
+    loading,
   };
 }

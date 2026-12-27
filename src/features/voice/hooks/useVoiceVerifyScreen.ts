@@ -6,10 +6,15 @@ import { TransactionStackParamList, ParsedTransaction } from "../../../shared/ty
 
 import {
   formatCurrency,
+  parseMoneyInput,
   parseTransactionDate,
   subtractMoney,
   sumMoney,
 } from "../../../shared/utils";
+import {
+  learnFromUserCorrection,
+  recordCapturePattern,
+} from "../../transactions/services/learningRulesService";
 import { useToast } from "../../../shared/ui";
 import { useSelector, useDispatch } from "react-redux";
 import { RootState, AppDispatch } from "../../../app/store";
@@ -245,6 +250,25 @@ export function useVoiceVerifyScreen() {
       for (const payload of preparedPayloads) {
         await dispatch(addTransaction(payload)).unwrap();
         savedCount += 1;
+        // Learn from confirmed voice / receipt transactions (C2), skipping category-name duplicates
+        const catName = (categoriesMap[payload.categoryId]?.name || "").trim().toLowerCase();
+        const cleanDesc = (payload.description || "").trim();
+        if (cleanDesc && cleanDesc.toLowerCase() !== catName) {
+          learnFromUserCorrection({
+            merchant: cleanDesc,
+            categoryId: payload.categoryId,
+            walletId: "default_cash",
+            source: "learned",
+          }).catch(() => {});
+        }
+        const amt = parseMoneyInput(payload.amount);
+        if (payload.type === "expense" && amt > 0) {
+          recordCapturePattern({
+            categoryId: payload.categoryId,
+            amount: amt,
+            date: payload.date,
+          }).catch(() => {});
+        }
       }
       showSuccess(`Saved ${savedCount} transaction${savedCount !== 1 ? "s" : ""}`);
       navigation.replace("TransactionList");
@@ -309,6 +333,16 @@ export function useVoiceVerifyScreen() {
         })
       ).unwrap();
 
+      const firstCatName = (categoriesMap[firstCatId]?.name || "").trim().toLowerCase();
+      if (merchant && merchant.toLowerCase() !== firstCatName) {
+        learnFromUserCorrection({
+          merchant,
+          categoryId: firstCatId,
+          walletId: "default_cash",
+          source: "learned",
+        }).catch(() => {});
+      }
+
       showSuccess(`Saved single transaction for ${formatCurrency(singleAmount)}`);
       navigation.replace("TransactionList");
     } catch (e: any) {
@@ -340,7 +374,7 @@ export function useVoiceVerifyScreen() {
 
   const saveEdit = () => {
     if (editingIndex === null) return;
-    const amountVal = parseFloat(editData.amount);
+    const amountVal = parseMoneyInput(editData.amount);
     const resolvedDescription = resolveDescription(editData.description, editData.categoryId);
 
     if (editingIndex >= parsedTransactions.length) {
@@ -348,7 +382,7 @@ export function useVoiceVerifyScreen() {
       setParsedTransactions((prev) => [
         ...prev,
         {
-          amount: isNaN(amountVal) ? 0 : amountVal,
+          amount: amountVal > 0 ? amountVal : 0,
           description: resolvedDescription || "New Item",
           categoryId: editData.categoryId,
           budgetId: editData.budgetId,
@@ -362,7 +396,7 @@ export function useVoiceVerifyScreen() {
       const updated = [...parsedTransactions];
       updated[editingIndex] = {
         ...updated[editingIndex],
-        amount: isNaN(amountVal) ? updated[editingIndex].amount : amountVal,
+        amount: amountVal > 0 ? amountVal : updated[editingIndex].amount,
         description: resolvedDescription,
         categoryId: editData.categoryId,
         type: editData.type,

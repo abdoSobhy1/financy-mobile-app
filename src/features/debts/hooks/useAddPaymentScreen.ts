@@ -8,7 +8,7 @@ import { RouteProp } from "@react-navigation/native";
 import { useToast } from "../../../shared/ui";
 import { AppDispatch, RootState } from "../../../app/store";
 import { makeDebtPayment } from "../store/debtsSlice";
-import { formatCurrency } from "../../../shared/utils";
+import { formatCurrency, parseMoneyInput } from "../../../shared/utils";
 
 import { useUnsavedChanges } from "../../../shared/hooks";
 import { DebtStackParamList } from "../../../shared/types";
@@ -64,7 +64,7 @@ export function useAddPaymentScreen() {
   // Auto-calculate principal/interest split
   useEffect(() => {
     if (paymentData.amount && !paymentData.principal && !paymentData.interest) {
-      const amount = Number(paymentData.amount);
+      const amount = parseMoneyInput(paymentData.amount);
       if (interestRate && amount > 0) {
         const monthlyRate = interestRate / 100 / 12;
         const interestPayment = currentBalance * monthlyRate;
@@ -86,19 +86,18 @@ export function useAddPaymentScreen() {
 
   const validatePayment = () => {
     const newErrors: Record<string, string> = {};
+    const parsedAmount = parseMoneyInput(paymentData.amount);
     if (!paymentData.amount.trim())
       newErrors.amount = "Payment amount is required";
-    else if (
-      isNaN(Number(paymentData.amount)) ||
-      Number(paymentData.amount) <= 0
-    )
+    else if (!Number.isFinite(parsedAmount) || parsedAmount <= 0)
       newErrors.amount = "Please enter a valid payment amount";
-    else if (Number(paymentData.amount) > currentBalance + 0.01)
+    else if (parsedAmount > currentBalance + 0.01)
       newErrors.amount = `Cannot exceed balance (${formatCurrency(currentBalance)})`;
 
-    const totalSplit =
-      Number(paymentData.principal || 0) + Number(paymentData.interest || 0);
-    if (Math.abs(totalSplit - Number(paymentData.amount)) > 0.01)
+    const parsedPrincipal = paymentData.principal ? parseMoneyInput(paymentData.principal) : 0;
+    const parsedInterest = paymentData.interest ? parseMoneyInput(paymentData.interest) : 0;
+    const totalSplit = parsedPrincipal + parsedInterest;
+    if (Math.abs(totalSplit - parsedAmount) > 0.01)
       newErrors.split = "Principal + Interest must equal payment amount";
 
     setErrors(newErrors);
@@ -109,15 +108,22 @@ export function useAddPaymentScreen() {
     if (!validatePayment()) return;
     setLoading(true);
     try {
+      const parsedAmount = parseMoneyInput(paymentData.amount);
+      const parsedPrincipal = paymentData.principal
+        ? parseMoneyInput(paymentData.principal)
+        : parsedAmount;
+      const parsedInterest = paymentData.interest
+        ? parseMoneyInput(paymentData.interest)
+        : 0;
       await dispatch(
         makeDebtPayment({
           debtId,
           paymentData: {
-            amount: Number(paymentData.amount),
+            amount: parsedAmount,
             date: new Date().toISOString(),
             paymentDate: new Date().toISOString(),
-            principal: Number(paymentData.principal || paymentData.amount),
-            interest: Number(paymentData.interest || 0),
+            principal: parsedPrincipal,
+            interest: parsedInterest,
             note: paymentData.note.trim() || undefined,
           },
         }),

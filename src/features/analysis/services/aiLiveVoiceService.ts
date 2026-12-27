@@ -10,6 +10,7 @@ import { authService } from "../../auth/services/authService";
 import { getAIConfig } from "../../../infrastructure/ai/aiConfigService";
 import { findMatchingBudgetForCategory } from "../../budgets/utils/budgetMatching";
 import type { TransactionType } from "../../../shared/types";
+import { parseMoneyInput } from "../../../shared/utils";
 import type { FinancialContextSnapshot } from "../model/financialContextBuilder";
 import {
   executeFinancialQuery,
@@ -469,7 +470,7 @@ export function resolveLiveProposal(
   };
 
   if (toolName === "proposeAddTransaction") {
-    const rawAmount = typeof args.amount === "number" ? args.amount : parseFloat(String(args.amount || ""));
+    const rawAmount = parseMoneyInput(args.amount as any);
     if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
       return { error: "Amount must be a positive number." };
     }
@@ -586,11 +587,7 @@ export function resolveLiveProposal(
 
   // proposeUpdateTransaction
   const nextAmountRaw =
-    args.amount !== undefined
-      ? typeof args.amount === "number"
-        ? args.amount
-        : parseFloat(String(args.amount))
-      : existing.amount;
+    args.amount !== undefined ? parseMoneyInput(args.amount as any) : existing.amount;
   const nextAmount =
     Number.isFinite(nextAmountRaw) && nextAmountRaw > 0
       ? Math.round(nextAmountRaw * 100) / 100

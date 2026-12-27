@@ -231,6 +231,134 @@ export async function deleteMerchantRule(id: string): Promise<void> {
   await database.runAsync("DELETE FROM merchant_rules WHERE id = ?", [id]);
 }
 
+export async function updateMerchantRule(
+  id: string,
+  updates: {
+    displayKeyword?: string;
+    categoryId?: string | null;
+    walletId?: string | null;
+  },
+): Promise<MerchantRule | null> {
+  await DatabaseManager.getInstance().init();
+  const database = DatabaseManager.getInstance().getDatabase();
+  const existing = (await database.getFirstAsync(
+    "SELECT * FROM merchant_rules WHERE id = ?",
+    [id],
+  )) as any;
+  if (!existing) return null;
+
+  let safeWalletId: string | null =
+    updates.walletId !== undefined ? updates.walletId : existing.wallet_id || null;
+  if (safeWalletId) {
+    const wRow = (await database.getFirstAsync(
+      "SELECT is_secret, archived, deleted FROM wallets WHERE id = ?",
+      [safeWalletId],
+    )) as { is_secret?: number; archived?: number; deleted?: number } | null;
+    if (wRow && (wRow.is_secret === 1 || wRow.archived === 1 || wRow.deleted === 1)) {
+      safeWalletId = null;
+    }
+  }
+
+  const nextDisplay =
+    updates.displayKeyword !== undefined && updates.displayKeyword.trim().length >= 2
+      ? updates.displayKeyword.trim()
+      : existing.display_keyword;
+  const nextNorm = normalizeMerchantKeyword(nextDisplay) || existing.normalized_keyword;
+  const nextCategoryId =
+    updates.categoryId !== undefined ? updates.categoryId : existing.category_id || null;
+  const now = Date.now();
+
+  await database.runAsync(
+    `UPDATE merchant_rules
+     SET normalized_keyword = ?, display_keyword = ?, category_id = ?, wallet_id = ?, last_used = ?, source = 'manual'
+     WHERE id = ?`,
+    [nextNorm, nextDisplay, nextCategoryId, safeWalletId, now, id],
+  );
+
+  return {
+    id,
+    normalizedKeyword: nextNorm,
+    displayKeyword: nextDisplay,
+    categoryId: nextCategoryId,
+    walletId: safeWalletId,
+    hitCount: Number(existing.hit_count || 1),
+    lastUsed: now,
+    source: "manual",
+  };
+}
+
+export async function upsertSenderRule(input: {
+  id?: string;
+  sender: string;
+  walletId?: string | null;
+  defaultCategoryId?: string | null;
+  now?: number;
+}): Promise<SenderRule | null> {
+  const normSender = normalizeSenderKey(input.sender);
+  if (normSender.length < 2) return null;
+
+  await DatabaseManager.getInstance().init();
+  const database = DatabaseManager.getInstance().getDatabase();
+  const now = input.now ?? Date.now();
+
+  let safeWalletId: string | null = input.walletId || null;
+  if (safeWalletId) {
+    const wRow = (await database.getFirstAsync(
+      "SELECT is_secret, archived, deleted FROM wallets WHERE id = ?",
+      [safeWalletId],
+    )) as { is_secret?: number; archived?: number; deleted?: number } | null;
+    if (wRow && (wRow.is_secret === 1 || wRow.archived === 1 || wRow.deleted === 1)) {
+      safeWalletId = null;
+    }
+  }
+
+  if (input.id) {
+    await database.runAsync(
+      `UPDATE sender_rules
+       SET normalized_sender = ?, wallet_id = ?, default_category_id = ?, updated_at = ?
+       WHERE id = ?`,
+      [normSender, safeWalletId, input.defaultCategoryId || null, now, input.id],
+    );
+    const updated = (await database.getFirstAsync(
+      "SELECT * FROM sender_rules WHERE id = ?",
+      [input.id],
+    )) as any;
+    if (updated) {
+      return {
+        id: updated.id,
+        normalizedSender: updated.normalized_sender,
+        walletId: updated.wallet_id || null,
+        defaultCategoryId: updated.default_category_id || null,
+        hitCount: Number(updated.hit_count || 1),
+        updatedAt: Number(updated.updated_at || now),
+      };
+    }
+  }
+
+  const id = generateId();
+  await database.runAsync(
+    `INSERT INTO sender_rules (id, normalized_sender, wallet_id, default_category_id, hit_count, updated_at)
+     VALUES (?, ?, ?, ?, 1, ?)
+     ON CONFLICT(normalized_sender) DO UPDATE SET
+       wallet_id = excluded.wallet_id,
+       default_category_id = excluded.default_category_id,
+       updated_at = excluded.updated_at`,
+    [id, normSender, safeWalletId, input.defaultCategoryId || null, now],
+  );
+  const saved = (await database.getFirstAsync(
+    "SELECT * FROM sender_rules WHERE normalized_sender = ?",
+    [normSender],
+  )) as any;
+  return {
+    id: saved?.id || id,
+    normalizedSender: normSender,
+    walletId: saved?.wallet_id || null,
+    defaultCategoryId: saved?.default_category_id || null,
+    hitCount: Number(saved?.hit_count || 1),
+    updatedAt: Number(saved?.updated_at || now),
+  };
+}
+
 export async function getAllSenderRules(): Promise<SenderRule[]> {
   await DatabaseManager.getInstance().init();
   const database = DatabaseManager.getInstance().getDatabase();
@@ -670,6 +798,57 @@ export function buildDedupeFingerprint(input: {
   };
 }
 
+/**
+ * Read-only deduplication check that does NOT burn the fingerprint before confirmation/save.
+ * Dismissing a low-confidence detection therefore allows re-delivery without losing the event.
+ */
+export async function inspectDedupeStatus(input: {
+  sender?: string;
+  reference?: string;
+  amount: number;
+  type: TransactionType;
+  merchant?: string;
+  timestampMs?: number;
+}): Promise<{ decision: "unique" | "exact_duplicate" | "possible_duplicate"; fingerprint: string }> {
+  await DatabaseManager.getInstance().init();
+  const database = DatabaseManager.getInstance().getDatabase();
+  const ts = input.timestampMs ?? Date.now();
+  const { fingerprint, amountMinor, merchantNorm } = buildDedupeFingerprint({
+    sender: input.sender,
+    reference: input.reference,
+    amount: input.amount,
+    type: input.type,
+    merchant: input.merchant,
+    timestampMs: ts,
+  });
+
+  const exactHit = (await database.getFirstAsync(
+    "SELECT fingerprint FROM capture_dedupe WHERE fingerprint = ?",
+    [fingerprint],
+  )) as { fingerprint?: string } | null;
+  if (exactHit && exactHit.fingerprint === fingerprint) {
+    return { decision: "exact_duplicate", fingerprint };
+  }
+
+  const dayAgo = ts - 24 * 60 * 60 * 1000;
+  const recentSame = (await database.getFirstAsync(
+    `SELECT fingerprint FROM capture_dedupe
+     WHERE amount_minor = ? AND merchant_norm = ? AND created_at >= ? AND fingerprint != ?
+     LIMIT 1`,
+    [amountMinor, merchantNorm, dayAgo, fingerprint],
+  )) as { fingerprint?: string } | null;
+
+  return {
+    decision: recentSame && typeof recentSame.fingerprint === "string" ? "possible_duplicate" : "unique",
+    fingerprint,
+  };
+}
+
+/**
+ * Atomic INSERT OR IGNORE deduplication check-and-record (zero SELECT-then-INSERT race).
+ * Call ONLY when confirming/saving a transaction (or explicitly committing a dedupe slot),
+ * so dismissed unconfirmed detections never prematurely burn the fingerprint.
+ */
 export async function checkAndRecordDedupe(input: {
   source: string;
   sender?: string;
@@ -693,25 +872,19 @@ export async function checkAndRecordDedupe(input: {
     timestampMs: ts,
   });
 
-  const exactHit = (await database.getFirstAsync(
-    "SELECT fingerprint FROM capture_dedupe WHERE fingerprint = ?",
-    [fingerprint],
-  )) as { fingerprint?: string } | null;
-  if (exactHit && exactHit.fingerprint === fingerprint) {
-    return { decision: "exact_duplicate", fingerprint };
-  }
-
-  // Check if same amount + same merchant appeared within last 24 hours (legitimate repeat -> flag possible_duplicate)
+  // Check if a different fingerprint with same amount + merchant appeared in the last 24h
+  // BEFORE inserting so legitimate same-amount repeats survive as `possible_duplicate`.
   const dayAgo = ts - 24 * 60 * 60 * 1000;
   const recentSame = (await database.getFirstAsync(
     `SELECT fingerprint FROM capture_dedupe
-     WHERE amount_minor = ? AND merchant_norm = ? AND created_at >= ?
+     WHERE amount_minor = ? AND merchant_norm = ? AND created_at >= ? AND fingerprint != ?
      LIMIT 1`,
-    [amountMinor, merchantNorm, dayAgo],
+    [amountMinor, merchantNorm, dayAgo, fingerprint],
   )) as { fingerprint?: string } | null;
   const isPossibleDup = Boolean(recentSame && typeof recentSame.fingerprint === "string");
 
-  await database.runAsync(
+  // Single atomic INSERT OR IGNORE — inspects `changes` directly to eliminate race conditions.
+  const insertRes: any = await database.runAsync(
     `INSERT OR IGNORE INTO capture_dedupe
       (fingerprint, source, transaction_id, proposal_id, amount_minor, merchant_norm, minute_bucket, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -726,12 +899,21 @@ export async function checkAndRecordDedupe(input: {
       ts,
     ],
   );
+  const insertedChanges = Number(insertRes?.changes ?? 0);
+  if (insertedChanges === 0) {
+    return { decision: "exact_duplicate", fingerprint };
+  }
 
   return {
     decision: isPossibleDup ? "possible_duplicate" : "unique",
     fingerprint,
   };
 }
+
+/**
+ * Alias for recording a confirmed/saved transaction fingerprint atomically.
+ */
+export const recordConfirmedDedupe = checkAndRecordDedupe;
 
 export async function enqueuePendingProposal(input: {
   source: string;

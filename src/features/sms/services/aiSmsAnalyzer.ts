@@ -17,6 +17,7 @@ import { findMatchingBudgetForCategory } from "../../budgets/utils/budgetMatchin
 import { generateStructuredAIResponse, isOnline } from "../../../infrastructure/ai/aiService";
 import { HIGH_QUOTA_BACKGROUND_MODELS } from "../../../infrastructure/ai/geminiQuotaService";
 import { redactFinancialText, wrapUntrustedData } from "../../../shared/utils";
+import { resolveWithLearnedRules } from "../../transactions/services/learningRulesService";
 import { SmsDetectorConfig, getCachedConfig } from "./smsConfigService";
 import {
   detectNonTransactionReason,
@@ -323,6 +324,7 @@ export function normalizeAiSmsOutput(
       categoryHint,
       accountId: sourceWalletId,
       toAccountId: txType === "transfer" ? destinationWalletId : undefined,
+      sender: input.sender,
       isAtmWithdrawal: isAtm,
       parsedByAI: true,
       date: input.referenceDate,
@@ -362,6 +364,9 @@ function runOfflineFallback(
       config,
       referenceDate,
     );
+    if (atmTransfer) {
+      atmTransfer.sender = input.sender;
+    }
     return {
       transaction: atmTransfer,
       analyzedByAI: false,
@@ -378,6 +383,10 @@ function runOfflineFallback(
     config,
     referenceDate,
   );
+
+  if (parsed) {
+    parsed.sender = input.sender;
+  }
 
   if (parsed && wallets.length > 0) {
     const walletHints = resolveSmsWallets(input.sender, input.body, wallets);
@@ -454,13 +463,49 @@ export async function analyzeSmsMessage(
   // Always run local deterministic parser first
   const localResult = runOfflineFallback(input, config, referenceDate);
 
+  // Apply on-device learned merchant & sender rules BEFORE any cloud AI call!
+  // If learned rules already resolve the category (and wallet), cloud AI must NOT fire.
+  if (localResult.transaction) {
+    try {
+      const entity = localResult.transaction.entityName?.trim();
+      const merchantLookup =
+        entity && !/^(?:إنستاباي|انستاباي|instapay)$/i.test(entity)
+          ? entity
+          : localResult.transaction.description || entity;
+      const ruleDecision = await resolveWithLearnedRules({
+        description: merchantLookup,
+        sender: input.sender,
+        isForeignCurrency: localResult.transaction.isForeignCurrency,
+        parsedCategoryId: localResult.transaction.categoryId,
+        parsedWalletId: localResult.transaction.accountId,
+        fromAiOnly: false,
+      });
+      if (ruleDecision.categoryId) {
+        localResult.transaction.categoryId = ruleDecision.categoryId;
+        if (localResult.transaction.type === "expense" && input.budgets && !localResult.transaction.budgetId) {
+          const matchedBudget = findMatchingBudgetForCategory(input.budgets, ruleDecision.categoryId);
+          if (matchedBudget) localResult.transaction.budgetId = matchedBudget.id;
+        }
+      }
+      if (ruleDecision.walletId) {
+        localResult.transaction.accountId = ruleDecision.walletId;
+      }
+      localResult.transaction.confidence = Math.max(
+        localResult.transaction.confidence || 0,
+        ruleDecision.confidence,
+      );
+    } catch {
+      // Non-fatal in minimal test environments where SQLite tables are not initialized
+    }
+  }
+
   // Cloud AI is opt-in ONLY (default false)
   const aiEnabled = config.aiAnalysisEnabled === true;
   if (!aiEnabled) {
     return localResult;
   }
 
-  // If local parser already achieved high confidence with category (or ATM transfer), skip cloud AI
+  // If local parser + learned rules already achieved category resolution (or ATM transfer), skip cloud AI
   if (
     localResult.transaction &&
     !localResult.transaction.isForeignCurrency &&

@@ -193,6 +193,7 @@ export interface ParsedTransaction {
   budgetId?: string;
   accountId?: string;
   toAccountId?: string; // destination wallet for proposed transfers (e.g. ATM -> Cash)
+  sender?: string; // SMS sender ID or app notification sender label for sender->wallet/category learning
   entityName?: string; // AI-recognized merchant / service / institution / recipient
   serviceType?: string; // AI-recognized service category (e.g. Supermarket, Telecom, ATM)
   parsedByAI?: boolean;
@@ -201,6 +202,8 @@ export interface ParsedTransaction {
   isForeignCurrency?: boolean;
   reference?: string;
   possibleDuplicate?: boolean;
+  autoSavedTransactionId?: string;
+  proposalId?: string;
   quantity?: number;
   unitPrice?: number;
 }

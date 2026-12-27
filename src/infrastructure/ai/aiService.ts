@@ -13,7 +13,7 @@ import { Image } from "react-native";
 import * as FileSystem from "expo-file-system/legacy";
 import NetInfo from "@react-native-community/netinfo";
 import { Category, ParsedTransaction, TransactionType } from "../../shared/types";
-import { normalizeMoney, sumMoney } from "../../shared/utils";
+import { normalizeMoney, parseMoneyInput, sumMoney } from "../../shared/utils";
 import { redactFinancialText, wrapUntrustedData } from "../../shared/utils/privacyRedactor";
 import { guessCategoryId } from "../../features/categories/utils/categoryDictionary";
 import { detectCategory } from "../../features/voice/services/voiceParser";
@@ -820,7 +820,7 @@ function buildOcrResultFromExtracted(
 
   const items: OcrReceiptItem[] = validExtractedItems.map((it) => {
     const qty = it.quantity && it.quantity > 0 ? it.quantity : 1;
-    const price = typeof it.price === "number" ? it.price : parseFloat(String(it.price));
+    const price = parseMoneyInput(it.price as any);
     const unitPrice =
       it.unitPrice || (qty > 1 && price > 0 ? normalizeMoney(price / qty) : undefined);
 
@@ -828,7 +828,7 @@ function buildOcrResultFromExtracted(
       id: `item_${Math.random().toString(36).substring(2, 9)}`,
       name: it.name.trim(),
       quantity: qty,
-      price: isNaN(price) ? 0 : normalizeMoney(price),
+      price: Number.isFinite(price) && price > 0 ? normalizeMoney(price) : 0,
       unitPrice,
       categoryId: detectCategory(it.name, categories),
       selected: true,
@@ -946,19 +946,13 @@ const EASTERN_ARABIC_DIGITS: Record<string, string> = {
   "٩": "9",
 };
 
-function parseLocalizedAmount(raw: unknown): number {
+export function parseLocalizedAmount(raw: unknown): number {
   if (typeof raw === "number") {
     return Number.isFinite(raw) && raw > 0 ? normalizeMoney(raw) : 0;
   }
   if (typeof raw !== "string") return 0;
-  const normalized = raw
-    .replace(/[٠-٩]/g, (d) => EASTERN_ARABIC_DIGITS[d] ?? d)
-    .replace(/,/g, "")
-    .trim();
-  const match = normalized.match(/\d+(?:\.\d+)?/);
-  if (!match) return 0;
-  const parsed = parseFloat(match[0]);
-  return Number.isFinite(parsed) && parsed > 0 ? normalizeMoney(parsed) : 0;
+  const parsed = parseMoneyInput(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
 function normalizeCategoryLookup(value: unknown): string {

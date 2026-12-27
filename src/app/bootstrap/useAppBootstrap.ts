@@ -49,9 +49,12 @@ import { fetchSettings } from "../../features/settings/store/settingsSlice";
 import {
   clearSmsTransaction,
   retrieveSmsTransaction,
+  registerSmsActionCategory,
+  SMS_ACTION_UNDO,
   smsService,
   getSmsDetectionEnabled,
 } from "../../features/sms/services/smsService";
+import { db } from "../../infrastructure/database/repositories";
 import { subscribeSmsConfig } from "../../features/sms/services/smsConfigService";
 import NotificationService from "../../infrastructure/notifications/notificationService";
 import { getDateRangeForBillingPeriod } from "../../shared/utils";
@@ -161,6 +164,7 @@ export function useAppBootstrap() {
 
       // SMS Detection listener (Android only — checks already-granted permission only, NEVER prompts during bootstrap!)
       if (Platform.OS === "android") {
+        registerSmsActionCategory().catch(() => {});
         (async () => {
           if (!(await getSmsDetectionEnabled())) return;
           const hasPerms = await smsService.hasPermissions();
@@ -321,6 +325,30 @@ export function useAppBootstrap() {
             });
           });
         }
+        return;
+      }
+
+      // Auto-saved SMS / App notification actions ("Undo" or "Change Category")
+      if (data?.type === "sms-autosave" && data?.transactionId) {
+        const txId = String(data.transactionId);
+        const payloadNotifId = data?.smsNotifId ? String(data.smsNotifId) : null;
+        if (response.actionIdentifier === SMS_ACTION_UNDO) {
+          await db.transactions.deleteTransaction(txId).catch(() => {});
+          if (payloadNotifId) await clearSmsTransaction(payloadNotifId);
+          store.dispatch(invalidateTransactions());
+          return;
+        }
+        const savedTx = await db.transactions.getTransactionById(txId).catch(() => null);
+        if (!savedTx) return;
+        navigateWhenReady(() => {
+          (navigationRef as any).navigate("Main", {
+            screen: "Transactions",
+            params: {
+              screen: "AddTransaction",
+              params: { editTransaction: savedTx },
+            },
+          });
+        });
         return;
       }
 

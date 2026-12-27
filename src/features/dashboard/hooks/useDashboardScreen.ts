@@ -37,6 +37,20 @@ import {
   getSelectedVoiceName,
 } from "../../analysis/services/aiVoiceService";
 import { OverspentBudgetAlert, QuickAddSlot } from "../model/dashboardMetrics";
+import {
+  learnFromUserCorrection,
+  listPendingProposals,
+  PendingProposal,
+  recordConfirmedDedupe,
+  resolvePendingProposal,
+} from "../../transactions/services/learningRulesService";
+import {
+  computeDailyProactiveInsight,
+  dismissInsightForever,
+  ProactiveInsight,
+  ProactiveInsightType,
+} from "../../analysis/services/proactiveInsightService";
+import { db } from "../../../infrastructure/database/repositories";
 
 type DashboardNavigationProp = StackNavigationProp<any, "Dashboard">;
 
@@ -110,6 +124,8 @@ export function useDashboardScreen() {
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [showAddWalletModal, setShowAddWalletModal] = useState(false);
   const [showScanModal, setShowScanModal] = useState(false);
+  const [pendingProposals, setPendingProposals] = useState<PendingProposal[]>([]);
+  const [dailyInsight, setDailyInsight] = useState<ProactiveInsight | null>(null);
 
   useEffect(() => {
     if (route.params?.openScanReceipt) {
@@ -309,6 +325,16 @@ export function useDashboardScreen() {
             force,
           }),
         );
+
+        // Refresh Review Inbox proposals (C1) and daily proactive insight (C3)
+        listPendingProposals()
+          .then((items) => setPendingProposals(items))
+          .catch(() => {});
+        computeDailyProactiveInsight()
+          .then((insight) => {
+            if (insight) setDailyInsight(insight);
+          })
+          .catch(() => {});
       } catch (error) {
         console.error("Failed to load dashboard aggregates:", error);
       }
@@ -584,6 +610,92 @@ export function useDashboardScreen() {
     await loadDashboardAggregates(true);
   }, [dispatch, loadDashboardAggregates]);
 
+  const handleReviewProposal = useCallback(
+    (proposal: PendingProposal) => {
+      navigation.navigate("AddTransaction", {
+        prefilledData: {
+          amount: proposal.amount,
+          type: proposal.type,
+          description: proposal.description,
+          categoryId: proposal.categoryId || undefined,
+          accountId: proposal.walletId || undefined,
+          toAccountId: proposal.toAccountId || undefined,
+          currency: proposal.currency,
+          isForeignCurrency: Boolean(proposal.foreignCurrency),
+          possibleDuplicate: proposal.possibleDuplicate,
+          proposalId: proposal.id,
+          date: new Date(proposal.date),
+          confidence: proposal.confidence,
+          rawText: "",
+        },
+      });
+    },
+    [navigation],
+  );
+
+  const handleApproveProposal = useCallback(
+    async (proposal: PendingProposal) => {
+      if (proposal.type !== "transfer" && !proposal.categoryId) {
+        handleReviewProposal(proposal);
+        return;
+      }
+      try {
+        const created = await db.transactions.createTransaction({
+          amount: proposal.amount,
+          type: proposal.type,
+          categoryId: proposal.type === "transfer" ? undefined : proposal.categoryId || undefined,
+          accountId: proposal.walletId || "default_cash",
+          toAccountId: proposal.type === "transfer" ? proposal.toAccountId || undefined : undefined,
+          description: proposal.description,
+          note: `Approved from ${proposal.source} inbox`,
+          date: proposal.date,
+          updatedAt: Date.now(),
+        });
+        await resolvePendingProposal(proposal.id, "approved");
+        await recordConfirmedDedupe({
+          source: proposal.source,
+          amount: proposal.amount,
+          type: proposal.type,
+          merchant: proposal.description,
+          timestampMs: proposal.createdAt || Date.now(),
+          transactionId: created.id,
+          proposalId: proposal.id,
+        }).catch(() => {});
+        if (proposal.categoryId && proposal.description) {
+          learnFromUserCorrection({
+            merchant: proposal.description,
+            categoryId: proposal.categoryId,
+            walletId: proposal.walletId || "default_cash",
+            source: "learned",
+          }).catch(() => {});
+        }
+        setPendingProposals((prev) => prev.filter((p) => p.id !== proposal.id));
+        dispatch(invalidateTransactions());
+        showSuccess("Transaction approved and saved");
+      } catch {
+        showError("Could not approve transaction");
+      }
+    },
+    [dispatch, handleReviewProposal, showError, showSuccess],
+  );
+
+  const handleDismissProposal = useCallback(
+    async (proposalId: string) => {
+      try {
+        await resolvePendingProposal(proposalId, "dismissed");
+        setPendingProposals((prev) => prev.filter((p) => p.id !== proposalId));
+      } catch {
+        showError("Could not dismiss proposal");
+      }
+    },
+    [showError],
+  );
+
+  const handleDismissDailyInsight = useCallback(async (type: ProactiveInsightType) => {
+    setDailyInsight(null);
+    await dismissInsightForever(type).catch(() => {});
+  }, []);
+
   const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
   return {
@@ -617,6 +729,12 @@ export function useDashboardScreen() {
     setShowAddWalletModal,
     showScanModal,
     setShowScanModal,
+    pendingProposals,
+    dailyInsight,
+    handleApproveProposal,
+    handleReviewProposal,
+    handleDismissProposal,
+    handleDismissDailyInsight,
     fromWalletId,
     toWalletId,
     toggleHideBalances,
