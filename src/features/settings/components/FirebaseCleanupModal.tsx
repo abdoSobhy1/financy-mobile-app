@@ -20,15 +20,13 @@ export const FirebaseCleanupModal: React.FC<FirebaseCleanupModalProps> = ({
     isCleaning,
     lastReport,
     analyzeFirebaseData,
-    performQuickCleanup,
-    performFullCleanup,
   } = useFirebaseCleanupModal();
   const { colors, typography, spacing, radius } = useAppTheme();
 
   if (!visible) return null;
 
   return (
-    <Modal visible={visible} onClose={onClose} title="Firebase Data Cleanup">
+    <Modal visible={visible} onClose={onClose} title="Cloud Diagnostics">
       {/* unslop-anything-ignore unvirtualized-list -- bounded Firestore collection summary and max 3 errors */}
       <ScrollView
         style={{ paddingHorizontal: spacing.lg }}
@@ -38,9 +36,8 @@ export const FirebaseCleanupModal: React.FC<FirebaseCleanupModalProps> = ({
             typography.bodyMedium,
             { color: colors.onSurfaceVariant, marginBottom: spacing.lg },
           ]}>
-          Clean up your Firebase data by removing duplicates, unused fields, and
-          orphaned records. This can help reduce storage costs and improve sync
-          performance.
+          Inspect your cloud data for duplicates, unused fields, and orphaned
+          records. This is a read-only analysis: nothing is modified or deleted.
         </Text>
 
         <View style={{ marginBottom: spacing.lg }}>
@@ -65,11 +62,11 @@ export const FirebaseCleanupModal: React.FC<FirebaseCleanupModalProps> = ({
 
         <View style={{ marginBottom: spacing.lg }}>
           <Button
-            title="Quick Cleanup"
-            variant="primary"
-            onPress={performQuickCleanup}
-            disabled={isAnalyzing || isCleaning}
-            icon="brush"
+            title="Cloud Cleanup (Disabled for Safety)"
+            variant="secondary"
+            onPress={() => {}}
+            disabled={true}
+            icon="shield-checkmark"
             iconPosition="left"
             style={{ marginBottom: spacing.xs }}
           />
@@ -78,27 +75,7 @@ export const FirebaseCleanupModal: React.FC<FirebaseCleanupModalProps> = ({
               typography.label,
               { color: colors.onSurfaceVariant, marginLeft: spacing.sm },
             ]}>
-            Remove unused fields and optimize field names. Safe and reversible.
-          </Text>
-        </View>
-
-        <View style={{ marginBottom: spacing.lg }}>
-          <Button
-            title="Full Cleanup"
-            variant="danger"
-            onPress={performFullCleanup}
-            disabled={isAnalyzing || isCleaning}
-            icon="trash"
-            iconPosition="left"
-            style={{ marginBottom: spacing.xs }}
-          />
-          <Text
-            style={[
-              typography.label,
-              { color: colors.onSurfaceVariant, marginLeft: spacing.sm },
-            ]}>
-            Remove duplicates, orphaned records, and unused fields. This cannot
-            be undone.
+            Destructive cloud cleanup actions are disabled until rewritten against the nested sync document schema with dry-run preview.
           </Text>
         </View>
 

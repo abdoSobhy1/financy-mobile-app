@@ -222,6 +222,13 @@ export class FirebaseCleanup {
    * Main cleanup function - analyzes and cleans Firebase data
    */
   async cleanupFirebaseData(options: CleanupOptions = {}): Promise<CleanupReport> {
+    // SAFETY: mutations are disabled until the cleanup is rewritten against the nested
+    // { data: {...} } sync document schema with a correct field allowlist. Only dry-run is allowed.
+    if (options.dryRun !== true) {
+      throw new Error(
+        "Cloud cleanup mutations are disabled: only dryRun analysis is permitted until the cleanup is rewritten for the nested { data: {...} } schema.",
+      );
+    }
     const report: CleanupReport = {
       totalDocuments: 0,
       duplicatesRemoved: 0,
@@ -697,22 +704,21 @@ export class FirebaseCleanup {
   }
 
   /**
-   * Perform quick cleanup - removes unused fields and optimizes field names
+   * Perform quick cleanup - DISABLED until rewritten for nested { data: { ... } } schema with dry-run preview.
    */
   async quickCleanup(): Promise<CleanupReport> {
-    return this.cleanupFirebaseData({ removeUnusedFields: true, optimizeFieldNames: true });
+    throw new Error(
+      "Cloud cleanup mutations are disabled until rewritten for the nested { data: { ... } } sync schema with dry-run preview.",
+    );
   }
 
   /**
-   * Perform full cleanup - removes duplicates, orphaned records, and unused fields
+   * Perform full cleanup - DISABLED until rewritten for nested { data: { ... } } schema with dry-run preview.
    */
   async fullCleanup(): Promise<CleanupReport> {
-    return this.cleanupFirebaseData({
-      removeDuplicates: true,
-      cleanupOrphanedRecords: true,
-      removeUnusedFields: true,
-      optimizeFieldNames: true,
-    });
+    throw new Error(
+      "Full Cleanup is disabled until rewritten for the nested { data: { ... } } sync schema with dry-run preview.",
+    );
   }
 }
 

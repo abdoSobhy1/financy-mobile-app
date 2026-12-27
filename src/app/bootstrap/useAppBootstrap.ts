@@ -37,6 +37,7 @@ import {
 } from "../../features/transactions/store/transactionsSlice";
 import { walletService } from "../../features/wallets/services/walletService";
 import { syncWidgetSnapshot } from "../../features/wallets/services/widgetDataService";
+import { parseAndValidateFinancyDeepLink } from "./deepLinkValidator";
 import { parseSharedText, processSharedImage } from "../../features/transactions/services/shareIntakeService";
 import {
   offlineFirstSync,
@@ -379,63 +380,61 @@ export function useAppBootstrap() {
       if (!mounted) return;
 
       if (payload.kind === "deeplink" && typeof payload.url === "string") {
-        try {
-          const parsedUrl = new URL(payload.url);
-          const host = (parsedUrl.hostname || "").toLowerCase();
-          const walletParam = parsedUrl.searchParams.get("wallet") || undefined;
-          const categoryParam = parsedUrl.searchParams.get("categoryId") || undefined;
-          const amountParamRaw = parsedUrl.searchParams.get("amount");
-          const amountNum = amountParamRaw ? Number(amountParamRaw) : NaN;
-          const hasAmount = Number.isFinite(amountNum) && amountNum > 0;
-          const createCashParam = parsedUrl.searchParams.get("createCash") === "true";
+        const state = store.getState() as any;
+        const cats = Object.values(state.categories?.items || {}) as any[];
+        const wallets = await walletService.getWallets().catch(() => walletService.getCachedWallets());
+        const validated = parseAndValidateFinancyDeepLink(payload.url, {
+          wallets,
+          categories: cats,
+        });
+        if (!validated) return;
 
-          if (host === "quick-add") {
-            navigateWhenReady(() => {
-              (navigationRef as any).navigate("Main", {
-                screen: "Transactions",
+        if (validated.route === "quick-add") {
+          navigateWhenReady(() => {
+            (navigationRef as any).navigate("Main", {
+              screen: "Transactions",
+              params: {
+                screen: "AddTransaction",
                 params: {
-                  screen: "AddTransaction",
-                  params: {
-                    initialWalletId: walletParam || "cash",
-                    categoryId: categoryParam,
-                    prefilledData: hasAmount
-                      ? { amount: amountNum, type: "expense" }
+                  initialWalletId: validated.walletId,
+                  categoryId: validated.categoryId,
+                  prefilledData:
+                    validated.amount !== undefined
+                      ? { amount: validated.amount, type: "expense" }
                       : undefined,
-                    focusAmount: !hasAmount,
-                  },
+                  focusAmount: validated.focusAmount,
+                  focusCategory: validated.focusCategory,
                 },
-              });
+              },
             });
-          } else if (host === "voice-capture") {
-            navigateWhenReady(() => {
-              (navigationRef as any).navigate("Main", {
-                screen: "Transactions",
-                params: {
-                  screen: "VoiceInput",
-                  params: { autoStart: true },
-                },
-              });
+          });
+        } else if (validated.route === "voice-capture") {
+          navigateWhenReady(() => {
+            (navigationRef as any).navigate("Main", {
+              screen: "Transactions",
+              params: {
+                screen: "VoiceInput",
+                params: { autoStart: validated.autoStart },
+              },
             });
-          } else if (host === "scan-receipt") {
-            navigateWhenReady(() => {
-              (navigationRef as any).navigate("Main", {
-                screen: "Transactions",
-                params: {
-                  screen: "Dashboard",
-                  params: { openScanReceipt: true },
-                },
-              });
+          });
+        } else if (validated.route === "scan-receipt") {
+          navigateWhenReady(() => {
+            (navigationRef as any).navigate("Main", {
+              screen: "Transactions",
+              params: {
+                screen: "Dashboard",
+                params: { openScanReceipt: true },
+              },
             });
-          } else if (host === "wallets") {
-            navigateWhenReady(() => {
-              (navigationRef as any).navigate("Settings", {
-                screen: "WalletManagement",
-                params: createCashParam ? { createCash: true } : undefined,
-              });
+          });
+        } else if (validated.route === "wallets") {
+          navigateWhenReady(() => {
+            (navigationRef as any).navigate("Settings", {
+              screen: "WalletManagement",
+              params: validated.createCash ? { createCash: true } : undefined,
             });
-          }
-        } catch {
-          // Ignore malformed deep link URL
+          });
         }
         return;
       }

@@ -81,15 +81,20 @@ function withFinancyNative(config) {
     if (mainActivity) {
       if (!mainActivity["intent-filter"]) mainActivity["intent-filter"] = [];
 
-      const hasFinancyScheme = mainActivity["intent-filter"].some((f) =>
+      const existingFinancyFilter = mainActivity["intent-filter"].find((f) =>
         f.data?.some((d) => d.$?.["android:scheme"] === "financy"),
       );
-      if (!hasFinancyScheme) {
+      if (existingFinancyFilter) {
+        if (Array.isArray(existingFinancyFilter.category)) {
+          existingFinancyFilter.category = existingFinancyFilter.category.filter(
+            (c) => c.$?.["android:name"] !== "android.intent.category.BROWSABLE",
+          );
+        }
+      } else {
         mainActivity["intent-filter"].push({
           action: [{ $: { "android:name": "android.intent.action.VIEW" } }],
           category: [
             { $: { "android:name": "android.intent.category.DEFAULT" } },
-            { $: { "android:name": "android.intent.category.BROWSABLE" } },
           ],
           data: [{ $: { "android:scheme": "financy" } }],
         });
