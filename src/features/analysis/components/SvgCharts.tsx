@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useId, useMemo } from "react";
 import { View, Text, StyleSheet } from "react-native";
 import Svg, {
   Circle,
@@ -37,6 +37,8 @@ export const SvgLineChart: React.FC<SvgLineChartProps> = ({
   gridColor = "rgba(255,255,255,0.12)",
   primaryColor = "#6C5CE7",
 }) => {
+  const rawGradientId = useId();
+  const areaGradientId = `financyLineArea_${rawGradientId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const padLeft = 42;
   const padRight = 16;
   const padTop = 18;
@@ -75,7 +77,7 @@ export const SvgLineChart: React.FC<SvgLineChartProps> = ({
   return (
     <Svg width={width} height={height}>
       <Defs>
-        <LinearGradient id="financyLineArea" x1="0" y1="0" x2="0" y2="1">
+        <LinearGradient id={areaGradientId} x1="0" y1="0" x2="0" y2="1">
           <Stop offset="0%" stopColor={primaryColor} stopOpacity="0.28" />
           <Stop offset="100%" stopColor={primaryColor} stopOpacity="0.02" />
         </LinearGradient>
@@ -129,7 +131,7 @@ export const SvgLineChart: React.FC<SvgLineChartProps> = ({
 
         return (
           <G key={`ds-${dsIdx}`}>
-            {areaPath ? <Path d={areaPath} fill="url(#financyLineArea)" /> : null}
+            {areaPath ? <Path d={areaPath} fill={`url(#${areaGradientId})`} /> : null}
             <Path
               d={linePath}
               fill="none"
@@ -190,6 +192,8 @@ export const SvgBarChart: React.FC<SvgBarChartProps> = ({
   labelColor = "rgba(255,255,255,0.68)",
   gridColor = "rgba(255,255,255,0.12)",
 }) => {
+  const rawGradientId = useId();
+  const areaGradientId = `financyLineArea_${rawGradientId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const padLeft = 42;
   const padRight = 14;
   const padTop = 16;
@@ -241,20 +245,22 @@ export const SvgBarChart: React.FC<SvgBarChartProps> = ({
 
       {values.map((raw, idx) => {
         const val = Number.isFinite(raw) ? Math.max(0, raw) : 0;
-        const h = (val / maxVal) * plotH;
+        const barH = val > 0 ? Math.max(2, (val / maxVal) * plotH) : 0;
         const x = padLeft + idx * slotW + (slotW - barW) / 2;
-        const y = padTop + plotH - h;
+        const y = padTop + plotH - barH;
         const lbl = labels[idx] || "";
         return (
           <G key={`bar-${idx}`}>
-            <Rect
-              x={x}
-              y={y}
-              width={barW}
-              height={Math.max(2, h)}
-              rx={6}
-              fill={barColor}
-            />
+            {barH > 0 ? (
+              <Rect
+                x={x}
+                y={y}
+                width={barW}
+                height={barH}
+                rx={6}
+                fill={barColor}
+              />
+            ) : null}
             <SvgText
               x={x + barW / 2}
               y={height - 14}

@@ -44,7 +44,12 @@ export const addBudget = createAsyncThunk("budgets/addBudget", async (budgetData
     categoryId: budgetData.categoryId,
     syncUpdatedAt: Date.now(),
   };
-  return await db.budgets.createBudget(budget);
+  const created = await db.budgets.createBudget(budget);
+  try {
+    const { scheduleWidgetSnapshotRefresh } = require("../../wallets/services/widgetDataService");
+    scheduleWidgetSnapshotRefresh();
+  } catch {}
+  return created;
 });
 
 export const updateBudget = createAsyncThunk("budgets/updateBudget", async ({ id, updates }: { id: string; updates: Partial<BudgetFormData> }) => {
@@ -70,11 +75,19 @@ export const updateBudget = createAsyncThunk("budgets/updateBudget", async ({ id
   }
 
   await db.budgets.updateBudget(id, budgetUpdates);
+  try {
+    const { scheduleWidgetSnapshotRefresh } = require("../../wallets/services/widgetDataService");
+    scheduleWidgetSnapshotRefresh();
+  } catch {}
   return await db.budgets.getBudgetById(id);
 });
 
 export const deleteBudget = createAsyncThunk("budgets/deleteBudget", async (id: string) => {
   await db.budgets.deleteBudget(id);
+  try {
+    const { scheduleWidgetSnapshotRefresh } = require("../../wallets/services/widgetDataService");
+    scheduleWidgetSnapshotRefresh();
+  } catch {}
   return id;
 });
 

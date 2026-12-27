@@ -37,7 +37,7 @@ export function useLearnedRulesScreen() {
       setSenderRules(sRules);
       setWallets(allWallets.filter((w) => !w.deleted && !w.archived && !w.isSecret));
     } catch {
-      showError("تعذر تحميل القواعد المتعلمة");
+      showError("Could not load learned rules");
     } finally {
       setLoading(false);
     }
@@ -50,7 +50,7 @@ export function useLearnedRulesScreen() {
   const handleAddRule = useCallback(async () => {
     const trimmed = keywordInput.trim();
     if (trimmed.length < 2 || !selectedCategoryId) {
-      showError("اكتب اسم التاجر واختر التصنيف");
+      showError("Enter a merchant keyword and select a category");
       return;
     }
     try {
@@ -61,9 +61,9 @@ export function useLearnedRulesScreen() {
       });
       setKeywordInput("");
       await loadRules();
-      showSuccess("تم حفظ القاعدة بنجاح");
+      showSuccess("Rule saved");
     } catch {
-      showError("تعذر حفظ القاعدة");
+      showError("Could not save rule");
     }
   }, [keywordInput, selectedCategoryId, loadRules, showError, showSuccess]);
 
@@ -72,9 +72,9 @@ export function useLearnedRulesScreen() {
       try {
         await deleteMerchantRule(id);
         setMerchantRules((prev) => prev.filter((r) => r.id !== id));
-        showSuccess("تم حذف القاعدة");
+        showSuccess("Rule deleted");
       } catch {
-        showError("تعذر حذف القاعدة");
+        showError("Could not delete rule");
       }
     },
     [showError, showSuccess],
@@ -85,9 +85,9 @@ export function useLearnedRulesScreen() {
       try {
         await deleteSenderRule(id);
         setSenderRules((prev) => prev.filter((r) => r.id !== id));
-        showSuccess("تم حذف قاعدة المرسل");
+        showSuccess("Sender rule deleted");
       } catch {
-        showError("تعذر حذف قاعدة المرسل");
+        showError("Could not delete sender rule");
       }
     },
     [showError, showSuccess],

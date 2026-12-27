@@ -136,6 +136,9 @@ export function useWalletManagementScreen() {
           isSecret: values.isSecret,
           initialBalance: editingWallet.initialBalance || 0,
         });
+        dispatch(invalidateTransactions());
+        const { scheduleWidgetSnapshotRefresh } = require("../services/widgetDataService");
+        scheduleWidgetSnapshotRefresh();
         await loadWallets();
         setShowEditorModal(false);
         showSuccess(`Reconciled and updated "${values.name.trim()}"`);
@@ -149,6 +152,8 @@ export function useWalletManagementScreen() {
           isSecret: values.isSecret,
         });
         dispatch(invalidateTransactions());
+        const { scheduleWidgetSnapshotRefresh } = require("../services/widgetDataService");
+        scheduleWidgetSnapshotRefresh();
         await loadWallets();
         setShowEditorModal(false);
         showSuccess(`Created "${values.name.trim()}"`);
@@ -180,6 +185,9 @@ export function useWalletManagementScreen() {
             text: "Archive",
             onPress: async () => {
               await walletService.archiveWallet(wallet.id);
+              dispatch(invalidateTransactions());
+              const { scheduleWidgetSnapshotRefresh } = require("../services/widgetDataService");
+              scheduleWidgetSnapshotRefresh();
               await loadWallets();
               showSuccess(`Archived "${wallet.name}"`);
             },
@@ -190,6 +198,9 @@ export function useWalletManagementScreen() {
             onPress: async () => {
               const { db } = require("../../../infrastructure/database/repositories");
               await db.wallets.hardDeleteWallet(wallet.id);
+              dispatch(invalidateTransactions());
+              const { scheduleWidgetSnapshotRefresh } = require("../services/widgetDataService");
+              scheduleWidgetSnapshotRefresh();
               await loadWallets();
               showSuccess(`Permanently deleted "${wallet.name}"`);
             },
@@ -206,6 +217,9 @@ export function useWalletManagementScreen() {
             text: "Archive",
             onPress: async () => {
               await walletService.archiveWallet(wallet.id);
+              dispatch(invalidateTransactions());
+              const { scheduleWidgetSnapshotRefresh } = require("../services/widgetDataService");
+              scheduleWidgetSnapshotRefresh();
               await loadWallets();
               showSuccess(`Archived "${wallet.name}"`);
             },
@@ -242,6 +256,9 @@ export function useWalletManagementScreen() {
   };
   const handleUnarchiveWallet = async (wallet: WalletAccount) => {
     await walletService.unarchiveWallet(wallet.id);
+    dispatch(invalidateTransactions());
+    const { scheduleWidgetSnapshotRefresh } = require("../services/widgetDataService");
+    scheduleWidgetSnapshotRefresh();
     await loadWallets();
     showSuccess(`Unarchived "${wallet.name}"`);
   };

@@ -37,7 +37,7 @@ function stripConsoleInRelease() {
 }
 
 module.exports = function (api) {
-  api.cache(true);
+  api.cache.using(() => process.env.NODE_ENV || "development");
   const isProd = process.env.NODE_ENV === "production";
   return {
     presets: ["babel-preset-expo"],

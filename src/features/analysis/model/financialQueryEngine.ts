@@ -109,7 +109,6 @@ function getEligibleTransactions(
     }
     if (
       !dataset.includeSecretVaults &&
-      !tx.budgetId &&
       isSecretTransaction(tx, secretWalletIds)
     ) {
       return false;

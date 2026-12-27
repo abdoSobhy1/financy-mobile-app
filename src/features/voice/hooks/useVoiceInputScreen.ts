@@ -143,11 +143,14 @@ export function useVoiceInputScreen() {
             "",
         }));
 
-        // High-confidence multi/single cash voice expenses log instantly without a verify screen (with Undo)
+        // High-confidence cash voice expenses log instantly without a verify screen (with Undo)
+        const cashWallet = findPrimaryCashWallet(walletService.getCachedWallets());
         const allInstantCashReady =
+          Boolean(cashWallet) &&
           existingTransactions.length === 0 &&
           normalizedParsed.every(
             (tx) =>
+              tx.type === "expense" &&
               tx.confidence >= 0.9 &&
               !tx.isForeignCurrency &&
               typeof tx.amount === "number" &&
@@ -155,20 +158,19 @@ export function useVoiceInputScreen() {
               Boolean(tx.categoryId),
           );
 
-        if (allInstantCashReady) {
-          const cashWallet = findPrimaryCashWallet(walletService.getCachedWallets());
-          const targetWalletId = cashWallet?.id || "default_cash";
+        if (allInstantCashReady && cashWallet) {
+          const targetWalletId = cashWallet.id;
           Promise.all(
             normalizedParsed.map((tx) =>
               dispatch(
                 addTransaction({
                   amount: formatMoneyInput(tx.amount!),
-                  type: tx.type === "income" ? "income" : "expense",
+                  type: "expense",
                   categoryId: tx.categoryId!,
                   budgetId: tx.budgetId,
                   accountId: targetWalletId,
-                  description: tx.description || "عملية صوتية",
-                  note: "تسجيل صوتي سريع",
+                  description: tx.description || "Voice expense",
+                  note: "Quick voice capture",
                   date: tx.date instanceof Date ? tx.date : new Date(),
                 }),
               ).unwrap(),
@@ -179,8 +181,8 @@ export function useVoiceInputScreen() {
               const ids = savedList.map((s) => s.id);
               const label =
                 savedList.length === 1
-                  ? `اتسجلت ${savedList[0].amount} ${savedList[0].description} ✓`
-                  : `اتسجلت ${savedList.length} عمليات كاش فوراً ✓`;
+                  ? `Logged ${savedList[0].amount} · ${savedList[0].description} ✓`
+                  : `Logged ${savedList.length} cash expenses ✓`;
               showSuccess(label, 6000, () => {
                 ids.forEach((id) => {
                   dispatch(deleteTransaction(id));

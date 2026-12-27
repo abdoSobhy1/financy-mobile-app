@@ -1,18 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="widget_bg">#FFFFFF</color>
-    <color name="widget_border">#CBD5E1</color>
-    <color name="widget_text_primary">#0F172A</color>
-    <color name="widget_text_secondary">#334155</color>
-    <color name="widget_safe_accent">#0F766E</color>
-    <color name="widget_chip_bg">#F1F5F9</color>
-    <color name="widget_chip_border">#94A3B8</color>
-    <color name="widget_cat_bg">#EEF2FF</color>
-    <color name="widget_cat_border">#818CF8</color>
-    <color name="widget_selected_bg">#0D9488</color>
+    <!-- Financy Liquid Glass Light Theme (Emerald #0D7A55 seed on Frosted Alabaster) -->
+    <color name="widget_bg">#F5F4F6F9</color>
+    <color name="widget_bg_end">#FAFFFFFF</color>
+    <color name="widget_border">#1F0F172A</color>
+    <color name="widget_text_primary">#0B1512</color>
+    <color name="widget_text_secondary">#52625C</color>
+    <color name="widget_safe_accent">#059669</color>
+    <color name="widget_safe_pill_bg">#2210B981</color>
+    <color name="widget_safe_pill_border">#38059669</color>
+    <color name="widget_chip_bg">#FFFFFFFF</color>
+    <color name="widget_chip_border">#1A0F172A</color>
+    <color name="widget_cat_bg">#120D7A55</color>
+    <color name="widget_cat_border">#300D7A55</color>
+    <color name="widget_selected_bg">#0D7A55</color>
     <color name="widget_selected_text">#FFFFFF</color>
-    <color name="widget_pulse_bg">#CCFBF1</color>
-    <color name="widget_pulse_border">#0D9488</color>
-    <color name="widget_undo_bg">#065F46</color>
+    <color name="widget_pulse_bg">#260D7A55</color>
+    <color name="widget_pulse_border">#0D7A55</color>
+    <color name="widget_undo_bg">#0D7A55</color>
+    <color name="widget_undo_border">#095A3F</color>
     <color name="widget_undo_text">#FFFFFF</color>
+    <color name="widget_undo_btn_bg">#FFFFFF</color>
+    <color name="widget_undo_btn_text">#0D7A55</color>
 </resources>

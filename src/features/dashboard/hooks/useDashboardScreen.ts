@@ -283,6 +283,17 @@ export function useDashboardScreen() {
           categoryId: b.categoryId,
           deleted: b.deleted,
         }));
+        const budgetFingerprint = budgetInputs
+          .map((b) => `${b.id}:${b.categoryId || ""}:${b.deleted ? 1 : 0}`)
+          .sort()
+          .join("|");
+        const walletFingerprint = loadedWallets
+          .map(
+            (w) =>
+              `${w.id}:${w.archived ? 1 : 0}:${w.isSecret ? 1 : 0}:${w.initialBalance ?? 0}`,
+          )
+          .sort()
+          .join("|");
 
         await dispatch(
           fetchDashboardAggregates({
@@ -294,7 +305,7 @@ export function useDashboardScreen() {
             todayEndIso: billingRange.todayEnd.toISOString(),
             wallets: loadedWallets,
             budgets: budgetInputs,
-            rangeKey: `${billingRange.rangeKey}:b${budgetInputs.length}:w${loadedWallets.length}`,
+            rangeKey: `${billingRange.rangeKey}:b[${budgetFingerprint}]:w[${walletFingerprint}]`,
             force,
           }),
         );

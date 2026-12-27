@@ -74,6 +74,7 @@ export async function computeDailyProactiveInsight(
     getDismissedInsightTypes(),
   ]);
 
+  const currencyCode = (settings?.currency || "EGP").toUpperCase();
   const billingStartDay = settings?.billingPeriodStartDay ?? 1;
   const range = getDateRangeForBillingPeriod(billingStartDay, now);
   const prevRange = getDateRangeForBillingPeriod(billingStartDay, subDays(range.start, 1));
@@ -117,10 +118,10 @@ export async function computeDailyProactiveInsight(
       if (daysEarly >= 2) {
         insight = {
           type: "payday_forecast",
-          titleAr: "توقع نهاية الدورة",
-          messageAr: `لو كملت على نفس المعدل (${Math.round(dailyBurn)} ج/يوم) الميزانية هتخلص قبل القبض بـ ${daysEarly} أيام. الآمن يومياً دلوقتي ${Math.round(safe.dailySafeToSpend)} ج.`,
+          titleAr: "Cycle Pace Forecast",
+          messageAr: `At your current pace (${Math.round(dailyBurn)} ${currencyCode}/day), your budget will run out ${daysEarly} days before payday. Safe daily room is now ${Math.round(safe.dailySafeToSpend)} ${currencyCode}.`,
           metricValue: daysEarly,
-          sourceLabelAr: `بناءً على صرف ${Math.round(agg.budgetedExpenses)} ج من أصل ${Math.round(totalBudget)} ج خلال ${daysElapsed} يوم`,
+          sourceLabelAr: `Based on ${Math.round(agg.budgetedExpenses)} ${currencyCode} spent of ${Math.round(totalBudget)} ${currencyCode} over ${daysElapsed} days`,
           dateKey,
         };
       }
@@ -137,10 +138,10 @@ export async function computeDailyProactiveInsight(
         const rem = Math.max(0, subtractMoney(b.amount, spent));
         insight = {
           type: "budget_pacing",
-          titleAr: `متابعة ميزانية ${b.name}`,
-          messageAr: `ميزانية ${b.name} وصلت ${pct}% ولسه فاضل ${daysLeft} يوم في الدورة (متبقي ${Math.round(rem)} ج).`,
+          titleAr: `${b.name} Budget Check`,
+          messageAr: `Your ${b.name} budget is at ${pct}% with ${daysLeft} days left in the cycle (${Math.round(rem)} ${currencyCode} remaining).`,
           metricValue: pct,
-          sourceLabelAr: `مصروف ${Math.round(spent)} ج من حد ${Math.round(b.amount)} ج`,
+          sourceLabelAr: `${Math.round(spent)} ${currencyCode} spent of ${Math.round(b.amount)} ${currencyCode} limit`,
           dateKey,
         };
         break;
@@ -154,7 +155,7 @@ export async function computeDailyProactiveInsight(
     const yesterdayEnd = endOfDay(subDays(now, 1)).toISOString();
     const baseRow = (await database.getFirstAsync(
       `SELECT COALESCE(SUM(CAST(ROUND(t.amount * 100) AS INTEGER)), 0) AS total_minor,
-              COUNT(DISTINCT substr(t.date, 1, 10)) AS active_days
+              COUNT(DISTINCT COALESCE(substr(datetime(t.date, 'localtime'), 1, 10), substr(t.date, 1, 10))) AS active_days
        FROM transactions t
        WHERE COALESCE(t.deleted, 0) = 0
          AND t.type = 'expense'
@@ -176,19 +177,19 @@ export async function computeDailyProactiveInsight(
         const pctAbove = Math.round(((agg.todayExpenses - avgDaily) / avgDaily) * 100);
         insight = {
           type: "spending_anomaly",
-          titleAr: "يوم صرف أعلى من المعتاد",
-          messageAr: `مصاريف النهاردة (${Math.round(agg.todayExpenses)} ج) أعلى من متوسطك اليومي (${Math.round(avgDaily)} ج) بـ ${pctAbove}%.`,
+          titleAr: "Higher Spend Day",
+          messageAr: `Today's expenses (${Math.round(agg.todayExpenses)} ${currencyCode}) are ${pctAbove}% above your daily average (${Math.round(avgDaily)} ${currencyCode}).`,
           metricValue: agg.todayExpenses,
-          sourceLabelAr: `متوسط آخر ${activeDays} يوم صرف (بدون المحافظ السرية)`,
+          sourceLabelAr: `Average across your last ${activeDays} active spend days (secret wallets excluded)`,
           dateKey,
         };
       }
     }
   }
 
-  // 4. Upcoming installment / debt due within 48h
+  // 4. Upcoming installment / debt due within 48h (local date key comparison)
   if (!insight && !dismissed.has("upcoming_obligation")) {
-    const horizonIso = new Date(now.getTime() + 48 * 60 * 60 * 1000).toISOString();
+    const horizonDateKey = getLocalDateKey(new Date(now.getTime() + 48 * 60 * 60 * 1000));
     const dueRow = (await database.getFirstAsync(
       `SELECT name, current_balance, minimum_payment, due_date
        FROM debts
@@ -196,20 +197,20 @@ export async function computeDailyProactiveInsight(
          AND COALESCE(debt_type, 'i_owe') = 'i_owe'
          AND current_balance > 0
          AND due_date IS NOT NULL AND due_date != ''
-         AND due_date >= ? AND due_date <= ?
+         AND substr(due_date, 1, 10) >= ? AND substr(due_date, 1, 10) <= ?
        ORDER BY due_date ASC
        LIMIT 1`,
-      [startOfDay(now).toISOString(), horizonIso],
+      [dateKey, horizonDateKey],
     )) as { name: string; current_balance: number; minimum_payment: number | null; due_date: string } | null;
 
     if (dueRow) {
       const dueAmt = normalizeMoney(dueRow.minimum_payment || dueRow.current_balance);
       insight = {
         type: "upcoming_obligation",
-        titleAr: "قسط قريب خلال ٤٨ ساعة",
-        messageAr: `عندك قسط "${dueRow.name}" بمبلغ ${Math.round(dueAmt)} ج خلال ٤٨ ساعة. جاهز له ولا نراجع الميزانية؟`,
+        titleAr: "Payment Due Within 48h",
+        messageAr: `"${dueRow.name}" (${Math.round(dueAmt)} ${currencyCode}) is due within 48 hours. Ready for it?`,
         metricValue: dueAmt,
-        sourceLabelAr: `تاريخ الاستحقاق: ${String(dueRow.due_date).slice(0, 10)}`,
+        sourceLabelAr: `Due date: ${String(dueRow.due_date).slice(0, 10)}`,
         dateKey,
       };
     }
@@ -219,10 +220,10 @@ export async function computeDailyProactiveInsight(
   if (!insight && !dismissed.has("safe_to_spend_change") && safe.dailySafeToSpend > 0 && daysLeft <= 5) {
     insight = {
       type: "safe_to_spend_change",
-      titleAr: "ملخص ما قبل القبض",
-      messageAr: `فاضل ${daysLeft} يوم على القبض وتقدر تصرف ${Math.round(safe.dailySafeToSpend)} ج يومياً بأمان.`,
+      titleAr: "Pre-Payday Summary",
+      messageAr: `${daysLeft} days until payday with ${Math.round(safe.dailySafeToSpend)} ${currencyCode}/day safe to spend.`,
       metricValue: safe.dailySafeToSpend,
-      sourceLabelAr: `المتبقي ${Math.round(safe.remainingBudget)} ج ÷ ${daysLeft} أيام`,
+      sourceLabelAr: `${Math.round(safe.remainingBudget)} ${currencyCode} remaining ÷ ${daysLeft} days`,
       dateKey,
     };
   }

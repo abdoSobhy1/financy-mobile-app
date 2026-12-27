@@ -72,16 +72,13 @@
         <action android:name="android.provider.Telephony.SMS_RECEIVED"/>
       </intent-filter>
     </receiver>
-    <receiver android:name=".FinancyCashWidgetProvider" android:label="Financy — كاش سريع" android:exported="true">
+    <receiver android:name=".FinancyCashWidgetProvider" android:label="Financy — Quick Cash" android:exported="true">
       <intent-filter>
         <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
-        <action android:name="com.sobhy.financy.widget.ACTION_SELECT_AMOUNT"/>
-        <action android:name="com.sobhy.financy.widget.ACTION_SELECT_CATEGORY"/>
-        <action android:name="com.sobhy.financy.widget.ACTION_UNDO_LAST"/>
-        <action android:name="com.sobhy.financy.widget.ACTION_REFRESH"/>
       </intent-filter>
       <meta-data android:name="android.appwidget.provider" android:resource="@xml/appwidget_cash_info"/>
     </receiver>
+    <receiver android:name=".FinancyWidgetActionReceiver" android:enabled="true" android:exported="false"/>
     <receiver android:name=".FinancyWidgetRefreshReceiver" android:enabled="true" android:exported="true">
       <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED"/>

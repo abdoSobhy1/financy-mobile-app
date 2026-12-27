@@ -66,6 +66,7 @@ import {
   getAiMemories,
   type AiMemoryItem,
 } from "../services/aiMemoryService";
+import { db } from "../../../infrastructure/database/repositories";
 import { useLiveVoice } from "../providers/LiveVoiceProvider";
 import type { LiveTranscriptTurn } from "../services/aiLiveVoiceService";
 import {
@@ -235,12 +236,26 @@ export function useAiChatScreen() {
   const [periodFilter, setPeriodFilter] = useState<AnalysisPeriodFilter>(
     params.initialPeriod || "This Month",
   );
-  const transactions = useSelector(selectTransactionsArray);
+  const dataVersion = useSelector((state: RootState) => state.transactions?.dataVersion ?? 0);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
   const categories = useSelector(selectCategoriesArray);
   const budgets = useSelector(selectBudgetsArray);
   const debts = useSelector(selectDebtsArray);
   const debtPayments = useSelector(selectDebtPaymentsArray);
   const settingsData = useSelector((state: RootState) => state.settings?.data);
+
+  useEffect(() => {
+    let active = true;
+    db.transactions
+      .getAllTransactions()
+      .then((all) => {
+        if (active) setTransactions(all);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [dataVersion]);
   const { items: categoriesMap, ids: categoryIds } = useSelector(
     (state: RootState) => state.categories,
   );

@@ -1,4 +1,12 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { Platform } from "react-native";
 import type { LiveVoiceStatus, LiveTranscriptTurn } from "../services/aiLiveVoiceService";
 import type { AiAnalysisLanguage } from "../services/aiAnalysisService";
 import type { AnalysisPeriodFilter } from "../model/financialContextBuilder";
@@ -29,56 +37,57 @@ export interface LiveVoiceContextValue {
   endLiveSession: () => Promise<void>;
 }
 
-export const LiveVoiceContext = createContext<LiveVoiceContextValue | null>(null);
-
-interface PendingStarterProps {
-  pendingParams: StartLiveSessionParams | null;
-  onStarted: () => void;
-  children: React.ReactNode;
+export interface PendingLiveSessionRequest {
+  params: StartLiveSessionParams;
+  resolve: () => void;
+  reject: (err: unknown) => void;
 }
 
-const PendingSessionStarter: React.FC<PendingStarterProps> = ({
-  pendingParams,
-  onStarted,
-  children,
-}) => {
-  const ctx = useContext(LiveVoiceContext);
-  const startedRef = useRef(false);
+export interface LiveVoiceControllerHostProps {
+  onContextChange: (value: LiveVoiceContextValue) => void;
+  pendingRequest: PendingLiveSessionRequest | null;
+  onPendingConsumed: () => void;
+}
 
-  useEffect(() => {
-    if (!pendingParams || !ctx || startedRef.current) return;
-    startedRef.current = true;
-    ctx.startLiveSession(pendingParams).finally(onStarted);
-  }, [pendingParams, ctx, onStarted]);
-
-  return <>{children}</>;
-};
+export const LiveVoiceContext = createContext<LiveVoiceContextValue | null>(null);
 
 /**
  * Zero-cost root wrapper: never imports or mounts LiveVoiceProvider, its modal,
  * orb visuals, or Redux selectors until the user explicitly opens Live AI Voice.
+ *
+ * Crucially, `{children}` remains mounted at a stable tree position inside a single
+ * `<LiveVoiceContext.Provider>` so activating Live Voice never unmounts or resets
+ * `NavigationContainer`.
  */
 export const DeferredLiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const [RealProvider, setRealProvider] = useState<React.ComponentType<{
-    children: React.ReactNode;
-  }> | null>(null);
-  const [pendingParams, setPendingParams] = useState<StartLiveSessionParams | null>(null);
+  const [ControllerHost, setControllerHost] =
+    useState<React.ComponentType<LiveVoiceControllerHostProps> | null>(null);
+  const [liveContextValue, setLiveContextValue] = useState<LiveVoiceContextValue | null>(null);
+  const [pendingRequest, setPendingRequest] = useState<PendingLiveSessionRequest | null>(null);
+  const liveContextRef = useRef<LiveVoiceContextValue | null>(null);
+  liveContextRef.current = liveContextValue;
 
   const startLiveSession = useCallback(async (params: StartLiveSessionParams) => {
+    if (liveContextRef.current) {
+      return liveContextRef.current.startLiveSession(params);
+    }
     const mod = require("./LiveVoiceProvider");
-    setPendingParams(params);
-    setRealProvider(() => mod.LiveVoiceProvider);
+    const Host = mod.LiveVoiceControllerHost as React.ComponentType<LiveVoiceControllerHostProps>;
+    return new Promise<void>((resolve, reject) => {
+      setPendingRequest({ params, resolve, reject });
+      setControllerHost(() => Host);
+    });
   }, []);
 
   const clearPending = useCallback(() => {
-    setPendingParams(null);
+    setPendingRequest(null);
   }, []);
 
   const stubValue = useMemo<LiveVoiceContextValue>(
     () => ({
-      isSupported: true,
+      isSupported: Platform.OS === "android" || Platform.OS === "ios",
       isActive: false,
       isMinimized: false,
       status: "idle",
@@ -93,17 +102,20 @@ export const DeferredLiveVoiceProvider: React.FC<{ children: React.ReactNode }> 
     [startLiveSession],
   );
 
-  if (RealProvider) {
-    return (
-      <RealProvider>
-        <PendingSessionStarter pendingParams={pendingParams} onStarted={clearPending}>
-          {children}
-        </PendingSessionStarter>
-      </RealProvider>
-    );
-  }
+  const activeValue = liveContextValue ?? stubValue;
 
-  return <LiveVoiceContext.Provider value={stubValue}>{children}</LiveVoiceContext.Provider>;
+  return (
+    <LiveVoiceContext.Provider value={activeValue}>
+      {children}
+      {ControllerHost ? (
+        <ControllerHost
+          onContextChange={setLiveContextValue}
+          pendingRequest={pendingRequest}
+          onPendingConsumed={clearPending}
+        />
+      ) : null}
+    </LiveVoiceContext.Provider>
+  );
 };
 
 export function useLiveVoice(): LiveVoiceContextValue {

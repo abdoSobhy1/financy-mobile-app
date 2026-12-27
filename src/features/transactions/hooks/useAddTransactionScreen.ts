@@ -89,7 +89,8 @@ export function useAddTransactionScreen() {
   const [lastTransaction, setLastTransaction] = useState<Transaction | null>(null);
   const [smartTemplates, setSmartTemplates] = useState<CaptureTemplate[]>([]);
 
-  const shouldInitialFocusAmount = Boolean(focusAmount) || !openCreateCategory;
+  const shouldInitialFocusAmount =
+    focusAmount !== undefined ? Boolean(focusAmount) : !openCreateCategory;
   const {
     KEYPAD_HEIGHT,
     amountStr,
@@ -255,9 +256,13 @@ export function useAddTransactionScreen() {
           const resolvedId =
             initialWalletId === "cash"
               ? findPrimaryCashWallet(list)?.id || "default_cash"
-              : initialWalletId;
-          setAccountId(resolvedId);
-          setInitialDefaults((prev) => ({ ...prev, accountId: resolvedId }));
+              : list.some((w) => w.id === initialWalletId && !w.deleted)
+                ? initialWalletId
+                : null;
+          if (resolvedId) {
+            setAccountId(resolvedId);
+            setInitialDefaults((prev) => ({ ...prev, accountId: resolvedId }));
+          }
         }
       })
       .catch(() => {});
@@ -330,7 +335,7 @@ export function useAddTransactionScreen() {
             setBudgetId(id);
             setInitialDefaults((prev) => ({ ...prev, budgetId: id }));
           }
-          if (accId && !userTouchedRef.current.account) {
+          if (accId && !userTouchedRef.current.account && !initialWalletId) {
             setAccountId(accId);
             setInitialDefaults((prev) => ({ ...prev, accountId: accId }));
           }
@@ -358,7 +363,22 @@ export function useAddTransactionScreen() {
         })
         .catch(() => { });
     }
-  }, [editTransaction, prefilledData, initialCategoryId, dispatch]);
+  }, [editTransaction, prefilledData, initialCategoryId, initialWalletId, dispatch]);
+
+  useEffect(() => {
+    if (editTransaction) return;
+    const catList = Object.values(categories);
+    if (catList.length === 0) return;
+    let active = true;
+    getSmartCaptureSuggestions(catList)
+      .then((s) => {
+        if (active) setSmartTemplates(s.templates);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [editTransaction, categories]);
 
   const handleCategorySelect = (id: string) => {
     if (showKeypad) setShowKeypad(false);
@@ -498,10 +518,12 @@ export function useAddTransactionScreen() {
             : AsyncStorage.removeItem(LAST_BUDGET_KEY),
         ]).catch(() => { });
       }
-      // Teach local merchant/pattern rules from every confirmed save or edit correction
-      if (finalDescription && categoryId) {
+      // Teach local merchant/pattern rules only when user provided an explicit description
+      // (avoid overfitting a blank description defaulted to the category name)
+      const explicitDesc = description.trim();
+      if (explicitDesc && categoryId) {
         learnFromUserCorrection({
-          merchant: finalDescription,
+          merchant: explicitDesc,
           categoryId,
           walletId: accountId || "default_cash",
           source: "learned",
@@ -586,6 +608,8 @@ export function useAddTransactionScreen() {
       setAmountStr(formatMoneyInput(tpl.typicalAmount));
       userTouchedRef.current.category = true;
       setCategoryId(tpl.categoryId);
+      setManualBudgetSelected(false);
+      setBudgetId("");
       setDescription(tpl.categoryName);
       setShowKeypad(false);
       setAmountFocused(false);

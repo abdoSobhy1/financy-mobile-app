@@ -62,6 +62,7 @@ class NotificationService {
   private sentBudgetAlertsDate: string | null = null;
   private sentBudgetAlertKeysToday: Set<string> = new Set();
   private replanTimer: ReturnType<typeof setTimeout> | null = null;
+  private replanInFlight: Promise<PlannedNudge[]> | null = null;
 
   public static getInstance(): NotificationService {
     if (!NotificationService.instance) {
@@ -122,26 +123,23 @@ class NotificationService {
   private async registerNudgeActionCategory(): Promise<void> {
     try {
       if (typeof Notifications.setNotificationCategoryAsync === "function") {
+        // Android NotificationCompat shows at most 3 action buttons; keep all 3 high-value
+        // actions in English and open foreground cleanly so every tap executes reliably.
         await Notifications.setNotificationCategoryAsync(SMART_NUDGE_CATEGORY_ID, [
           {
             identifier: NUDGE_ACTION_QUICK_CASH,
-            buttonTitle: "سجّل كاش",
+            buttonTitle: "Log Cash",
             options: { opensAppToForeground: true },
           },
           {
             identifier: NUDGE_ACTION_VOICE,
-            buttonTitle: "صوت",
+            buttonTitle: "Voice",
             options: { opensAppToForeground: true },
           },
           {
             identifier: NUDGE_ACTION_CLEAN_DAY,
-            buttonTitle: "ما صرفتش النهاردة",
-            options: { opensAppToForeground: false },
-          },
-          {
-            identifier: NUDGE_ACTION_SNOOZE,
-            buttonTitle: "فكّرني بعدين",
-            options: { opensAppToForeground: false },
+            buttonTitle: "No Spend Today",
+            options: { opensAppToForeground: true },
           },
         ]);
       }
@@ -292,23 +290,26 @@ class NotificationService {
         ? Math.max(0, Math.floor((now.getTime() - new Date(lastTx.date).getTime()) / 86_400_000))
         : 0;
 
-      // Check upcoming debt/installment within 48h
-      const horizonIso = new Date(now.getTime() + 48 * 60 * 60 * 1000).toISOString();
+      // Check upcoming debt/installment within 48h using local YYYY-MM-DD bounds
+      // so date-only due_date values are matched accurately across all timezones
+      const todayKey = getLocalDateKey(now);
+      const horizonKey = getLocalDateKey(addDays(now, 2));
       const dueRow = (await database.getFirstAsync(
         `SELECT id FROM debts
          WHERE COALESCE(deleted, 0) = 0
            AND COALESCE(debt_type, 'i_owe') = 'i_owe'
            AND current_balance > 0
            AND due_date IS NOT NULL AND due_date != ''
-           AND due_date >= ? AND due_date <= ?
+           AND substr(due_date, 1, 10) >= ? AND substr(due_date, 1, 10) <= ?
          LIMIT 1`,
-        [startOfDay(now).toISOString(), horizonIso],
+        [todayKey, horizonKey],
       )) as { id?: string } | null;
 
       // Top category name in this period
       const topCatId = agg.topCategoryIds[0]?.categoryId;
       const topCatName =
-        (topCatId ? categories.find((c: any) => c.id === topCatId)?.name : undefined) || "أكل";
+        (topCatId ? categories.find((c: any) => c.id === topCatId)?.name : undefined) || "Food";
+      const currencyCode = (settings?.currency || "EGP").toUpperCase();
 
       const diffPct = Math.abs(Math.round(agg.balanceChangePct || 0));
 
@@ -325,10 +326,13 @@ class NotificationService {
           today: formatCompactNumber(agg.todayExpenses),
           safe: formatCompactNumber(safe.dailySafeToSpend),
           cash: formatCompactNumber(cashBalance),
-          days: String(daysSinceLastLog >= 2 ? daysSinceLastLog : daysLeft),
+          days: String(daysLeft),
+          daysLeft: String(daysLeft),
+          silentDays: String(Math.max(1, daysSinceLastLog)),
           diff: String(diffPct > 0 ? diffPct : 10),
           cycle: formatCompactNumber(agg.totalExpenses),
           top: topCatName,
+          currency: currencyCode,
         },
       };
     } catch {
@@ -346,24 +350,32 @@ class NotificationService {
           safe: "0",
           cash: "0",
           days: "1",
+          daysLeft: "1",
+          silentDays: "1",
           diff: "10",
           cycle: "0",
-          top: "أكل",
+          top: "Food",
+          currency: "EGP",
         },
       };
     }
   }
 
-  private async cancelScheduledSmartNudges(): Promise<void> {
+  private async cancelScheduledSmartNudges(options?: { includeSnooze?: boolean }): Promise<void> {
+    const includeSnooze = Boolean(options?.includeSnooze);
     try {
       if (typeof Notifications.getAllScheduledNotificationsAsync === "function") {
         const all = await Notifications.getAllScheduledNotificationsAsync();
         for (const item of all) {
+          const id = item.identifier || "";
+          if (!includeSnooze && id.startsWith("smart-nudge-snooze-")) {
+            continue;
+          }
           if (
-            item.identifier?.startsWith("smart-nudge-") ||
-            item.identifier?.startsWith("transaction-reminder-")
+            id.startsWith("smart-nudge-") ||
+            id.startsWith("transaction-reminder-")
           ) {
-            await Notifications.cancelScheduledNotificationAsync?.(item.identifier).catch(() => {});
+            await Notifications.cancelScheduledNotificationAsync?.(id).catch(() => {});
           }
         }
       }
@@ -399,25 +411,63 @@ class NotificationService {
 
   /**
    * Replans local randomized smart nudges for remaining slots today + tomorrow.
-   * Local inexact scheduling only (no exact-alarm permission, no push server).
+   * Serialized via an in-flight mutex so concurrent calls never interleave, and only
+   * records template/cooldown usage once a previously scheduled nudge has actually fired
+   * (so reopening the app never burns 14-day templates or 2-20 day trigger cooldowns).
    */
   async replanSmartNudges(now: Date = new Date()): Promise<PlannedNudge[]> {
+    if (this.replanInFlight) {
+      return this.replanInFlight;
+    }
+    this.replanInFlight = this._replanSmartNudgesInternal(now).finally(() => {
+      this.replanInFlight = null;
+    });
+    return this.replanInFlight;
+  }
+
+  private async _replanSmartNudgesInternal(now: Date): Promise<PlannedNudge[]> {
     try {
       const permissions = await Notifications.getPermissionsAsync();
       if (permissions.status !== "granted" && !(permissions as any).granted) {
         return [];
       }
 
-      await this.cancelScheduledSmartNudges();
       this.smartSettings = await loadSmartNudgeSettings();
       if (!this.smartSettings.enabled || this.smartSettings.maxPerDay <= 0) {
+        await this.cancelScheduledSmartNudges({ includeSnooze: true });
         return [];
       }
+
+      // Preserve any active 2-hour snooze when rescheduling normal slots
+      await this.cancelScheduledSmartNudges({ includeSnooze: false });
 
       const [state, signals] = await Promise.all([
         loadNudgeRuntimeState(),
         this.buildLiveNudgeSignals(now),
       ]);
+
+      // Commit template/trigger cooldowns ONLY for previously scheduled nudges whose fire time already passed
+      const nowMs = now.getTime();
+      const pendingMetaRaw = await AsyncStorage.getItem("@financy_pending_nudge_meta_v1").catch(() => null);
+      if (pendingMetaRaw) {
+        try {
+          const prevScheduled = JSON.parse(pendingMetaRaw) as Array<{
+            templateId: string;
+            trigger?: string;
+            scheduledAtMs: number;
+          }>;
+          for (const item of prevScheduled) {
+            if (item && typeof item.scheduledAtMs === "number" && item.scheduledAtMs <= nowMs) {
+              state.templateLastUsedMs[item.templateId] = item.scheduledAtMs;
+              if (item.trigger) {
+                (state.triggerCooldownMs as Record<string, number>)[item.trigger] = item.scheduledAtMs;
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed meta
+        }
+      }
 
       const todayPlan = planNudgesForDay({
         targetDay: now,
@@ -429,6 +479,12 @@ class NotificationService {
       const tomorrow = addDays(now, 1);
       const tomorrowState: NudgeRuntimeState = {
         ...state,
+        templateLastUsedMs: {
+          ...state.templateLastUsedMs,
+          ...Object.fromEntries(
+            todayPlan.planned.map((p) => [p.templateId, p.scheduledAt.getTime()]),
+          ),
+        },
         lastScheduledMinutes:
           todayPlan.planned.length > 0
             ? todayPlan.planned.map((p) => p.minuteOfDay)
@@ -441,18 +497,31 @@ class NotificationService {
         signals: {
           ...signals,
           logsToday: 0,
+          isHighSpendDay: false,
           isWeeklyReviewDay: tomorrow.getDay() === this.smartSettings.weeklyReviewWeekday,
+          params: {
+            ...signals.params,
+            today: "0",
+          },
         },
       });
 
       const allPlanned = [...todayPlan.planned, ...tomorrowPlan.planned];
       for (const nudge of allPlanned) {
         await this.schedulePlannedNudge(nudge);
-        state.templateLastUsedMs[nudge.templateId] = nudge.scheduledAt.getTime();
-        if (nudge.trigger) {
-          state.triggerCooldownMs[nudge.trigger] = nudge.scheduledAt.getTime();
-        }
       }
+
+      await AsyncStorage.setItem(
+        "@financy_pending_nudge_meta_v1",
+        JSON.stringify(
+          allPlanned.map((p) => ({
+            templateId: p.templateId,
+            trigger: p.trigger,
+            scheduledAtMs: p.scheduledAt.getTime(),
+          })),
+        ),
+      ).catch(() => {});
+
       if (todayPlan.planned.length > 0) {
         state.lastScheduledMinutes = todayPlan.planned.map((p) => p.minuteOfDay);
       }
@@ -465,7 +534,7 @@ class NotificationService {
   }
 
   /**
-   * Sends an immediate real-data Arabic nudge ("جرّب إشعار دلوقتي") with all 4 action buttons.
+   * Sends an immediate real-data English nudge ("Send Test Nudge Now") with action buttons.
    */
   async sendImmediateTestNudge(now: Date = new Date()): Promise<PlannedNudge | null> {
     try {
@@ -571,6 +640,7 @@ class NotificationService {
     if (actionIdentifier === NUDGE_ACTION_CLEAN_DAY) {
       state = applyCleanDay(state, now, nudgeId);
       await saveNudgeRuntimeState(state);
+      await this.cancelScheduledSmartNudges({ includeSnooze: true });
       await this.replanSmartNudges(now);
       return { route: null, cleanDay: true };
     }
@@ -729,11 +799,11 @@ class NotificationService {
 
       const isOver = percentageUsed >= 100;
       const title = isOver
-        ? `تنبيه ميزانية: ${budgetName}`
-        : `قربت من حد ${budgetName}`;
+        ? `Budget Exceeded: ${budgetName}`
+        : `Approaching ${budgetName} Limit`;
       const body = isOver
-        ? `وصلت ${spentFormatted} (${Math.round(percentageUsed)}% من حد ${limitFormatted}).`
-        : `وصلت ${Math.round(percentageUsed)}% من ميزانية ${budgetName} (${spentFormatted} / ${limitFormatted}).`;
+        ? `Spent ${spentFormatted} (${Math.round(percentageUsed)}% of ${limitFormatted} limit).`
+        : `You've used ${Math.round(percentageUsed)}% of your ${budgetName} budget (${spentFormatted} / ${limitFormatted}).`;
 
       const scheduledId = await Notifications.scheduleNotificationAsync({
         identifier,

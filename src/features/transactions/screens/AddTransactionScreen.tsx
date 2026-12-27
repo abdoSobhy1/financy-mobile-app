@@ -127,12 +127,12 @@ export const AddTransactionScreen: React.FC = () => {
           <Button
             title={
               loading
-                ? "جاري الحفظ..."
+                ? "Saving..."
                 : editTransaction
-                  ? "تحديث العملية"
+                  ? "Update Transaction"
                   : type === "transfer"
-                    ? "تأكيد التحويل"
-                    : "حفظ العملية"
+                    ? "Confirm Transfer"
+                    : "Save Transaction"
             }
             onPress={() => {
               if (showKeypad) setShowKeypad(false);

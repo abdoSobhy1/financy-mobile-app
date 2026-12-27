@@ -34,7 +34,7 @@ export function useSmartNudgesScreen() {
         if (patch.enabled === true) {
           const granted = await svc.requestPermissions();
           if (!granted) {
-            showError("يرجى السماح بالإشعارات من إعدادات الهاتف أولاً");
+            showError("Please allow notifications in your device settings first");
             return;
           }
         }
@@ -42,23 +42,23 @@ export function useSmartNudgesScreen() {
         setSettings(next);
         if (toastMsg) showSuccess(toastMsg);
       } catch {
-        showError("تعذر حفظ إعدادات التنبيهات");
+        showError("Could not save notification settings");
       }
     },
     [showError, showSuccess],
   );
 
   const handleToggleEnabled = (enabled: boolean) =>
-    update({ enabled }, enabled ? "تم تفعيل التنبيهات الذكية العشوائية" : "تم إيقاف التنبيهات");
+    update({ enabled }, enabled ? "Smart Nudges enabled" : "Smart Nudges paused");
 
   const handleSetMaxPerDay = (maxPerDay: number) =>
-    update({ maxPerDay }, `الحد الأقصى اليومي: ${maxPerDay}`);
+    update({ maxPerDay }, `Daily cap set to ${maxPerDay}`);
 
   const handleSetTone = (tone: NudgeTone) =>
-    update({ tone }, "تم تحديث أسلوب الرسائل");
+    update({ tone }, "Message tone updated");
 
   const handleSetLockScreenDetail = (lockScreenDetail: LockScreenDetailLevel) =>
-    update({ lockScreenDetail }, "تم تحديث خصوصية شاشة القفل");
+    update({ lockScreenDetail }, "Lock screen privacy updated");
 
   const handleShiftQuietHour = (which: "start" | "end", delta: number) => {
     const current = which === "start" ? settings.quietStartHour : settings.quietEndHour;
@@ -72,15 +72,15 @@ export function useSmartNudgesScreen() {
       const svc = NotificationService.getInstance();
       const granted = await svc.requestPermissions();
       if (!granted) {
-        showError("يرجى السماح بالإشعارات أولاً");
+        showError("Please enable notification permissions first");
         return;
       }
       const sent = await svc.sendImmediateTestNudge();
       if (sent) {
         await refresh();
-        showSuccess("تم إرسال إشعار تجريبي بأرقامك الحقيقية");
+        showSuccess("Test nudge sent with your live numbers");
       } else {
-        showError("تعذر إرسال الإشعار التجريبي");
+        showError("Could not send test nudge");
       }
     } finally {
       setTesting(false);
@@ -94,7 +94,7 @@ export function useSmartNudgesScreen() {
     }
     await svc.dismissFewerPrompt();
     await refresh();
-    showSuccess(reduce ? "تمام، قلّلنا عدد التنبيهات اليومية" : "تمام، هنكمّل بنفس العدد");
+    showSuccess(reduce ? "Daily nudge frequency reduced" : "Keeping your current nudge cap");
   };
 
   return {

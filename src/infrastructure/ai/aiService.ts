@@ -14,6 +14,7 @@ import * as FileSystem from "expo-file-system/legacy";
 import NetInfo from "@react-native-community/netinfo";
 import { Category, ParsedTransaction, TransactionType } from "../../shared/types";
 import { normalizeMoney, sumMoney } from "../../shared/utils";
+import { redactFinancialText, wrapUntrustedData } from "../../shared/utils/privacyRedactor";
 import { guessCategoryId } from "../../features/categories/utils/categoryDictionary";
 import { detectCategory } from "../../features/voice/services/voiceParser";
 import { getAIConfig } from "./aiConfigService";
@@ -629,12 +630,13 @@ export async function parseWithAI(rawText: string): Promise<ParsedTransaction> {
     return {
       confidence: 0,
       rawText,
-      note: "لا يوجد اتصال بالإنترنت",
+      note: "No internet connection",
     };
   }
 
   try {
-    const content = await callChatModel(SINGLE_SYSTEM_PROMPT, rawText);
+    const safeInput = wrapUntrustedData("transaction_text", redactFinancialText(rawText), 1200);
+    const content = await callChatModel(SINGLE_SYSTEM_PROMPT, safeInput);
     const cleaned = cleanJsonContent(content);
     const extracted: AIExtractedSingle = JSON.parse(cleaned);
 
@@ -891,7 +893,8 @@ export async function parseReceiptWithAI(
     throw new Error("No internet connection for AI enhancement");
   }
 
-  const userPrompt = `Understand the receipt layout and context. Extract ONLY the purchased goods/services from the line-item body into 'items'. Exclude all header metadata (receipt/invoice #, cashier, table) and footer settlement data (total, subtotal, tax, cash, change).\n\nReceipt Text:\n${rawText}`;
+  const safeReceiptText = wrapUntrustedData("receipt_ocr", redactFinancialText(rawText), 4000);
+  const userPrompt = `Understand the receipt layout and context. Extract ONLY the purchased goods/services from the line-item body into 'items'. Exclude all header metadata (receipt/invoice #, cashier, table) and footer settlement data (total, subtotal, tax, cash, change).\n\nReceipt Text:\n${safeReceiptText}`;
 
   const content = await callChatModel(RECEIPT_SYSTEM_PROMPT, userPrompt);
   const cleaned = cleanJsonContent(content);
@@ -1213,7 +1216,8 @@ export async function parseVoiceWithAI(
   }
 
   const categoriesBlock = formatCategoriesForVoicePrompt(categories);
-  const userPrompt = `حلل هذا النص الصوتي واستخرج المعاملات المالية منه:\n\n"${rawText}"${categoriesBlock}`;
+  const safeTranscript = wrapUntrustedData("voice_transcript", redactFinancialText(rawText), 1500);
+  const userPrompt = `Analyze this voice transcript and extract the financial transactions from it:\n\n${safeTranscript}${categoriesBlock}`;
   const content = await callChatModel(VOICE_ANALYSIS_SYSTEM_PROMPT, userPrompt);
   const cleaned = cleanJsonContent(content);
   return buildParsedVoiceTransactions(cleaned, rawText, categories, transactions, budgets).transactions;

@@ -210,11 +210,11 @@ export function SettingsSections({ settings }: SettingsSectionsProps) {
       />
       <SettingRow
         icon="notifications-outline"
-        title="التنبيهات الذكية العشوائية"
+        title="Smart Nudges"
         subtitle={
           notifSettings.transactionReminders
-            ? "مفعّلة — أوقات ذكية بأرقامك الحقيقية وأزرار تسجيل سريع"
-            : "متوقفة — اضغط للإعداد والتفعيل"
+            ? "Enabled — smart timing with live numbers & quick actions"
+            : "Paused — tap to configure and enable"
         }
         onPress={() => navigation.navigate("SmartNudges")}
       />
@@ -248,8 +248,8 @@ export function SettingsSections({ settings }: SettingsSectionsProps) {
     <GlassCard>
       <SettingRow
         icon="sparkles-outline"
-        title="القواعد المتعلمة (التوقع التلقائي)"
-        subtitle="عدّل أو احذف قواعد التجار والمرسلين المحفوظة محلياً"
+        title="Learned Rules (Auto-Categorization)"
+        subtitle="Edit or remove locally learned merchant & bank sender rules"
         onPress={() => navigation.navigate("LearnedRules")}
       />
       <SettingRow

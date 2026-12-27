@@ -26,6 +26,7 @@ export const useSyncDataRefresh = () => {
         switch (collectionName) {
           case "budgets":
             await dispatch(fetchBudgets({ force: true })).unwrap();
+            dispatch(invalidateTransactions());
             break;
           case "transactions":
             dispatch(invalidateTransactions());
@@ -43,6 +44,7 @@ export const useSyncDataRefresh = () => {
           case "wallets": {
             const { walletService } = require("../../../features/wallets/services/walletService");
             await walletService.refreshCache();
+            dispatch(invalidateTransactions());
             break;
           }
           default:

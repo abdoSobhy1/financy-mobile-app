@@ -308,6 +308,7 @@ export interface TransactionsState {
   lastFetchedAt: number | null;
   lastFetchedVersion: number;
   lastQueryKey: string | null;
+  activePageRequestId: string | null;
   dataVersion: number;
   dashboardSnapshot: DashboardSqlAggregates | null;
   dashboardLoading: boolean;
@@ -335,6 +336,7 @@ const initialState: TransactionsState = {
   lastFetchedAt: null,
   lastFetchedVersion: -1,
   lastQueryKey: null,
+  activePageRequestId: null,
   dataVersion: 0,
   dashboardSnapshot: null,
   dashboardLoading: false,
@@ -372,6 +374,7 @@ const transactionsSlice = createSlice({
     // Paginated fetch
     builder
       .addCase(fetchTransactionsPage.pending, (state, action) => {
+        state.activePageRequestId = action.meta.requestId;
         if (action.meta.arg?.append) {
           state.loadingMore = true;
         } else {
@@ -380,10 +383,19 @@ const transactionsSlice = createSlice({
         state.error = null;
       })
       .addCase(fetchTransactionsPage.fulfilled, (state, action) => {
+        if (
+          state.activePageRequestId &&
+          action.meta.requestId !== state.activePageRequestId
+        ) {
+          return;
+        }
         const { items, hasMore, nextCursor, append, queryKey, totalCount, filteredNetTotal } =
           action.payload;
         if (append) {
           state.loadingMore = false;
+          if (state.lastQueryKey && state.lastQueryKey !== queryKey) {
+            return;
+          }
           const existing = new Set(state.ids);
           for (const tx of items) {
             state.items[tx.id] = tx;
@@ -410,6 +422,12 @@ const transactionsSlice = createSlice({
         state.lastFetchedVersion = state.dataVersion;
       })
       .addCase(fetchTransactionsPage.rejected, (state, action) => {
+        if (
+          state.activePageRequestId &&
+          action.meta.requestId !== state.activePageRequestId
+        ) {
+          return;
+        }
         state.loading = false;
         state.loadingMore = false;
         state.error = action.error.message || "Failed to fetch transactions";

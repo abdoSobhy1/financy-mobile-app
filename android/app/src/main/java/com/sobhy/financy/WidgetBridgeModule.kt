@@ -22,6 +22,7 @@ object WidgetPrefsStore {
   const val KEY_UNDO_EXPIRES_AT = "undo_expires_at"
   const val KEY_LAST_LOG_FINGERPRINT = "last_log_fingerprint"
   const val KEY_LAST_LOG_AT = "last_log_at"
+  const val KEY_PENDING_LOG_JSON = "pending_log_json"
 
   fun prefs(context: Context) =
     context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -59,16 +60,14 @@ class WidgetBridgeModule(private val reactContext: ReactApplicationContext) :
   ) {
     try {
       val expiresAt = System.currentTimeMillis() + 10_000L
-      val label = "اتسجلت $amountText $categoryName ✓"
+      val label = "Logged $amountText · $categoryName ✓"
       WidgetPrefsStore.prefs(reactContext)
         .edit()
         .putString(WidgetPrefsStore.KEY_SNAPSHOT_JSON, snapshotJson)
         .putString(WidgetPrefsStore.KEY_UNDO_TX_ID, transactionId)
         .putString(WidgetPrefsStore.KEY_UNDO_LABEL, label)
         .putLong(WidgetPrefsStore.KEY_UNDO_EXPIRES_AT, expiresAt)
-        .remove(WidgetPrefsStore.KEY_SELECTED_AMOUNT)
-        .remove(WidgetPrefsStore.KEY_SELECTED_CATEGORY_ID)
-        .remove(WidgetPrefsStore.KEY_SELECTED_CATEGORY_NAME)
+        .remove(WidgetPrefsStore.KEY_PENDING_LOG_JSON)
         .apply()
 
       FinancyCashWidgetProvider.updateAllWidgets(reactContext)
@@ -104,14 +103,29 @@ class WidgetBridgeModule(private val reactContext: ReactApplicationContext) :
         .remove(WidgetPrefsStore.KEY_UNDO_TX_ID)
         .remove(WidgetPrefsStore.KEY_UNDO_LABEL)
         .remove(WidgetPrefsStore.KEY_UNDO_EXPIRES_AT)
-        .remove(WidgetPrefsStore.KEY_SELECTED_AMOUNT)
-        .remove(WidgetPrefsStore.KEY_SELECTED_CATEGORY_ID)
-        .remove(WidgetPrefsStore.KEY_SELECTED_CATEGORY_NAME)
         .apply()
       FinancyCashWidgetProvider.updateAllWidgets(reactContext)
       promise.resolve(true)
     } catch (e: Exception) {
       promise.reject("ERR_WIDGET_CLEAR", e)
+    }
+  }
+
+  /**
+   * Returns and clears any durable pending quick-log that was interrupted by OS process kill
+   * before HeadlessJS finished persisting it to SQLite.
+   */
+  @ReactMethod
+  fun consumePendingWidgetLog(promise: Promise) {
+    try {
+      val prefs = WidgetPrefsStore.prefs(reactContext)
+      val pending = prefs.getString(WidgetPrefsStore.KEY_PENDING_LOG_JSON, null)
+      if (!pending.isNullOrBlank()) {
+        prefs.edit().remove(WidgetPrefsStore.KEY_PENDING_LOG_JSON).apply()
+      }
+      promise.resolve(pending)
+    } catch (e: Exception) {
+      promise.reject("ERR_WIDGET_PENDING", e)
     }
   }
 }

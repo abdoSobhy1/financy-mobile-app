@@ -331,7 +331,7 @@ export async function processIncomingSms(
   });
 
   if (scheduledId && scheduledId !== customNotifId) {
-    await storeSmsTransaction(scheduledId, parsed);
+    await storeSmsTransaction(scheduledId, sanitizedParsed);
   }
   return parsed;
 }
@@ -404,8 +404,9 @@ export async function processIncomingAppNotification(
     return null;
   }
 
+  const sanitizedAppParsed: ParsedTransaction = { ...parsed, rawText: "" };
   const customNotifId = `appnotif_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  await storeSmsTransaction(customNotifId, parsed);
+  await storeSmsTransaction(customNotifId, sanitizedAppParsed);
 
   const notifContent = buildSmsNotificationContent(parsed, wallets || []);
   const appPrefix = senderLabel === "INSTAPAY" ? "InstaPay: " : "";
@@ -425,7 +426,7 @@ export async function processIncomingAppNotification(
   });
 
   if (scheduledId && scheduledId !== customNotifId) {
-    await storeSmsTransaction(scheduledId, parsed);
+    await storeSmsTransaction(scheduledId, sanitizedAppParsed);
   }
   return parsed;
 }
@@ -591,8 +592,9 @@ class SmsService {
       };
     }
 
+    const sanitizedSimParsed: ParsedTransaction = { ...parsed, rawText: "" };
     const customNotifId = `sms_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    await storeSmsTransaction(customNotifId, parsed);
+    await storeSmsTransaction(customNotifId, sanitizedSimParsed);
 
     const notifContent = buildSmsNotificationContent(parsed, resolvedWallets || []);
 
@@ -611,7 +613,7 @@ class SmsService {
     });
 
     if (notifId && notifId !== customNotifId) {
-      await storeSmsTransaction(notifId, parsed);
+      await storeSmsTransaction(notifId, sanitizedSimParsed);
     }
 
     return {

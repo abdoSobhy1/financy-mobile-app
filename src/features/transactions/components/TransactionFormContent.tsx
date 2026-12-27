@@ -80,7 +80,7 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
     {!editTransaction && lastTransaction ? (
       <TouchableOpacity
         accessibilityRole="button"
-        accessibilityLabel="كرر آخر عملية"
+        accessibilityLabel="Repeat last transaction"
         onPress={handleRepeatLastTransaction}
         style={{
           flexDirection: "row",
@@ -105,7 +105,7 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
               flexShrink: 1,
             }}
             numberOfLines={1}>
-            كرر آخر عملية: {lastTransaction.description || "عملية"} ({lastTransaction.amount})
+            Repeat last: {lastTransaction.description || "Transaction"} ({lastTransaction.amount})
           </Text>
         </View>
         <Ionicons name="flash-outline" size={16} color={glow.accentVibrant} />
@@ -122,7 +122,7 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
           <TouchableOpacity
             key={`${tpl.categoryId}_${tpl.hourBucket}`}
             accessibilityRole="button"
-            accessibilityLabel={`قالب سريع ${tpl.categoryName} بمبلغ ${tpl.typicalAmount}`}
+            accessibilityLabel={`Quick template ${tpl.categoryName} for ${tpl.typicalAmount}`}
             onPress={() => handleApplySmartTemplate(tpl)}
             style={{
               minHeight: 48,

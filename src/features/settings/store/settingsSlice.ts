@@ -38,6 +38,10 @@ export const updateSettings = createAsyncThunk(
 
 export const updateBillingPeriodStartDay = createAsyncThunk("settings/updateBillingPeriodStartDay", async (day: number) => {
   await db.settings.updateBillingPeriodStartDay(day);
+  try {
+    const { scheduleWidgetSnapshotRefresh } = require("../../wallets/services/widgetDataService");
+    scheduleWidgetSnapshotRefresh();
+  } catch {}
   return await db.settings.getSettings();
 });
 
@@ -49,6 +53,10 @@ export const toggleFirebaseSync = createAsyncThunk("settings/toggleFirebaseSync"
 
 export const updateCurrency = createAsyncThunk("settings/updateCurrency", async (currency: string) => {
   await db.settings.updateCurrency(currency);
+  try {
+    const { scheduleWidgetSnapshotRefresh } = require("../../wallets/services/widgetDataService");
+    scheduleWidgetSnapshotRefresh();
+  } catch {}
   return await db.settings.getSettings();
 });
 

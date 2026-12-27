@@ -269,7 +269,9 @@ export async function runDatabaseMigrations(database: SqliteLikeDatabase): Promi
   toVersion: number;
   ranMigrations: boolean;
 }> {
-  await database.execAsync("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+  await database.execAsync(
+    "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
+  );
 
   const versionRow = await database.getFirstAsync<{ user_version: number }>(
     "PRAGMA user_version",
@@ -376,10 +378,8 @@ export class DatabaseManager {
 
   private async _performInit(): Promise<void> {
     this.db = await SQLite.openDatabaseAsync(DATABASE.NAME);
-    const { ranMigrations } = await runDatabaseMigrations(this.db);
-    if (ranMigrations) {
-      await this.insertDefaultData();
-    }
+    await runDatabaseMigrations(this.db);
+    await this.insertDefaultData();
   }
 
   public getDatabase(): SQLite.SQLiteDatabase {
@@ -498,6 +498,12 @@ export class DatabaseManager {
       DELETE FROM debts;
       DELETE FROM transactions;
       DELETE FROM budgets;
+      DELETE FROM merchant_rules;
+      DELETE FROM sender_rules;
+      DELETE FROM capture_patterns;
+      DELETE FROM capture_dedupe;
+      DELETE FROM pending_proposals;
+      DELETE FROM dismissed_insights;
       UPDATE settings SET 
         billing_period_start_day = 1,
         currency = 'USD',

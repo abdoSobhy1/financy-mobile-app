@@ -68,10 +68,10 @@ export const DEFAULT_CASH_WIDGET_CATEGORIES: ReadonlyArray<{
   icon: string;
   matchTokens: string[];
 }> = [
-  { fallbackId: "widget_default_food", name: "أكل", icon: "fast-food", matchTokens: ["أكل", "اكل", "طعام", "food", "dining", "مطعم", "غداء", "فطار"] },
-  { fallbackId: "widget_default_transport", name: "مواصلات", icon: "car", matchTokens: ["مواصلات", "نقل", "transport", "uber", "أوبر", "بنزين", "تاكسي"] },
-  { fallbackId: "widget_default_coffee", name: "قهوة", icon: "cafe", matchTokens: ["قهوة", "قهوه", "كافيه", "coffee", "cafe", "مشروبات", "شاي"] },
-  { fallbackId: "widget_default_shopping", name: "مشتريات", icon: "cart", matchTokens: ["مشتريات", "تسوق", "سوبر ماركت", "بقالة", "shopping", "groceries", "market"] },
+  { fallbackId: "widget_default_food", name: "Food", icon: "fast-food", matchTokens: ["food", "dining", "restaurant", "أكل", "اكل", "طعام", "مطعم", "غداء", "فطار"] },
+  { fallbackId: "widget_default_transport", name: "Transport", icon: "car", matchTokens: ["transport", "uber", "taxi", "fuel", "مواصلات", "نقل", "أوبر", "بنزين", "تاكسي"] },
+  { fallbackId: "widget_default_coffee", name: "Coffee", icon: "cafe", matchTokens: ["coffee", "cafe", "drinks", "قهوة", "قهوه", "كافيه", "مشروبات", "شاي"] },
+  { fallbackId: "widget_default_shopping", name: "Shopping", icon: "cart", matchTokens: ["shopping", "groceries", "market", "مشتريات", "تسوق", "سوبر ماركت", "بقالة"] },
 ];
 
 export const DEFAULT_WIDGET_AMOUNTS = [20, 50, 100];
@@ -79,6 +79,7 @@ export const DEFAULT_WIDGET_AMOUNTS = [20, 50, 100];
 const DOUBLE_TAP_DEBOUNCE_MS = 1500;
 let lastQuickLogGuard: { key: string; timestamp: number; transactionId: string } | null = null;
 let pendingWidgetRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+let suppressWriteListenerRefreshCount = 0;
 
 export function resetWidgetDebounceForTests(): void {
   lastQuickLogGuard = null;
@@ -90,9 +91,7 @@ function getLocalDateKey(now: Date): string {
 
 function getShortCurrencyLabel(currencyCode: string): string {
   const upper = (currencyCode || "EGP").toUpperCase();
-  if (upper === "EGP") return "ج";
-  if (upper === "SAR") return "ر.س";
-  if (upper === "AED") return "د.إ";
+  if (upper === "EGP" || upper === "SAR" || upper === "AED") return upper;
   return getCurrencySymbol(upper).trim();
 }
 
@@ -226,7 +225,7 @@ export async function computeWidgetSnapshot(now: Date = new Date()): Promise<Wid
     cashBalanceFormatted: formatCompactNumber(cashBalance, { useArabicIndic, maxCompact: true }),
     hasCashWallet: Boolean(cashWallet),
     cashWalletId: cashWallet?.id ?? null,
-    cashWalletName: cashWallet?.name ?? "كاش",
+    cashWalletName: cashWallet?.name ?? "Cash",
     currencyCode,
     currencyShortLabel: getShortCurrencyLabel(currencyCode),
     useArabicIndic,
@@ -310,9 +309,11 @@ export async function handleWidgetQuickLog(
       : undefined);
 
   if (!resolvedCategory) {
-    const fallbackName = (input.categoryName || "مشتريات").trim();
+    const fallbackName = (input.categoryName || "Shopping").trim();
     const fallbackDef = DEFAULT_CASH_WIDGET_CATEGORIES.find(
-      (d) => d.fallbackId === input.categoryId || d.name === fallbackName,
+      (d) =>
+        d.fallbackId === input.categoryId ||
+        d.name.toLowerCase() === fallbackName.toLowerCase(),
     );
     resolvedCategory = await db.categories.createCategory({
       name: fallbackName,
@@ -324,12 +325,14 @@ export async function handleWidgetQuickLog(
     });
   }
 
-  const matchedBudget = findMatchingBudgetForCategory(allBudgets, resolvedCategory.id);
+  const activeBudgets = allBudgets.filter((b) => b && !b.deleted);
+  const matchedBudget = findMatchingBudgetForCategory(activeBudgets, resolvedCategory.id);
 
   // Reserve debounce key before async write so concurrent rapid taps are also caught
   const tempTxGuard = { key: guardKey, timestamp: nowMs, transactionId: "pending" };
   lastQuickLogGuard = tempTxGuard;
 
+  suppressWriteListenerRefreshCount += 1;
   try {
     const created = await db.transactions.createTransaction({
       amount,
@@ -338,12 +341,20 @@ export async function handleWidgetQuickLog(
       budgetId: matchedBudget?.id,
       accountId: cashWallet.id,
       description: resolvedCategory.name,
-      note: "تسجيل سريع من الويدجت",
+      note: "Quick log from widget",
       date: now.toISOString(),
       updatedAt: nowMs,
     });
 
     lastQuickLogGuard = { key: guardKey, timestamp: nowMs, transactionId: created.id };
+    try {
+      const { store } = require("../../../app/store");
+      const { invalidateTransactions } = require("../../transactions/store/transactionsSlice");
+      store.dispatch(invalidateTransactions());
+    } catch {
+      // Safe no-op in isolated headless/unit test environments
+    }
+
     const snapshot = await computeWidgetSnapshot(now);
     const amountFormatted = formatCompactNumber(amount, {
       useArabicIndic: snapshot.useArabicIndic,
@@ -376,6 +387,8 @@ export async function handleWidgetQuickLog(
     }
     console.error("[WidgetDataService] Failed to persist widget cash log:", err);
     return { ok: false, error: "PERSIST_FAILED" };
+  } finally {
+    suppressWriteListenerRefreshCount = Math.max(0, suppressWriteListenerRefreshCount - 1);
   }
 }
 
@@ -388,29 +401,41 @@ export async function handleWidgetUndo(
 ): Promise<{ ok: boolean; snapshot: WidgetSnapshot }> {
   await DatabaseManager.getInstance().init();
   let deleted = false;
-  if (transactionId) {
-    try {
-      await db.transactions.deleteTransaction(transactionId);
-      deleted = true;
-      if (lastQuickLogGuard?.transactionId === transactionId) {
-        lastQuickLogGuard = null;
-      }
-    } catch (err) {
-      console.warn("[WidgetDataService] Undo target already removed:", err);
-    }
-  }
-
-  const snapshot = await computeWidgetSnapshot(now);
+  suppressWriteListenerRefreshCount += 1;
   try {
-    if (Platform.OS === "android") {
-      await NativeModules.WidgetBridgeModule?.clearWidgetConfirmation?.(
-        JSON.stringify(snapshot),
-      );
+    if (transactionId) {
+      try {
+        await db.transactions.deleteTransaction(transactionId);
+        deleted = true;
+        if (lastQuickLogGuard?.transactionId === transactionId) {
+          lastQuickLogGuard = null;
+        }
+        try {
+          const { store } = require("../../../app/store");
+          const { invalidateTransactions } = require("../../transactions/store/transactionsSlice");
+          store.dispatch(invalidateTransactions());
+        } catch {
+          // Safe no-op in isolated headless/unit test environments
+        }
+      } catch (err) {
+        console.warn("[WidgetDataService] Undo target already removed:", err);
+      }
     }
-  } catch {
-    // Non-fatal
+
+    const snapshot = await computeWidgetSnapshot(now);
+    try {
+      if (Platform.OS === "android") {
+        await NativeModules.WidgetBridgeModule?.clearWidgetConfirmation?.(
+          JSON.stringify(snapshot),
+        );
+      }
+    } catch {
+      // Non-fatal
+    }
+    return { ok: deleted, snapshot };
+  } finally {
+    suppressWriteListenerRefreshCount = Math.max(0, suppressWriteListenerRefreshCount - 1);
   }
-  return { ok: deleted, snapshot };
 }
 
 /**
@@ -419,6 +444,7 @@ export async function handleWidgetUndo(
  */
 export function scheduleWidgetSnapshotRefresh(): void {
   if (Platform.OS !== "android") return;
+  if (suppressWriteListenerRefreshCount > 0) return;
   if (pendingWidgetRefreshTimer) {
     clearTimeout(pendingWidgetRefreshTimer);
   }

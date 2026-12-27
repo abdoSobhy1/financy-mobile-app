@@ -315,16 +315,34 @@ function extractSmsDate(text: string, referenceDate: Date = new Date()): Date {
     if (!isNaN(d.getTime())) return applyTime(d);
   }
 
-  // 2-part short date without year: "يوم 09-03" (MM-DD, as NBE InstaPay uses)
+  // 2-part short date without year: "يوم 09-03" (MM-DD) or "يوم 25/06" (DD/MM)
   const shortDateMatch = normalizedText.match(
-    /(?:يوم|في|بتاريخ|on|date)\s*([0-1]?\d)[/\-]([0-3]?\d)(?!\d)/i
+    /(?:يوم|في|بتاريخ|on|date)\s*([0-3]?\d)[/\-]([0-3]?\d)(?!\d)/i
   );
   if (shortDateMatch) {
-    const month = parseInt(shortDateMatch[1], 10) - 1;
-    const day = parseInt(shortDateMatch[2], 10);
+    const first = parseInt(shortDateMatch[1], 10);
+    const second = parseInt(shortDateMatch[2], 10);
+    // If first > 12 it is unambiguously DD/MM; otherwise keep NBE MM-DD default when second > 12 or hyphenated
+    let month: number;
+    let day: number;
+    if (first > 12 && second <= 12) {
+      day = first;
+      month = second - 1;
+    } else if (second > 12 && first <= 12) {
+      month = first - 1;
+      day = second;
+    } else if (shortDateMatch[0].includes("/")) {
+      day = first;
+      month = second - 1;
+    } else {
+      month = first - 1;
+      day = second;
+    }
     const year = referenceDate.getFullYear();
     const d = new Date(year, month, day);
-    if (!isNaN(d.getTime())) return applyTime(d);
+    if (!isNaN(d.getTime()) && d.getMonth() === month && d.getDate() === day) {
+      return applyTime(d);
+    }
   }
 
   return applyTime(new Date(referenceDate.getTime()));
@@ -462,7 +480,7 @@ const OFFLINE_ENTITY_MAP: Array<{ pattern: RegExp; entity: string; service: stri
   { pattern: /vezeeta|فيزيتا/i, entity: "فيزيتا", service: "صحة وكشف طبي" },
   { pattern: /amazon|أمازون|امازون/i, entity: "أمازون", service: "تسوق أونلاين" },
   { pattern: /\bnoon\b|نون/i, entity: "نون", service: "تسوق أونلاين" },
-  { pattern: /shell|شل|total|توتال|chillout|تشيل\s*اوت|wataniya|وطنية|mobil|موبيل/i, entity: "محطة بنزين", service: "بنزين وسيارة" },
+  { pattern: /\bshell\b|شل|\btotal\s*(?:energies|egypt|station|oil)\b|توتال|chillout|تشيل\s*اوت|wataniya|وطنية|\bmobil\b|موبيل/i, entity: "محطة بنزين", service: "بنزين وسيارة" },
   { pattern: /electricity|كهرباء/i, entity: "فاتورة كهرباء", service: "مرافق وفواتير" },
   { pattern: /petrotrade|natgas|غاز/i, entity: "فاتورة غاز", service: "مرافق وفواتير" },
   { pattern: /water|مياه/i, entity: "فاتورة مياه", service: "مرافق وفواتير" },

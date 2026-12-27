@@ -1,7 +1,10 @@
 import { useNavigation } from "@react-navigation/native";
 import { useCallback, useMemo, useState } from "react";
-import { useSelector } from "react-redux";
-import type { RootState } from "../../../app/store";
+import { useDispatch, useSelector } from "react-redux";
+import type { AppDispatch, RootState } from "../../../app/store";
+import { invalidateTransactions } from "../../transactions/store/transactionsSlice";
+import { fetchBudgets } from "../../budgets/store/budgetsSlice";
+import { fetchCategories } from "../../categories/store/categoriesSlice";
 
 import { getBillingCycleRangeForFilter } from "../model/financialContextBuilder";
 import { useAnalysisData } from "./useAnalysisData";
@@ -9,6 +12,7 @@ import { useAiAnalysis } from "./useAiAnalysis";
 
 export function useAnalysisScreen() {
 
+  const dispatch = useDispatch<AppDispatch>();
   const navigation = useNavigation<any>();
   const [refreshing, setRefreshing] = useState(false);
   const [filter, setFilter] = useState<"This Month" | "Last Month" | "3 Months">("This Month");
@@ -29,10 +33,18 @@ export function useAnalysisScreen() {
     endDate: dateRange.endDate,
   });
 
-  const onRefresh = () => {
+  const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    setTimeout(() => setRefreshing(false), 600);
-  };
+    try {
+      dispatch(invalidateTransactions());
+      await Promise.all([
+        dispatch(fetchCategories({ force: true })),
+        dispatch(fetchBudgets({ force: true })),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [dispatch]);
 
   const handleOpenAiChat = useCallback(() => {
     navigation.navigate("AiChat", { initialPeriod: filter });

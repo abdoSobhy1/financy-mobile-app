@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from "react";
+import React, { useEffect, useId, useMemo } from "react";
 import { StyleSheet, View } from "react-native";
 import Svg, {
   Circle,
@@ -114,6 +114,10 @@ export const AISmokeOrb: React.FC<AISmokeOrbProps> = ({
     };
   }, [glow?.accentVibrant, colors.primary, cfg.saturation]);
 
+  const rawOrbId = useId();
+  const safeOrbId = rawOrbId.replace(/[^a-zA-Z0-9_-]/g, "");
+  const orbBaseId = `orbBase_${safeOrbId}`;
+  const orbSwirlId = `orbSwirl_${safeOrbId}`;
   const pulse = useSharedValue(0);
   const rotation = useSharedValue(0);
   const audioScale = useSharedValue(0);
@@ -192,7 +196,7 @@ export const AISmokeOrb: React.FC<AISmokeOrbProps> = ({
         ]}>
         <Svg width={width} height={height} style={StyleSheet.absoluteFill}>
           <Defs>
-            <RadialGradient id="orbBase" cx="42%" cy="38%" r="68%">
+            <RadialGradient id={orbBaseId} cx="42%" cy="38%" r="68%">
               <Stop offset="0%" stopColor={palette.coreHex} stopOpacity="0.98" />
               <Stop offset="55%" stopColor={palette.midHex} stopOpacity="0.95" />
               <Stop offset="100%" stopColor={palette.deepHex} stopOpacity="1" />
@@ -205,10 +209,10 @@ export const AISmokeOrb: React.FC<AISmokeOrbProps> = ({
               width={width}
               height={height}
               rx={height / 2}
-              fill="url(#orbBase)"
+              fill={`url(#${orbBaseId})`}
             />
           ) : (
-            <Circle cx={width / 2} cy={height / 2} r={width / 2} fill="url(#orbBase)" />
+            <Circle cx={width / 2} cy={height / 2} r={width / 2} fill={`url(#${orbBaseId})`} />
           )}
         </Svg>
 
@@ -216,12 +220,12 @@ export const AISmokeOrb: React.FC<AISmokeOrbProps> = ({
           <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, swirlAnimStyle]}>
             <Svg width={width} height={height}>
               <Defs>
-                <RadialGradient id="orbSwirl" cx="68%" cy="62%" r="52%">
+                <RadialGradient id={orbSwirlId} cx="68%" cy="62%" r="52%">
                   <Stop offset="0%" stopColor={palette.rimHex} stopOpacity="0.55" />
                   <Stop offset="100%" stopColor={palette.deepHex} stopOpacity="0" />
                 </RadialGradient>
               </Defs>
-              <Circle cx={width / 2} cy={height / 2} r={width / 2} fill="url(#orbSwirl)" />
+              <Circle cx={width / 2} cy={height / 2} r={width / 2} fill={`url(#${orbSwirlId})`} />
             </Svg>
           </Animated.View>
         ) : null}

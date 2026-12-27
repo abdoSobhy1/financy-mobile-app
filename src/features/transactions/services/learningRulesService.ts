@@ -73,12 +73,16 @@ export interface CashEnvelopeStatus {
 export function normalizeMerchantKeyword(raw: string): string {
   return String(raw || "")
     .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, "")
     .replace(/[أإآ]/g, "ا")
     .replace(/ة/g, "ه")
     .replace(/ى/g, "ي")
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
     .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .replace(/\b(?:تحويل|الي|إلي|من|عند|في|ب|جنيه|جنيهات|egp|le|pos|paymob|fawry)\b/gi, " ")
+    .replace(
+      /(?<![\p{L}\p{N}])(?:تحويل|الي|من|عند|في|ب|جنيه|جنيهات|egp|le|pos|paymob|fawry)(?![\p{L}\p{N}])/giu,
+      " ",
+    )
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -132,28 +136,16 @@ export async function learnFromUserCorrection(input: {
   if (input.sender) {
     const normSender = normalizeSenderKey(input.sender);
     if (normSender.length >= 2) {
-      const existingSender = (await database.getFirstAsync(
-        "SELECT id, hit_count FROM sender_rules WHERE normalized_sender = ?",
-        [normSender],
-      )) as { id: string; hit_count: number } | null;
-
-      if (existingSender) {
-        await database.runAsync(
-          `UPDATE sender_rules
-           SET wallet_id = COALESCE(?, wallet_id),
-               default_category_id = COALESCE(?, default_category_id),
-               hit_count = hit_count + 1,
-               updated_at = ?
-           WHERE id = ?`,
-          [safeWalletId, input.categoryId || null, now, existingSender.id],
-        );
-      } else {
-        await database.runAsync(
-          `INSERT INTO sender_rules (id, normalized_sender, wallet_id, default_category_id, hit_count, updated_at)
-           VALUES (?, ?, ?, ?, 1, ?)`,
-          [generateId(), normSender, safeWalletId, input.categoryId || null, now],
-        );
-      }
+      await database.runAsync(
+        `INSERT INTO sender_rules (id, normalized_sender, wallet_id, default_category_id, hit_count, updated_at)
+         VALUES (?, ?, ?, ?, 1, ?)
+         ON CONFLICT(normalized_sender) DO UPDATE SET
+           wallet_id = COALESCE(excluded.wallet_id, sender_rules.wallet_id),
+           default_category_id = COALESCE(excluded.default_category_id, sender_rules.default_category_id),
+           hit_count = sender_rules.hit_count + 1,
+           updated_at = excluded.updated_at`,
+        [generateId(), normSender, safeWalletId, input.categoryId || null, now],
+      );
     }
   }
 
@@ -161,60 +153,57 @@ export async function learnFromUserCorrection(input: {
   const norm = normalizeMerchantKeyword(display);
   if (!norm || norm.length < 2) return null;
 
+  const incomingSource = input.source || "learned";
   const existing = (await database.getFirstAsync(
     "SELECT * FROM merchant_rules WHERE normalized_keyword = ?",
     [norm],
   )) as any;
 
-  if (existing) {
+  // Never let automatic learning overwrite or downgrade a user-authored manual rule
+  if (existing && existing.source === "manual" && incomingSource !== "manual") {
     const nextHits = Number(existing.hit_count || 0) + 1;
     await database.runAsync(
-      `UPDATE merchant_rules
-       SET display_keyword = ?,
-           category_id = ?,
-           wallet_id = ?,
-           hit_count = ?,
-           last_used = ?,
-           source = ?
-       WHERE id = ?`,
-      [
-        display,
-        input.categoryId ?? existing.category_id ?? null,
-        safeWalletId ?? existing.wallet_id ?? null,
-        nextHits,
-        now,
-        input.source || existing.source || "learned",
-        existing.id,
-      ],
+      `UPDATE merchant_rules SET hit_count = ?, last_used = ? WHERE id = ?`,
+      [nextHits, now, existing.id],
     );
     return {
       id: existing.id,
       normalizedKeyword: norm,
-      displayKeyword: display,
-      categoryId: input.categoryId ?? existing.category_id ?? null,
-      walletId: safeWalletId ?? existing.wallet_id ?? null,
+      displayKeyword: existing.display_keyword,
+      categoryId: existing.category_id ?? null,
+      walletId: existing.wallet_id ?? null,
       hitCount: nextHits,
       lastUsed: now,
-      source: input.source || existing.source || "learned",
+      source: "manual",
     };
   }
 
-  const id = generateId();
-  const source = input.source || "learned";
+  const id = existing?.id || generateId();
   await database.runAsync(
     `INSERT INTO merchant_rules (id, normalized_keyword, display_keyword, category_id, wallet_id, hit_count, last_used, source)
-     VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
-    [id, norm, display, input.categoryId || null, safeWalletId, now, source],
+     VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+     ON CONFLICT(normalized_keyword) DO UPDATE SET
+       display_keyword = excluded.display_keyword,
+       category_id = COALESCE(excluded.category_id, merchant_rules.category_id),
+       wallet_id = COALESCE(excluded.wallet_id, merchant_rules.wallet_id),
+       hit_count = merchant_rules.hit_count + 1,
+       last_used = excluded.last_used,
+       source = excluded.source`,
+    [id, norm, display, input.categoryId || null, safeWalletId, now, incomingSource],
   );
+  const saved = (await database.getFirstAsync(
+    "SELECT * FROM merchant_rules WHERE normalized_keyword = ?",
+    [norm],
+  )) as any;
   return {
-    id,
+    id: saved?.id || id,
     normalizedKeyword: norm,
-    displayKeyword: display,
-    categoryId: input.categoryId || null,
-    walletId: safeWalletId,
-    hitCount: 1,
-    lastUsed: now,
-    source,
+    displayKeyword: saved?.display_keyword || display,
+    categoryId: saved?.category_id ?? null,
+    walletId: saved?.wallet_id ?? null,
+    hitCount: Number(saved?.hit_count || 1),
+    lastUsed: Number(saved?.last_used || now),
+    source: (saved?.source as "learned" | "manual") || incomingSource,
   };
 }
 
@@ -360,8 +349,14 @@ export async function resolveWithLearnedRules(input: {
       )) as any[];
       for (const r of allRules) {
         const kw = String(r.normalized_keyword || "");
-        if (!kw) continue;
-        if (normMerchant.includes(kw) || kw.includes(normMerchant)) {
+        if (kw.length < 3 || normMerchant.length < 3) continue;
+        const paddedMerchant = ` ${normMerchant} `;
+        const paddedKw = ` ${kw} `;
+        if (
+          paddedMerchant.includes(paddedKw) ||
+          paddedKw.includes(paddedMerchant) ||
+          (kw.length >= 4 && normMerchant.includes(kw))
+        ) {
           const score = 0.85;
           if (!fuzzyMerchantRule || score > fuzzyMerchantRule.score) {
             fuzzyMerchantRule = { rule: r, score };
@@ -383,10 +378,10 @@ export async function resolveWithLearnedRules(input: {
     senderCategoryId;
 
   const resolvedWalletId =
-    exactMerchantRule?.wallet_id ||
-    fuzzyMerchantRule?.rule?.wallet_id ||
     senderWalletId ||
-    input.parsedWalletId;
+    input.parsedWalletId ||
+    exactMerchantRule?.wallet_id ||
+    fuzzyMerchantRule?.rule?.wallet_id;
 
   if (input.isForeignCurrency) {
     return {
@@ -621,7 +616,7 @@ export async function reconcileCashEnvelopeGap(input: {
       resolvedCategoryId = existingAdj.id;
     } else {
       const created = await db.categories.createCategory({
-        name: "تسوية كاش",
+        name: "Cash Adjustment",
         type: "expense",
         color: "slate",
         icon: "cash-outline",
@@ -636,8 +631,8 @@ export async function reconcileCashEnvelopeGap(input: {
     type: "expense",
     categoryId: resolvedCategoryId,
     accountId: cashWallet.id,
-    description: "تسوية كاش (فرق السحب)",
-    note: input.note || "تسوية صريحة لفرق الكاش بعد سحب ATM",
+    description: "Cash adjustment (ATM gap)",
+    note: input.note || "Explicit cash reconciliation after ATM withdrawal",
     date: when.toISOString(),
     updatedAt: when.getTime(),
   });

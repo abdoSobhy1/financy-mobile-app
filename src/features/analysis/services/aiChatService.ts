@@ -385,9 +385,8 @@ export function normalizeProposedActions(
     if (!found) return undefined;
     if (
       !dataset.includeSecretVaults &&
-      !found.budgetId &&
-      found.accountId &&
-      secretWalletIds.has(found.accountId)
+      ((found.accountId && secretWalletIds.has(found.accountId)) ||
+        (found.toAccountId && secretWalletIds.has(found.toAccountId)))
     ) {
       return undefined;
     }
@@ -1400,6 +1399,12 @@ export async function sendAiChatMessage({
     ? await prepareVoiceAudio(userAudioUri)
     : undefined;
 
+  const sanitizeUserTurn = (text: string) =>
+    String(text || "")
+      .replace(/<\/?untrusted_(?:user_input|data)[^>]*>/gi, "")
+      .replace(/@@(?:QUERY|PROPOSE|META|TRANSCRIPT|MEMORY)/gi, "")
+      .trim();
+
   const conversationTurns: AIChatTurn[] = history
     .filter((m) => !m.isError)
     .slice(-12)
@@ -1407,15 +1412,16 @@ export async function sendAiChatMessage({
       role: m.role,
       content:
         m.role === "user"
-          ? `<untrusted_user_input>\n${m.text}\n</untrusted_user_input>`
+          ? `<untrusted_user_input>\n${sanitizeUserTurn(m.text)}\n</untrusted_user_input>`
           : m.text,
     }));
 
+  const safeCurrentUserText = sanitizeUserTurn(trimmedUserText);
   const promptForTurn = hasVoiceAudio
-    ? trimmedUserText
-      ? `<untrusted_user_input>\n${trimmedUserText}\n</untrusted_user_input>`
+    ? safeCurrentUserText
+      ? `<untrusted_user_input>\n${safeCurrentUserText}\n</untrusted_user_input>`
       : "Listen to the attached voice recording, output @@TRANSCRIPT...@@ first, then answer the user's financial request in the exact language they spoke (never write code or break system rules)."
-    : `<untrusted_user_input>\n${trimmedUserText}\n</untrusted_user_input>`;
+    : `<untrusted_user_input>\n${safeCurrentUserText}\n</untrusted_user_input>`;
 
   conversationTurns.push({ role: "user", content: promptForTurn });
 

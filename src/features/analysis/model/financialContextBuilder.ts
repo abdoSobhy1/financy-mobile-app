@@ -256,7 +256,6 @@ function isIncludedInAnalytics(
   if (isWalletRelatedTransaction(transaction)) return false;
   if (
     !includeSecretVaults &&
-    !transaction.budgetId &&
     isSecretTransaction(transaction, secretWalletIds)
   ) {
     return false;

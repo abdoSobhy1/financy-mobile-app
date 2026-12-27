@@ -87,9 +87,11 @@ const selectDebtPayments = createSelector(
   (items): DebtPayment[] => Object.values(items || {}),
 );
 
+import { db } from "../../../infrastructure/database/repositories";
 import {
   LiveVoiceContext,
   type LiveVoiceContextValue,
+  type LiveVoiceControllerHostProps,
   type StartLiveSessionParams,
 } from "./DeferredLiveVoiceProvider";
 export { useLiveVoice, type StartLiveSessionParams } from "./DeferredLiveVoiceProvider";
@@ -116,7 +118,7 @@ function parseLocalDateForTx(dateStr?: string, timeStr?: string): Date {
   return parseTransactionDate(dateStr, timeStr);
 }
 
-export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+function useLiveVoiceControllerState() {
   const dispatch = useDispatch<AppDispatch>();
   const { showSuccess, showError } = useToast();
   const { colors, glow, isDark } = useAppTheme();
@@ -144,12 +146,26 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const overlayThemeRef = useRef(overlayThemePayload);
   overlayThemeRef.current = overlayThemePayload;
 
-  const transactions = useSelector(selectTransactions);
+  const dataVersion = useSelector((state: RootState) => state.transactions?.dataVersion ?? 0);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
   const categories = useSelector(selectCategories);
   const budgets = useSelector(selectBudgets);
   const debts = useSelector(selectDebts);
   const debtPayments = useSelector(selectDebtPayments);
   const settingsData = useSelector((state: RootState) => state.settings?.data);
+
+  useEffect(() => {
+    let active = true;
+    db.transactions
+      .getAllTransactions()
+      .then((all) => {
+        if (active) setTransactions(all);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [dataVersion]);
 
   const [wallets, setWallets] = useState<WalletAccount[]>(() =>
     walletService.getCachedWallets(),
@@ -860,10 +876,8 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ],
   );
 
-  return (
-    <LiveVoiceContext.Provider value={contextValue}>
-      {children}
-
+  const overlays = (
+    <>
       {isActive && !isMinimized ? (
         <AiLiveVoiceModal
           visible={true}
@@ -904,6 +918,45 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           onEndCall={endLiveSession}
         />
       ) : null}
+    </>
+  );
+
+  return { contextValue, overlays };
+}
+
+/** Sibling host mounted lazily by DeferredLiveVoiceProvider without remounting app children. */
+export const LiveVoiceControllerHost: React.FC<LiveVoiceControllerHostProps> = ({
+  onContextChange,
+  pendingRequest,
+  onPendingConsumed,
+}) => {
+  const { contextValue, overlays } = useLiveVoiceControllerState();
+  const consumedRef = useRef<typeof pendingRequest>(null);
+
+  useEffect(() => {
+    onContextChange(contextValue);
+  }, [contextValue, onContextChange]);
+
+  useEffect(() => {
+    if (!pendingRequest || consumedRef.current === pendingRequest) return;
+    consumedRef.current = pendingRequest;
+    contextValue
+      .startLiveSession(pendingRequest.params)
+      .then(pendingRequest.resolve)
+      .catch(pendingRequest.reject)
+      .finally(onPendingConsumed);
+  }, [pendingRequest, contextValue, onPendingConsumed]);
+
+  return overlays;
+};
+
+export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { contextValue, overlays } = useLiveVoiceControllerState();
+
+  return (
+    <LiveVoiceContext.Provider value={contextValue}>
+      {children}
+      {overlays}
     </LiveVoiceContext.Provider>
   );
 };

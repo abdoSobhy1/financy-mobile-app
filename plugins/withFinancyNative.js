@@ -156,17 +156,13 @@ function withFinancyNative(config) {
       app.receiver.push({
         $: {
           "android:name": ".FinancyCashWidgetProvider",
-          "android:label": "Financy — كاش سريع",
+          "android:label": "Financy — Quick Cash",
           "android:exported": "true",
         },
         "intent-filter": [
           {
             action: [
               { $: { "android:name": "android.appwidget.action.APPWIDGET_UPDATE" } },
-              { $: { "android:name": "com.sobhy.financy.widget.ACTION_SELECT_AMOUNT" } },
-              { $: { "android:name": "com.sobhy.financy.widget.ACTION_SELECT_CATEGORY" } },
-              { $: { "android:name": "com.sobhy.financy.widget.ACTION_UNDO_LAST" } },
-              { $: { "android:name": "com.sobhy.financy.widget.ACTION_REFRESH" } },
             ],
           },
         ],
@@ -178,6 +174,16 @@ function withFinancyNative(config) {
             },
           },
         ],
+      });
+    }
+
+    if (!app.receiver.some((r) => r.$?.["android:name"] === ".FinancyWidgetActionReceiver")) {
+      app.receiver.push({
+        $: {
+          "android:name": ".FinancyWidgetActionReceiver",
+          "android:enabled": "true",
+          "android:exported": "false",
+        },
       });
     }
 
@@ -317,7 +323,7 @@ function withFinancyNative(config) {
     if (!contents.includes("ShareIntentModule.captureIntent(this, intent)")) {
       contents = contents.replace(
         "super.onCreate(null)",
-        "super.onCreate(null)\n    ShareIntentModule.captureIntent(this, intent)",
+        "super.onCreate(null)\n    if (savedInstanceState == null) {\n      ShareIntentModule.captureIntent(this, intent)\n    }",
       );
     }
     if (!contents.includes("override fun onNewIntent(")) {

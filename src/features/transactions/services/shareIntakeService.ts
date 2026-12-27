@@ -121,7 +121,7 @@ export async function processSharedImage(
             .map((item) => ({
               amount: item.price,
               type: ocr.type || "expense",
-              description: item.name || ocr.description || "إيصال",
+              description: item.name || ocr.description || "Receipt",
               date: ocr.date || new Date(),
               categoryId: item.categoryId || ocr.categoryId,
               note: ocr.note,
@@ -134,7 +134,7 @@ export async function processSharedImage(
               {
                 amount: ocr.amount,
                 type: ocr.type || "expense",
-                description: ocr.description || (ocr.isInstaPay ? "إنستاباي" : "إيصال"),
+                description: ocr.description || (ocr.isInstaPay ? "InstaPay" : "Receipt"),
                 date: ocr.date || new Date(),
                 categoryId: ocr.categoryId,
                 note: ocr.note,
@@ -175,5 +175,14 @@ export async function processSharedImage(
       reason: "ocr_failed",
       source: "share_image",
     };
+  } finally {
+    try {
+      const FileSystem = require("expo-file-system");
+      if (imageUri.trim().startsWith("file://") && imageUri.includes("shared_receipt_")) {
+        await FileSystem.deleteAsync(imageUri.trim(), { idempotent: true });
+      }
+    } catch {
+      // Non-fatal temp cleanup
+    }
   }
 }

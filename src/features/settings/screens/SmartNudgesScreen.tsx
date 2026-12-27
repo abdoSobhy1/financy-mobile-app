@@ -7,14 +7,14 @@ import { useSmartNudgesScreen } from "../hooks/useSmartNudgesScreen";
 import type { LockScreenDetailLevel, NudgeTone } from "../../../infrastructure/notifications/nudgeMessages";
 
 const TONE_OPTIONS: Array<{ value: NudgeTone; label: string; desc: string }> = [
-  { value: "calm", label: "هادي", desc: "رسائل هادية ومباشرة بدون هزار" },
-  { value: "playful", label: "مرح", desc: "مصري دافي وخفيف (الافتراضي)" },
-  { value: "direct", label: "صريح", desc: "أرقام واضحة وكلام مختصر جداً" },
+  { value: "calm", label: "Calm", desc: "Gentle, grounded reminders with minimal banter" },
+  { value: "playful", label: "Playful", desc: "Warm, light, zero-guilt check-ins (Default)" },
+  { value: "direct", label: "Direct", desc: "Crisp numbers and concise prompts" },
 ];
 
 const DETAIL_OPTIONS: Array<{ value: LockScreenDetailLevel; label: string }> = [
-  { value: "full", label: "كامل بالأرقام" },
-  { value: "minimal", label: "مختصر بدون أرقام" },
+  { value: "full", label: "Full with amounts" },
+  { value: "minimal", label: "Minimal (hide amounts)" },
 ];
 
 function formatHour(hour: number): string {
@@ -43,8 +43,8 @@ export const SmartNudgesScreen: React.FC = () => {
       <StatusBar barStyle={isDark ? "light-content" : "dark-content"} backgroundColor="transparent" translucent />
       <SafeAreaView edges={["top"]} style={{ flex: 1 }}>
         <AppHeader
-          title="التنبيهات الذكية"
-          subtitle="أوقات عشوائية ذكية بدل التذكير الثابت"
+          title="Smart Nudges"
+          subtitle="Randomized, data-backed check-ins"
           showBack
           showSettings={false}
         />
@@ -52,28 +52,28 @@ export const SmartNudgesScreen: React.FC = () => {
         <ScrollView contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: 80 }}>
           {shouldAskFewerInApp && (
             <Card variant="default" style={{ padding: spacing.md, backgroundColor: colors.primaryContainer }}>
-              <Text style={[typography.bodyLarge, { color: colors.onPrimaryContainer, fontWeight: "700", textAlign: "right" }]}>
-                لاحظنا إنك تجاهلت ٣ تنبيهات ورا بعض
+              <Text style={[typography.bodyLarge, { color: colors.onPrimaryContainer, fontWeight: "700" }]}>
+                We noticed you dismissed 3 nudges in a row
               </Text>
-              <Text style={[typography.bodySmall, { color: colors.onPrimaryContainer, textAlign: "right", marginTop: 4, marginBottom: spacing.sm }]}>
-                أوقفنا التنبيهات ٣ أيام عشان ما نزعجكش. تحب نقلل عددها اليومي؟
+              <Text style={[typography.bodySmall, { color: colors.onPrimaryContainer, marginTop: 4, marginBottom: spacing.sm }]}>
+                We paused nudges for 3 days so we don't bother you. Would you like fewer daily reminders?
               </Text>
-              <View style={{ flexDirection: "row-reverse", gap: 8 }}>
-                <Button title="أيوه قلّلها" size="small" onPress={() => handleReduceFrequencyPrompt(true)} />
-                <Button title="خلّيها زي ما هي" size="small" variant="secondary" onPress={() => handleReduceFrequencyPrompt(false)} />
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                <Button title="Yes, fewer" size="small" onPress={() => handleReduceFrequencyPrompt(true)} />
+                <Button title="Keep current" size="small" variant="secondary" onPress={() => handleReduceFrequencyPrompt(false)} />
               </View>
             </Card>
           )}
 
           {/* Master toggle */}
           <Card variant="default" style={{ padding: spacing.md }}>
-            <View style={{ flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", minHeight: 48 }}>
-              <View style={{ flex: 1, marginLeft: 12 }}>
-                <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700", textAlign: "right" }]}>
-                  تفعيل التنبيهات الذكية
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 48 }}>
+              <View style={{ flex: 1, marginRight: 12 }}>
+                <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>
+                  Enable Smart Nudges
                 </Text>
-                <Text style={[typography.caption, { color: colors.onSurfaceVariant, textAlign: "right" }]}>
-                  بتوصل في أوقات نشاطك بأرقام حقيقية وأزرار تسجيل فوري
+                <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>
+                  Delivered during your active hours with live numbers and quick actions
                 </Text>
               </View>
               <Switch value={settings.enabled} onValueChange={handleToggleEnabled} />
@@ -82,17 +82,17 @@ export const SmartNudgesScreen: React.FC = () => {
 
           {/* Max per day */}
           <Card variant="default" style={{ padding: spacing.md }}>
-            <Text style={[typography.label, { color: colors.onSurface, textAlign: "right", marginBottom: spacing.sm }]}>
-              الحد الأقصى في اليوم (0 - 3)
+            <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
+              Daily Cap (0 – 3)
             </Text>
-            <View style={{ flexDirection: "row-reverse", gap: 8 }}>
+            <View style={{ flexDirection: "row", gap: 8 }}>
               {[0, 1, 2, 3].map((n) => {
                 const active = settings.maxPerDay === n;
                 return (
                   <TouchableOpacity
                     key={n}
                     accessibilityRole="button"
-                    accessibilityLabel={`حد أقصى ${n} تنبيهات في اليوم`}
+                    accessibilityLabel={`Maximum ${n} nudges per day`}
                     onPress={() => handleSetMaxPerDay(n)}
                     style={{
                       flex: 1,
@@ -115,16 +115,16 @@ export const SmartNudgesScreen: React.FC = () => {
 
           {/* Quiet hours */}
           <Card variant="default" style={{ padding: spacing.md }}>
-            <Text style={[typography.label, { color: colors.onSurface, textAlign: "right", marginBottom: spacing.sm }]}>
-              ساعات الهدوء (ممنوع الإشعارات فيها)
+            <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
+              Quiet Hours (No notifications)
             </Text>
-            <View style={{ flexDirection: "row-reverse", justifyContent: "space-between", gap: 12 }}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
               <View style={{ flex: 1, alignItems: "center", gap: 6 }}>
-                <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>من الساعة</Text>
+                <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>From</Text>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                   <TouchableOpacity
                     accessibilityRole="button"
-                    accessibilityLabel="تقليل بداية ساعات الهدوء"
+                    accessibilityLabel="Decrease quiet hours start"
                     onPress={() => handleShiftQuietHour("start", -1)}
                     style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: glass.surfaceElevated }}>
                     <Text style={{ color: colors.onSurface, fontSize: 18, fontWeight: "700" }}>−</Text>
@@ -134,7 +134,7 @@ export const SmartNudgesScreen: React.FC = () => {
                   </Text>
                   <TouchableOpacity
                     accessibilityRole="button"
-                    accessibilityLabel="زيادة بداية ساعات الهدوء"
+                    accessibilityLabel="Increase quiet hours start"
                     onPress={() => handleShiftQuietHour("start", 1)}
                     style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: glass.surfaceElevated }}>
                     <Text style={{ color: colors.onSurface, fontSize: 18, fontWeight: "700" }}>+</Text>
@@ -142,11 +142,11 @@ export const SmartNudgesScreen: React.FC = () => {
                 </View>
               </View>
               <View style={{ flex: 1, alignItems: "center", gap: 6 }}>
-                <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>لحد الساعة</Text>
+                <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>Until</Text>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                   <TouchableOpacity
                     accessibilityRole="button"
-                    accessibilityLabel="تقليل نهاية ساعات الهدوء"
+                    accessibilityLabel="Decrease quiet hours end"
                     onPress={() => handleShiftQuietHour("end", -1)}
                     style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: glass.surfaceElevated }}>
                     <Text style={{ color: colors.onSurface, fontSize: 18, fontWeight: "700" }}>−</Text>
@@ -156,7 +156,7 @@ export const SmartNudgesScreen: React.FC = () => {
                   </Text>
                   <TouchableOpacity
                     accessibilityRole="button"
-                    accessibilityLabel="زيادة نهاية ساعات الهدوء"
+                    accessibilityLabel="Increase quiet hours end"
                     onPress={() => handleShiftQuietHour("end", 1)}
                     style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: glass.surfaceElevated }}>
                     <Text style={{ color: colors.onSurface, fontSize: 18, fontWeight: "700" }}>+</Text>
@@ -168,8 +168,8 @@ export const SmartNudgesScreen: React.FC = () => {
 
           {/* Tone selector */}
           <Card variant="default" style={{ padding: spacing.md, gap: spacing.xs }}>
-            <Text style={[typography.label, { color: colors.onSurface, textAlign: "right", marginBottom: 4 }]}>
-              أسلوب الرسائل
+            <Text style={[typography.label, { color: colors.onSurface, marginBottom: 4 }]}>
+              Message Tone
             </Text>
             {TONE_OPTIONS.map((opt) => {
               const active = settings.tone === opt.value;
@@ -177,7 +177,7 @@ export const SmartNudgesScreen: React.FC = () => {
                 <TouchableOpacity
                   key={opt.value}
                   accessibilityRole="button"
-                  accessibilityLabel={`اختيار أسلوب ${opt.label}`}
+                  accessibilityLabel={`Select ${opt.label} tone`}
                   onPress={() => handleSetTone(opt.value)}
                   style={{
                     minHeight: 52,
@@ -188,10 +188,10 @@ export const SmartNudgesScreen: React.FC = () => {
                     borderColor: active ? colors.primary : glass.border,
                     backgroundColor: active ? colors.primaryContainer : glass.surfaceElevated,
                   }}>
-                  <Text style={{ fontWeight: "700", fontSize: 15, color: active ? colors.onPrimaryContainer : colors.onSurface, textAlign: "right" }}>
+                  <Text style={{ fontWeight: "700", fontSize: 15, color: active ? colors.onPrimaryContainer : colors.onSurface }}>
                     {opt.label}
                   </Text>
-                  <Text style={{ fontSize: 12, color: active ? colors.onPrimaryContainer : colors.onSurfaceVariant, textAlign: "right", marginTop: 2 }}>
+                  <Text style={{ fontSize: 12, color: active ? colors.onPrimaryContainer : colors.onSurfaceVariant, marginTop: 2 }}>
                     {opt.desc}
                   </Text>
                 </TouchableOpacity>
@@ -201,10 +201,10 @@ export const SmartNudgesScreen: React.FC = () => {
 
           {/* Lock screen detail level */}
           <Card variant="default" style={{ padding: spacing.md }}>
-            <Text style={[typography.label, { color: colors.onSurface, textAlign: "right", marginBottom: spacing.sm }]}>
-              تفاصيل شاشة القفل (المحافظ السرية لا تظهر أبداً)
+            <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
+              Lock Screen Privacy (Secret wallets are always hidden)
             </Text>
-            <View style={{ flexDirection: "row-reverse", gap: 8 }}>
+            <View style={{ flexDirection: "row", gap: 8 }}>
               {DETAIL_OPTIONS.map((opt) => {
                 const active = settings.lockScreenDetail === opt.value;
                 return (
@@ -218,12 +218,13 @@ export const SmartNudgesScreen: React.FC = () => {
                       minHeight: 48,
                       alignItems: "center",
                       justifyContent: "center",
+                      paddingHorizontal: 8,
                       borderRadius: radius.md,
                       borderWidth: 1,
                       borderColor: active ? colors.primary : glass.border,
                       backgroundColor: active ? colors.primaryContainer : glass.surfaceElevated,
                     }}>
-                    <Text style={{ fontWeight: "700", color: active ? colors.onPrimaryContainer : colors.onSurface }}>
+                    <Text style={{ fontWeight: "700", fontSize: 13, color: active ? colors.onPrimaryContainer : colors.onSurface, textAlign: "center" }}>
                       {opt.label}
                     </Text>
                   </TouchableOpacity>
@@ -234,28 +235,28 @@ export const SmartNudgesScreen: React.FC = () => {
 
           {/* Stats */}
           <Card variant="default" style={{ padding: spacing.md }}>
-            <Text style={[typography.label, { color: colors.onSurface, textAlign: "right", marginBottom: spacing.sm }]}>
-              إحصائيات التنبيهات
+            <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
+              Nudge Stats
             </Text>
-            <View style={{ flexDirection: "row-reverse", justifyContent: "space-around" }}>
+            <View style={{ flexDirection: "row", justifyContent: "space-around" }}>
               <View style={{ alignItems: "center" }}>
                 <Text style={[typography.h3, { color: colors.onSurface }]}>{stats.sent}</Text>
-                <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>أُرسلت</Text>
+                <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>Sent</Text>
               </View>
               <View style={{ alignItems: "center" }}>
                 <Text style={[typography.h3, { color: colors.primary }]}>{stats.actedOn}</Text>
-                <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>تفاعلت معها</Text>
+                <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>Acted on</Text>
               </View>
               <View style={{ alignItems: "center" }}>
                 <Text style={[typography.h3, { color: colors.onSurface }]}>{stats.cleanDays}</Text>
-                <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>أيام بدون مصاريف</Text>
+                <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>No-spend days</Text>
               </View>
             </View>
           </Card>
 
           {/* Test nudge button */}
           <Button
-            title={testing ? "جاري الإرسال..." : "جرّب إشعار دلوقتي"}
+            title={testing ? "Sending..." : "Send Test Nudge Now"}
             onPress={handleSendTestNudge}
             loading={testing}
             size="large"

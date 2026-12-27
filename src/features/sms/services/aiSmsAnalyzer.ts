@@ -129,7 +129,15 @@ function extractFirstJsonObject(raw: string): string {
 function parseNumericAmount(val: unknown): number | undefined {
   if (typeof val === "number" && Number.isFinite(val) && val > 0) return val;
   if (typeof val === "string") {
-    const num = parseFloat(val.replace(/,/g, "").trim());
+    const western = val
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+      .trim();
+    // Preserve decimal comma ("12,50" -> "12.50") while stripping thousands commas ("1,250.00")
+    const normalized = /^\d+,\d{1,2}$/.test(western)
+      ? western.replace(",", ".")
+      : western.replace(/,/g, "");
+    const num = parseFloat(normalized);
     if (Number.isFinite(num) && num > 0) return num;
   }
   return undefined;

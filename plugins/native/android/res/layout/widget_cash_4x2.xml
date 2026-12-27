@@ -2,26 +2,26 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:layoutDirection="rtl"
+    android:layoutDirection="ltr"
     android:orientation="vertical"
     android:background="@drawable/widget_container_bg"
-    android:padding="10dp">
+    android:padding="12dp">
 
-    <!-- Row 1: Today spent + Safe to spend (or 10s Undo banner) -->
+    <!-- Row 1: Today spent + Safe-to-Spend capsule pill (or 10s Undo banner) -->
     <LinearLayout
         android:id="@+id/widget_summary_row"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:layout_marginBottom="6dp">
+        android:layout_marginBottom="8dp">
 
         <TextView
             android:id="@+id/widget_today_text"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="النهاردة صرفت 0 ج"
+            android:text="Today · 0 EGP"
             android:textColor="@color/widget_text_primary"
             android:textSize="13sp"
             android:textStyle="bold"
@@ -32,9 +32,14 @@
             android:id="@+id/widget_safe_text"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="تقدر تصرف 0 ج بأمان"
+            android:background="@drawable/widget_safe_pill_bg"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:paddingTop="3dp"
+            android:paddingBottom="3dp"
+            android:text="Safe 0 EGP/day"
             android:textColor="@color/widget_safe_accent"
-            android:textSize="12sp"
+            android:textSize="11sp"
             android:textStyle="bold"
             android:maxLines="1"
             android:ellipsize="end"
@@ -48,11 +53,11 @@
         android:orientation="horizontal"
         android:gravity="center_vertical"
         android:background="@drawable/widget_undo_bg"
-        android:paddingStart="10dp"
-        android:paddingEnd="8dp"
+        android:paddingStart="12dp"
+        android:paddingEnd="6dp"
         android:paddingTop="4dp"
         android:paddingBottom="4dp"
-        android:layout_marginBottom="6dp"
+        android:layout_marginBottom="8dp"
         android:visibility="gone">
 
         <TextView
@@ -60,9 +65,9 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="اتسجلت ✓"
+            android:text="Logged ✓"
             android:textColor="@color/widget_undo_text"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:textStyle="bold"
             android:maxLines="1"
             android:ellipsize="end" />
@@ -70,19 +75,20 @@
         <TextView
             android:id="@+id/widget_undo_btn"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="30dp"
             android:minWidth="56dp"
             android:gravity="center"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:text="تراجع"
-            android:contentDescription="تراجع عن آخر عملية"
-            android:textColor="@color/widget_undo_text"
-            android:textSize="13sp"
+            android:background="@drawable/widget_undo_btn_bg"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="Undo"
+            android:contentDescription="Undo last logged expense"
+            android:textColor="@color/widget_undo_btn_text"
+            android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Row 2: Amount chips -->
+    <!-- Row 2: Amount chips (20 / 50 / 100 / Other) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -96,56 +102,56 @@
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:minHeight="48dp"
+            android:minHeight="44dp"
             android:gravity="center"
             android:background="@drawable/widget_chip_bg"
             android:text="20"
-            android:contentDescription="اختر 20 جنيه"
+            android:contentDescription="Select 20"
             android:textColor="@color/widget_text_primary"
             android:textSize="15sp"
             android:textStyle="bold"
-            android:layout_marginEnd="4dp" />
+            android:layout_marginEnd="6dp" />
 
         <TextView
             android:id="@+id/widget_amt_2"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:minHeight="48dp"
+            android:minHeight="44dp"
             android:gravity="center"
             android:background="@drawable/widget_chip_bg"
             android:text="50"
-            android:contentDescription="اختر 50 جنيه"
+            android:contentDescription="Select 50"
             android:textColor="@color/widget_text_primary"
             android:textSize="15sp"
             android:textStyle="bold"
-            android:layout_marginEnd="4dp" />
+            android:layout_marginEnd="6dp" />
 
         <TextView
             android:id="@+id/widget_amt_3"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:minHeight="48dp"
+            android:minHeight="44dp"
             android:gravity="center"
             android:background="@drawable/widget_chip_bg"
             android:text="100"
-            android:contentDescription="اختر 100 جنيه"
+            android:contentDescription="Select 100"
             android:textColor="@color/widget_text_primary"
             android:textSize="15sp"
             android:textStyle="bold"
-            android:layout_marginEnd="4dp" />
+            android:layout_marginEnd="6dp" />
 
         <TextView
             android:id="@+id/widget_amt_other"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_weight="1.25"
-            android:minHeight="48dp"
+            android:layout_weight="1.15"
+            android:minHeight="44dp"
             android:gravity="center"
             android:background="@drawable/widget_chip_bg"
-            android:text="مبلغ آخر"
-            android:contentDescription="إدخال مبلغ آخر"
+            android:text="Other"
+            android:contentDescription="Enter custom amount"
             android:textColor="@color/widget_text_secondary"
             android:textSize="12sp"
             android:textStyle="bold"
@@ -159,85 +165,85 @@
         android:layout_weight="1"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:layout_marginBottom="6dp">
+        android:layout_marginBottom="8dp">
 
         <TextView
             android:id="@+id/widget_cat_1"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:minHeight="48dp"
+            android:minHeight="44dp"
             android:gravity="center"
             android:background="@drawable/widget_cat_chip_bg"
-            android:text="أكل"
-            android:contentDescription="تسجيل في بند أكل"
+            android:text="Food"
+            android:contentDescription="Log in Food"
             android:textColor="@color/widget_text_primary"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:textStyle="bold"
             android:maxLines="1"
             android:ellipsize="end"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp"
-            android:layout_marginEnd="4dp" />
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:layout_marginEnd="6dp" />
 
         <TextView
             android:id="@+id/widget_cat_2"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:minHeight="48dp"
+            android:minHeight="44dp"
             android:gravity="center"
             android:background="@drawable/widget_cat_chip_bg"
-            android:text="مواصلات"
-            android:contentDescription="تسجيل في بند مواصلات"
+            android:text="Transport"
+            android:contentDescription="Log in Transport"
             android:textColor="@color/widget_text_primary"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:textStyle="bold"
             android:maxLines="1"
             android:ellipsize="end"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp"
-            android:layout_marginEnd="4dp" />
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:layout_marginEnd="6dp" />
 
         <TextView
             android:id="@+id/widget_cat_3"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:minHeight="48dp"
+            android:minHeight="44dp"
             android:gravity="center"
             android:background="@drawable/widget_cat_chip_bg"
-            android:text="قهوة"
-            android:contentDescription="تسجيل في بند قهوة"
+            android:text="Coffee"
+            android:contentDescription="Log in Coffee"
             android:textColor="@color/widget_text_primary"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:textStyle="bold"
             android:maxLines="1"
             android:ellipsize="end"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp"
-            android:layout_marginEnd="4dp" />
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:layout_marginEnd="6dp" />
 
         <TextView
             android:id="@+id/widget_cat_4"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:minHeight="48dp"
+            android:minHeight="44dp"
             android:gravity="center"
             android:background="@drawable/widget_cat_chip_bg"
-            android:text="مشتريات"
-            android:contentDescription="تسجيل في بند مشتريات"
+            android:text="Shopping"
+            android:contentDescription="Log in Shopping"
             android:textColor="@color/widget_text_primary"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:textStyle="bold"
             android:maxLines="1"
             android:ellipsize="end"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp" />
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp" />
     </LinearLayout>
 
-    <!-- Row 4: Voice, Quick Add +, Cash wallet balance -->
+    <!-- Row 4: Voice capsule, Quick Add + capsule, Cash wallet balance -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -247,15 +253,14 @@
         <TextView
             android:id="@+id/widget_voice_btn"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minHeight="36dp"
-            android:minWidth="64dp"
+            android:layout_height="34dp"
+            android:minWidth="74dp"
             android:gravity="center"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:background="@drawable/widget_chip_bg"
-            android:text="🎤 صوت"
-            android:contentDescription="تسجيل بالصوت"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:background="@drawable/widget_pill_action_bg"
+            android:text="🎤 Voice"
+            android:contentDescription="Log expense by voice"
             android:textColor="@color/widget_text_primary"
             android:textSize="12sp"
             android:textStyle="bold"
@@ -264,15 +269,14 @@
         <TextView
             android:id="@+id/widget_quick_add_btn"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minHeight="36dp"
-            android:minWidth="48dp"
+            android:layout_height="34dp"
+            android:minWidth="46dp"
             android:gravity="center"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:background="@drawable/widget_chip_selected_bg"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:background="@drawable/widget_pill_accent_bg"
             android:text="+"
-            android:contentDescription="إضافة عملية سريعة"
+            android:contentDescription="Quick add expense"
             android:textColor="@color/widget_selected_text"
             android:textSize="16sp"
             android:textStyle="bold"
@@ -284,10 +288,10 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:gravity="end|center_vertical"
-            android:text="كاش: 0 ج"
-            android:contentDescription="رصيد محفظة الكاش"
+            android:text="Cash · 0 EGP"
+            android:contentDescription="Cash wallet balance"
             android:textColor="@color/widget_text_secondary"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:textStyle="bold"
             android:maxLines="1"
             android:ellipsize="end" />

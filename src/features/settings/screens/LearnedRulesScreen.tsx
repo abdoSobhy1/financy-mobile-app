@@ -24,26 +24,31 @@ export const LearnedRulesScreen: React.FC = () => {
   } = useLearnedRulesScreen();
 
   const walletName = (id: string | null) =>
-    id ? wallets.find((w) => w.id === id)?.name || "محفظة" : "تلقائي";
+    id ? wallets.find((w) => w.id === id)?.name || "Wallet" : "Auto";
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <AmbientGlowBackground variant="minimal" />
       <StatusBar barStyle={isDark ? "light-content" : "dark-content"} backgroundColor="transparent" translucent />
       <SafeAreaView edges={["top"]} style={{ flex: 1 }}>
-        <AppHeader title="القواعد المتعلمة" subtitle="توقعات محلية بدون إنترنت" showBack showSettings={false} />
+        <AppHeader
+          title="Learned Rules"
+          subtitle="On-device offline auto-categorization"
+          showBack
+          showSettings={false}
+        />
 
         <ScrollView contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: 80 }}>
           <Card variant="default" style={{ padding: spacing.md }}>
-            <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm, textAlign: "right" }]}>
-              إضافة قاعدة تاجر يدوية
+            <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
+              Add Manual Merchant Rule
             </Text>
             <TextInput
               value={keywordInput}
               onChangeText={setKeywordInput}
-              placeholder="مثال: ستاربكس أو أوبر"
+              placeholder="e.g. Starbucks or Uber"
               placeholderTextColor={colors.onSurfaceVariant}
-              accessibilityLabel="اسم التاجر أو الكلمة المفتاحية"
+              accessibilityLabel="Merchant name or keyword"
               style={{
                 minHeight: 48,
                 borderWidth: 1,
@@ -51,21 +56,20 @@ export const LearnedRulesScreen: React.FC = () => {
                 borderRadius: radius.md,
                 paddingHorizontal: 12,
                 color: colors.onSurface,
-                textAlign: "right",
                 marginBottom: spacing.sm,
               }}
             />
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: spacing.md }}>
-              {expenseCategories.slice(0, 12).map((cat) => {
+              {expenseCategories.map((cat) => {
                 const active = selectedCategoryId === cat.id;
                 return (
                   <TouchableOpacity
                     key={cat.id}
                     accessibilityRole="button"
-                    accessibilityLabel={`اختيار تصنيف ${cat.name}`}
+                    accessibilityLabel={`Select category ${cat.name}`}
                     onPress={() => setSelectedCategoryId(cat.id)}
                     style={{
-                      minHeight: 48,
+                      minHeight: 44,
                       justifyContent: "center",
                       paddingHorizontal: 14,
                       borderRadius: radius.pill,
@@ -80,33 +84,33 @@ export const LearnedRulesScreen: React.FC = () => {
                 );
               })}
             </ScrollView>
-            <Button title="حفظ القاعدة" onPress={handleAddRule} size="medium" fullWidth />
+            <Button title="Save Rule" onPress={handleAddRule} size="medium" fullWidth />
           </Card>
 
-          <Text style={[typography.label, { color: colors.onSurfaceVariant, textAlign: "right" }]}>
-            قواعد التجار ({merchantRules.length})
+          <Text style={[typography.label, { color: colors.onSurfaceVariant }]}>
+            Merchant Rules ({merchantRules.length})
           </Text>
           {merchantRules.length === 0 ? (
             <Card variant="default" style={{ padding: spacing.md }}>
-              <Text style={[typography.bodyMedium, { color: colors.onSurfaceVariant, textAlign: "right" }]}>
-                لسه مفيش قواعد متعلمة. أول ما تعدّل تصنيف أي عملية، التطبيق هيتعلمه تلقائياً هنا.
+              <Text style={[typography.bodyMedium, { color: colors.onSurfaceVariant }]}>
+                No learned rules yet. Whenever you categorize or edit a transaction, Financy learns it locally here.
               </Text>
             </Card>
           ) : (
             merchantRules.map((rule) => (
               <Card key={rule.id} variant="default" style={{ padding: spacing.md }}>
-                <View style={{ flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
                   <View style={{ flex: 1 }}>
-                    <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700", textAlign: "right" }]}>
+                    <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>
                       {rule.displayKeyword}
                     </Text>
-                    <Text style={[typography.caption, { color: colors.onSurfaceVariant, textAlign: "right", marginTop: 2 }]}>
-                      التصنيف: {rule.categoryId ? categoriesMap[rule.categoryId]?.name || "—" : "—"} • المحفظة: {walletName(rule.walletId)} • {rule.hitCount}×
+                    <Text style={[typography.caption, { color: colors.onSurfaceVariant, marginTop: 2 }]}>
+                      Category: {rule.categoryId ? categoriesMap[rule.categoryId]?.name || "—" : "—"} · Wallet: {walletName(rule.walletId)} · {rule.hitCount}×
                     </Text>
                   </View>
                   <TouchableOpacity
                     accessibilityRole="button"
-                    accessibilityLabel={`حذف قاعدة ${rule.displayKeyword}`}
+                    accessibilityLabel={`Delete rule ${rule.displayKeyword}`}
                     onPress={() => handleDeleteMerchantRule(rule.id)}
                     style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center" }}>
                     <Ionicons name="trash-outline" size={20} color={colors.error} />
@@ -118,23 +122,23 @@ export const LearnedRulesScreen: React.FC = () => {
 
           {senderRules.length > 0 && (
             <>
-              <Text style={[typography.label, { color: colors.onSurfaceVariant, textAlign: "right", marginTop: spacing.sm }]}>
-                قواعد مرسلي الرسائل ({senderRules.length})
+              <Text style={[typography.label, { color: colors.onSurfaceVariant, marginTop: spacing.sm }]}>
+                Bank Sender Rules ({senderRules.length})
               </Text>
               {senderRules.map((s) => (
                 <Card key={s.id} variant="default" style={{ padding: spacing.md }}>
-                  <View style={{ flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
                     <View style={{ flex: 1 }}>
-                      <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700", textAlign: "right" }]}>
+                      <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>
                         {s.normalizedSender}
                       </Text>
-                      <Text style={[typography.caption, { color: colors.onSurfaceVariant, textAlign: "right" }]}>
-                        المحفظة: {walletName(s.walletId)} • {s.hitCount}×
+                      <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>
+                        Wallet: {walletName(s.walletId)} · {s.hitCount}×
                       </Text>
                     </View>
                     <TouchableOpacity
                       accessibilityRole="button"
-                      accessibilityLabel={`حذف قاعدة ${s.normalizedSender}`}
+                      accessibilityLabel={`Delete sender rule ${s.normalizedSender}`}
                       onPress={() => handleDeleteSenderRule(s.id)}
                       style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center" }}>
                       <Ionicons name="trash-outline" size={20} color={colors.error} />

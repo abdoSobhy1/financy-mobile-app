@@ -256,9 +256,13 @@ export function selectTemplateWithoutRepeat(
   nowMs: number,
   rng: () => number,
   excludeIds: Set<string> = new Set(),
+  trigger?: NudgeTriggerType,
 ): NudgeTemplate {
   const tonePool = NUDGE_TEMPLATES.filter((t) => t.tone === tone);
   const intentTonePool = tonePool.filter((t) => t.intent === intent);
+  const triggerTonePool = trigger
+    ? intentTonePool.filter((t) => t.triggerTag === trigger)
+    : [];
 
   const notRepeated = (list: NudgeTemplate[]) =>
     list.filter(
@@ -267,7 +271,13 @@ export function selectTemplateWithoutRepeat(
         (!templateLastUsedMs[t.id] || nowMs - templateLastUsedMs[t.id] >= NO_REPEAT_WINDOW_MS),
     );
 
-  let candidates = notRepeated(intentTonePool);
+  let candidates = triggerTonePool.length > 0 ? notRepeated(triggerTonePool) : [];
+  if (candidates.length === 0 && triggerTonePool.length > 0) {
+    candidates = triggerTonePool;
+  }
+  if (candidates.length === 0) {
+    candidates = notRepeated(intentTonePool);
+  }
   if (candidates.length === 0) {
     candidates = notRepeated(tonePool);
   }
@@ -380,10 +390,12 @@ export function planNudgesForDay(input: {
   }
 
   const activeTriggers = getActiveTriggers(signals, state);
-  // Default: 1 nudge; 2 only if a trigger is active; always respect settings.maxPerDay (0..3)
+  // Default: 1 nudge; 2 if a trigger is active; up to 3 when user selects maxPerDay=3 and >=2 triggers are active
+  const triggerDesired =
+    activeTriggers.length >= 2 ? 3 : activeTriggers.length === 1 ? 2 : 1;
   const desiredCount = Math.min(
     Math.max(0, Math.min(3, settings.maxPerDay)),
-    activeTriggers.length > 0 ? 2 : 1,
+    triggerDesired,
   );
 
   if (desiredCount <= 0) {
@@ -444,11 +456,12 @@ export function planNudgesForDay(input: {
     pickedMinutes.push(minute);
     forbiddenMinutes.add(minute);
 
-    const trigger = slot === 1 && activeTriggers.length > 0
-      ? activeTriggers[0]
-      : slot === 0 && activeTriggers.length > 0 && desiredCount === 1
-        ? activeTriggers[0]
-        : undefined;
+    const trigger =
+      slot >= 1 && activeTriggers.length >= slot
+        ? activeTriggers[slot - 1]
+        : slot === 0 && activeTriggers.length > 0 && desiredCount === 1
+          ? activeTriggers[0]
+          : undefined;
 
     const intent: NudgeIntent = trigger
       ? triggerToIntent(trigger)
@@ -461,6 +474,7 @@ export function planNudgesForDay(input: {
       targetDay.getTime(),
       rng,
       usedTemplateIds,
+      trigger,
     );
     usedTemplateIds.add(template.id);
 

@@ -20,6 +20,7 @@ import {
   buildFinancialContext,
   type AnalysisPeriodFilter,
 } from "../model/financialContextBuilder";
+import { db } from "../../../infrastructure/database/repositories";
 import {
   generateAiFinancialAnalysis,
   getAiAnalysisPreferences,
@@ -70,12 +71,26 @@ export function useAiAnalysis({
   const isOwner = useIsOwner();
   const [hasCustomKey, setHasCustomKey] = useState(false);
 
-  const transactions = useSelector(selectTransactionsArray);
+  const dataVersion = useSelector((state: RootState) => state.transactions?.dataVersion ?? 0);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
   const categories = useSelector(selectCategoriesArray);
   const budgets = useSelector(selectBudgetsArray);
   const debts = useSelector(selectDebtsArray);
   const debtPayments = useSelector(selectDebtPaymentsArray);
   const settingsData = useSelector((state: RootState) => state.settings?.data);
+
+  useEffect(() => {
+    let active = true;
+    db.transactions
+      .getAllTransactions()
+      .then((all) => {
+        if (active) setTransactions(all);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [dataVersion]);
 
   const [wallets, setWallets] = useState<WalletAccount[]>(() =>
     walletService.getCachedWallets(),

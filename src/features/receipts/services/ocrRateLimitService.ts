@@ -257,9 +257,10 @@ async function syncOcrQuotaFromCloud(): Promise<OcrQuotaStatus> {
           cloudCheckSucceeded = true;
           if (entitlementSnap.exists()) {
             const data = entitlementSnap.data() || {};
-            if (typeof data.dailyLimit === "number" && data.dailyLimit > 0) {
-              dailyLimit = data.dailyLimit;
-            }
+            dailyLimit =
+              typeof data.dailyLimit === "number" && data.dailyLimit > 0
+                ? data.dailyLimit
+                : DEFAULT_DAILY_LIMIT;
             if (data.unlimitedOcr === true || data.tier === "owner") {
               isUnlimited = true;
               reason = "server_entitlement";

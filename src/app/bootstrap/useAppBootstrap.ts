@@ -133,18 +133,22 @@ export function useAppBootstrap() {
       // Reschedule local notifications & refresh home-screen widget on foreground resume
       appStateListener = AppState.addEventListener("change", (nextAppState) => {
         if (nextAppState === "active") {
+          store.dispatch(invalidateTransactions());
           NotificationService.getInstance()
             .checkAndRescheduleIfNeeded()
             .catch(() => {});
           if (Platform.OS === "android") {
+            drainPendingWidgetLog().catch(() => {});
             syncWidgetSnapshot().catch(() => {});
           }
         }
       });
 
-      // Push initial Android home-screen widget snapshot (non-blocking)
+      // Drain any interrupted headless widget quick-log and push fresh widget snapshot
       if (Platform.OS === "android") {
-        syncWidgetSnapshot().catch(() => {});
+        drainPendingWidgetLog()
+          .then(() => syncWidgetSnapshot())
+          .catch(() => {});
       }
 
       // Notification service init (checks status only; NEVER shows permission prompt during bootstrap)
@@ -248,11 +252,34 @@ export function useAppBootstrap() {
       }
     };
 
-    initApp();
+    const drainPendingWidgetLog = async () => {
+      if (Platform.OS !== "android") return;
+      const raw = await NativeModules.WidgetBridgeModule?.consumePendingWidgetLog?.();
+      if (!raw || typeof raw !== "string") return;
+      try {
+        const parsed = JSON.parse(raw);
+        const amount = Number(parsed?.amount || 0);
+        if (amount > 0) {
+          const { handleWidgetQuickLog } = require("../../features/wallets/services/widgetDataService");
+          await handleWidgetQuickLog({
+            amount,
+            categoryId: parsed?.categoryId,
+            categoryName: parsed?.categoryName,
+          });
+        }
+      } catch (e) {
+        console.warn("[Bootstrap] Could not recover pending widget log:", e);
+      }
+    };
+
+    const initReadyPromise = initApp();
+
+    const handledNotifKeys = new Set<string>();
 
     const navigateWhenReady = (action: () => void) => {
       let attempts = 0;
       const run = () => {
+        if (!mounted) return;
         const rootState = navigationRef.isReady()
           ? navigationRef.getRootState()
           : undefined;
@@ -270,9 +297,13 @@ export function useAppBootstrap() {
       response: Notifications.NotificationResponse | null,
     ) => {
       if (!response) return;
+      const responseKey = `${response.notification.request.identifier}::${response.actionIdentifier}`;
+      if (handledNotifKeys.has(responseKey)) return;
+      handledNotifKeys.add(responseKey);
+
       const data = response.notification.request.content.data as any;
 
-      // Smart Nudge actions ("سجّل كاش", "صوت", "ما صرفتش النهاردة", "فكّرني بعدين") & body tap
+      // Smart Nudge actions ("Log Cash", "Voice", "Clean Day") & body tap
       if (data?.type === "smart_nudge") {
         const result = await NotificationService.getInstance().handleNudgeResponse(
           response.actionIdentifier,
@@ -353,12 +384,20 @@ export function useAppBootstrap() {
     // Handle financy:// deep links (from widget & app shortcuts) and ACTION_SEND share intents
     const handleExternalIntent = async (payload: any) => {
       if (!payload || typeof payload !== "object") return;
+      // Wait for SQLite + categories/budgets/wallets hydration on cold start
+      await initReadyPromise.catch(() => {});
+      if (!mounted) return;
+
       if (payload.kind === "deeplink" && typeof payload.url === "string") {
         try {
           const parsedUrl = new URL(payload.url);
           const host = (parsedUrl.hostname || "").toLowerCase();
           const walletParam = parsedUrl.searchParams.get("wallet") || undefined;
           const categoryParam = parsedUrl.searchParams.get("categoryId") || undefined;
+          const amountParamRaw = parsedUrl.searchParams.get("amount");
+          const amountNum = amountParamRaw ? Number(amountParamRaw) : NaN;
+          const hasAmount = Number.isFinite(amountNum) && amountNum > 0;
+          const createCashParam = parsedUrl.searchParams.get("createCash") === "true";
 
           if (host === "quick-add") {
             navigateWhenReady(() => {
@@ -369,7 +408,10 @@ export function useAppBootstrap() {
                   params: {
                     initialWalletId: walletParam || "cash",
                     categoryId: categoryParam,
-                    focusAmount: true,
+                    prefilledData: hasAmount
+                      ? { amount: amountNum, type: "expense" }
+                      : undefined,
+                    focusAmount: !hasAmount,
                   },
                 },
               });
@@ -398,6 +440,7 @@ export function useAppBootstrap() {
             navigateWhenReady(() => {
               (navigationRef as any).navigate("Settings", {
                 screen: "WalletManagement",
+                params: createCashParam ? { createCash: true } : undefined,
               });
             });
           }
@@ -411,7 +454,7 @@ export function useAppBootstrap() {
         const state = store.getState() as any;
         const cats = Object.values(state.categories?.items || {}) as any[];
         const budgets = state.budgets?.items || {};
-        const wallets = walletService.getCachedWallets();
+        const wallets = await walletService.getWallets().catch(() => walletService.getCachedWallets());
 
         const result =
           payload.kind === "text"
@@ -447,7 +490,6 @@ export function useAppBootstrap() {
             });
           });
         }
-        store.dispatch(invalidateTransactions());
       }
     };
 
@@ -456,11 +498,15 @@ export function useAppBootstrap() {
         ? DeviceEventEmitter.addListener("onFinancyExternalIntent", handleExternalIntent)
         : null;
     if (Platform.OS === "android") {
-      NativeModules.ShareIntentModule?.consumeInitialIntent?.()
+      initReadyPromise
+        .then(() => NativeModules.ShareIntentModule?.consumeInitialIntent?.())
         .then((initial: any) => {
+          NativeModules.ShareIntentModule?.markListenerReady?.();
           if (initial) handleExternalIntent(initial);
         })
-        .catch(() => {});
+        .catch(() => {
+          NativeModules.ShareIntentModule?.markListenerReady?.();
+        });
     }
 
     return () => {

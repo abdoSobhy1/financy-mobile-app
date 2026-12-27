@@ -64,8 +64,14 @@ async function runSmartNudgeTests() {
   assert.ok(!notifSrc.includes("09:00") && !notifSrc.includes("20:00"), "Fixed 09:00/20:00 reminders must be removed");
   assert.ok(!notifSrc.includes("SchedulableTriggerInputTypes.DAILY"), "Fixed DAILY repeating trigger must be removed");
 
-  // 2. Verify message pool: >= 40 templates, 3 distinct tones with unique copy
+  // 2. Verify message pool: >= 40 English templates, 3 distinct tones with unique copy
   assert.ok(NUDGE_TEMPLATES.length >= 40, `Expected >=40 templates, got ${NUDGE_TEMPLATES.length}`);
+  for (const tpl of NUDGE_TEMPLATES) {
+    assert.ok(
+      !/[\u0600-\u06FF]/.test(tpl.title) && !/[\u0600-\u06FF]/.test(tpl.body) && !/[\u0600-\u06FF]/.test(tpl.minimalBody),
+      `Template ${tpl.id} must be in English`,
+    );
+  }
   const playfulBodies = new Set(NUDGE_TEMPLATES.filter((t) => t.tone === "playful").map((t) => t.body));
   const calmBodies = new Set(NUDGE_TEMPLATES.filter((t) => t.tone === "calm").map((t) => t.body));
   const directBodies = new Set(NUDGE_TEMPLATES.filter((t) => t.tone === "direct").map((t) => t.body));
@@ -289,7 +295,37 @@ async function runSmartNudgeTests() {
   assert.equal(rSnooze.route, null);
   assert.equal(rSnooze.snoozed, true);
 
-  // 10. Verify 14-day no-repeat rotation directly
+  // 10. Verify trigger-specific template matching (high_spend_day must never show debt/installment text)
+  const highSpendPlan = planNudgesForDay({
+    targetDay: new Date(2026, 5, 25, 8, 0, 0, 0),
+    settings: { ...DEFAULT_SMART_NUDGE_SETTINGS, maxPerDay: 3 },
+    state: {
+      ...DEFAULT_NUDGE_STATE,
+      templateLastUsedMs: {},
+      lastScheduledMinutes: [],
+      triggerCooldownMs: {},
+      activityTimestampsMs: [],
+      history: [],
+      stats: { sent: 0, actedOn: 0, cleanDays: 0 },
+    },
+    signals: {
+      now: new Date(2026, 5, 25, 8, 0, 0, 0),
+      logsToday: 0,
+      daysSinceLastLog: 0,
+      hasRecentAtmCashGap: false,
+      isPaydayWindow: false,
+      hasUpcomingObligation48h: false,
+      isHighSpendDay: true,
+      isWeeklyReviewDay: false,
+      params: SAMPLE_PARAMS,
+    },
+    rng,
+  });
+  const highSpendNudge = highSpendPlan.planned.find((p) => p.trigger === "high_spend_day");
+  assert.ok(highSpendNudge, "Should schedule a high_spend_day nudge");
+  assert.ok(!highSpendNudge!.body.toLowerCase().includes("48 hours"), "high_spend_day must never render upcoming-debt copy");
+
+  // 11. Verify 14-day no-repeat rotation directly
   const seen14 = new Set<string>();
   const lastUsed: Record<string, number> = {};
   for (let d = 0; d < 14; d++) {
