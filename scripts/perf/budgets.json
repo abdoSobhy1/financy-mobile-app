@@ -1,0 +1,14 @@
+{
+  "measuredAtCommit": "bbd5dad",
+  "architecture": "arm64-v8a",
+  "maxGrowthRatio": 0.05,
+  "apkBytes": 41523218,
+  "aabBytes": 46812234,
+  "jsBundleBytes": 7064685,
+  "queryBudgetsMs": {
+    "dashboardAggregates10k": 50,
+    "transactionListFirstPage10k": 10,
+    "analysisAggregates10k": 50,
+    "searchKeystroke10k": 15
+  }
+}
