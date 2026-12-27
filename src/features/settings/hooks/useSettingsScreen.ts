@@ -60,8 +60,6 @@ export function useSettingsScreen() {
 
   const [notifSettings, setNotifSettings] = useState<NotificationSettings>({
     transactionReminders: true,
-    morningReminderTime: "09:00",
-    eveningReminderTime: "20:00",
   });
 
   const aiSettings = useAiSettings();

@@ -39,10 +39,17 @@ const mockSecureStore = {
   },
 };
 const mockNotifications = {
+  DEFAULT_ACTION_IDENTIFIER: "expo.modules.notifications.actions.DEFAULT",
+  SchedulableTriggerInputTypes: { DATE: "date", TIME_INTERVAL: "timeInterval", DAILY: "daily" },
   scheduleNotificationAsync: (opts) => Promise.resolve(opts.identifier || "mock_notif_id"),
+  cancelScheduledNotificationAsync: () => Promise.resolve(),
+  cancelAllScheduledNotificationsAsync: () => Promise.resolve(),
+  getAllScheduledNotificationsAsync: () => Promise.resolve([]),
+  dismissNotificationAsync: () => Promise.resolve(),
+  setNotificationCategoryAsync: () => Promise.resolve(),
   setNotificationHandler: () => {},
-  getPermissionsAsync: () => Promise.resolve({ status: "granted" }),
-  requestPermissionsAsync: () => Promise.resolve({ status: "granted" }),
+  getPermissionsAsync: () => Promise.resolve({ status: "granted", granted: true }),
+  requestPermissionsAsync: () => Promise.resolve({ status: "granted", granted: true }),
 };
 const mockTaskManager = {
   defineTask: () => {},
@@ -238,4 +245,5 @@ require("../tests/unit/budgetAlertsDailyGate.test.ts");
 require("../tests/unit/accentGlowTokens.test.ts");
 require("../tests/unit/transactionRowMemo.test.ts");
 require("../tests/unit/arabicCaptureEval.test.ts");
+require("../tests/unit/smartNudges.test.ts");
 }

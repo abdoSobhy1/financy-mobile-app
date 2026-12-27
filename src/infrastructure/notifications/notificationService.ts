@@ -1,11 +1,41 @@
 import * as Notifications from "expo-notifications";
-import * as TaskManager from "expo-task-manager";
-import { Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { addDays, endOfDay, startOfDay, subDays } from "date-fns";
+import {
+  applyCleanDay,
+  applyDismissal,
+  applyNudgeAction,
+  applyTransactionLoggedFeedback,
+  computeSnoozeSchedule,
+  DEFAULT_SMART_NUDGE_SETTINGS,
+  getLocalDateKey,
+  loadNudgeRuntimeState,
+  loadSmartNudgeSettings,
+  NudgeContextSignals,
+  NudgeRuntimeState,
+  PlannedNudge,
+  planNudgesForDay,
+  saveNudgeRuntimeState,
+  saveSmartNudgeSettings,
+  selectTemplateWithoutRepeat,
+  SmartNudgeSettings,
+} from "./nudgeEngine";
+import { renderNudgeTemplate } from "./nudgeMessages";
+import { DatabaseManager } from "../database";
+import {
+  calculateSafeToSpend,
+  formatCompactNumber,
+  getDateRangeForBillingPeriod,
+  normalizeMoney,
+  sumMoney,
+} from "../../shared/utils";
 
-const TRANSACTION_REMINDER_TASK = "TRANSACTION_REMINDER";
+export const SMART_NUDGE_CATEGORY_ID = "financy_smart_nudge";
+export const NUDGE_ACTION_QUICK_CASH = "NUDGE_QUICK_CASH";
+export const NUDGE_ACTION_VOICE = "NUDGE_VOICE";
+export const NUDGE_ACTION_CLEAN_DAY = "NUDGE_CLEAN_DAY";
+export const NUDGE_ACTION_SNOOZE = "NUDGE_SNOOZE";
 
-// Configure notifications
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowBanner: true,
@@ -17,20 +47,21 @@ Notifications.setNotificationHandler({
 
 export interface NotificationSettings {
   transactionReminders: boolean;
-  morningReminderTime: string; // "09:00"
-  eveningReminderTime: string; // "20:00"
+  maxPerDay?: number;
+  quietStartHour?: number;
+  quietEndHour?: number;
+  tone?: SmartNudgeSettings["tone"];
+  lockScreenDetail?: SmartNudgeSettings["lockScreenDetail"];
 }
-
-const DEFAULT_SETTINGS: NotificationSettings = {
-  transactionReminders: true,
-  morningReminderTime: "09:00",
-  eveningReminderTime: "20:00",
-};
 
 class NotificationService {
   private static instance: NotificationService;
-  private settings: NotificationSettings = DEFAULT_SETTINGS;
+  private smartSettings: SmartNudgeSettings = { ...DEFAULT_SMART_NUDGE_SETTINGS };
   private initialized: boolean = false;
+  private activeBudgetNotificationIds: Map<string, string> = new Map();
+  private sentBudgetAlertsDate: string | null = null;
+  private sentBudgetAlertKeysToday: Set<string> = new Set();
+  private replanTimer: ReturnType<typeof setTimeout> | null = null;
 
   public static getInstance(): NotificationService {
     if (!NotificationService.instance) {
@@ -39,273 +70,598 @@ class NotificationService {
     return NotificationService.instance;
   }
 
-  private constructor() {
-    // Don't initialize automatically to prevent issues during app startup
-  }
+  private constructor() {}
 
-  async initialize() {
-    console.warn("🚀 NotificationService.initialize() called");
-
+  async initialize(): Promise<boolean> {
     if (this.initialized) {
-      console.warn("✅ Service already initialized, skipping");
       return true;
     }
 
     try {
-      // Never prompt for OS permissions during app bootstrap; check existing permission status only.
+      this.smartSettings = await loadSmartNudgeSettings();
+      await this.registerNudgeActionCategory();
+
+      // Never prompt for OS permissions during app bootstrap; check existing status only.
       const { status } = await Notifications.getPermissionsAsync();
+      this.initialized = true;
+
+      try {
+        const { registerTransactionWriteListener } = require("../../features/transactions/repositories/transactionsRepository");
+        registerTransactionWriteListener((event: { action: string }) => {
+          if (event.action === "create") {
+            this.recordTransactionLogged().catch(() => {});
+          }
+        });
+      } catch {
+        // Non-fatal in lightweight test environments
+      }
 
       if (status !== "granted") {
-        await this.loadSettings();
-        this.initialized = true;
         return false;
       }
 
-      await this.loadSettings();
-      this.registerBackgroundTasks();
+      // Record app-open timestamp for 28-day active window learning
+      const state = await loadNudgeRuntimeState();
+      const nowMs = Date.now();
+      const cutoff = nowMs - 28 * 24 * 60 * 60 * 1000;
+      state.activityTimestampsMs = [
+        ...state.activityTimestampsMs.filter((t) => t >= cutoff),
+        nowMs,
+      ].slice(-400);
+      await saveNudgeRuntimeState(state);
 
-      this.initialized = true;
-      await this.scheduleAllNotifications();
-
+      await this.replanSmartNudges();
       return true;
     } catch (error) {
-      console.error("❌ Failed to initialize NotificationService:", error);
-      console.warn("❌ Failed to initialize NotificationService:", error);
-
-      if (error instanceof Error) {
-        console.error(`   Error details: ${error.message}`);
-        console.warn(`   Error details: ${error.message}`);
-      }
-
-      this.initialized = true; // Mark as initialized to prevent retry loops
+      console.warn("[NotificationService] Initialization warning:", error);
+      this.initialized = true;
       return false;
     }
   }
 
-  async loadSettings() {
+  private async registerNudgeActionCategory(): Promise<void> {
     try {
-      const settingsJson = await AsyncStorage.getItem("notificationSettings");
-      if (settingsJson) {
-        this.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(settingsJson) };
+      if (typeof Notifications.setNotificationCategoryAsync === "function") {
+        await Notifications.setNotificationCategoryAsync(SMART_NUDGE_CATEGORY_ID, [
+          {
+            identifier: NUDGE_ACTION_QUICK_CASH,
+            buttonTitle: "سجّل كاش",
+            options: { opensAppToForeground: true },
+          },
+          {
+            identifier: NUDGE_ACTION_VOICE,
+            buttonTitle: "صوت",
+            options: { opensAppToForeground: true },
+          },
+          {
+            identifier: NUDGE_ACTION_CLEAN_DAY,
+            buttonTitle: "ما صرفتش النهاردة",
+            options: { opensAppToForeground: false },
+          },
+          {
+            identifier: NUDGE_ACTION_SNOOZE,
+            buttonTitle: "فكّرني بعدين",
+            options: { opensAppToForeground: false },
+          },
+        ]);
       }
-    } catch (error) {
-      console.error("Failed to load notification settings:", error);
+    } catch (err) {
+      console.warn("[NotificationService] Could not register action category:", err);
     }
   }
 
-  async saveSettings(newSettings: Partial<NotificationSettings>) {
-    this.settings = { ...this.settings, ...newSettings };
-    try {
-      await AsyncStorage.setItem("notificationSettings", JSON.stringify(this.settings));
-      // Reschedule notifications with new settings
-      await this.scheduleAllNotifications();
-    } catch (error) {
-      console.error("Failed to save notification settings:", error);
+  async getSmartSettings(): Promise<SmartNudgeSettings> {
+    this.smartSettings = await loadSmartNudgeSettings();
+    return { ...this.smartSettings };
+  }
+
+  async saveSmartSettings(
+    updates: Partial<SmartNudgeSettings>,
+  ): Promise<SmartNudgeSettings> {
+    this.smartSettings = await saveSmartNudgeSettings(updates);
+    await this.replanSmartNudges();
+    return { ...this.smartSettings };
+  }
+
+  async getRuntimeState(): Promise<NudgeRuntimeState> {
+    return loadNudgeRuntimeState();
+  }
+
+  async dismissFewerPrompt(): Promise<void> {
+    const state = await loadNudgeRuntimeState();
+    state.shouldAskFewerInApp = false;
+    await saveNudgeRuntimeState(state);
+  }
+
+  // Legacy-compatible settings accessors used by SettingsScreen
+  async saveSettings(newSettings: Partial<NotificationSettings>): Promise<void> {
+    const updates: Partial<SmartNudgeSettings> = {};
+    if (typeof newSettings.transactionReminders === "boolean") {
+      updates.enabled = newSettings.transactionReminders;
     }
+    if (typeof newSettings.maxPerDay === "number") updates.maxPerDay = newSettings.maxPerDay;
+    if (typeof newSettings.quietStartHour === "number") updates.quietStartHour = newSettings.quietStartHour;
+    if (typeof newSettings.quietEndHour === "number") updates.quietEndHour = newSettings.quietEndHour;
+    if (newSettings.tone) updates.tone = newSettings.tone;
+    if (newSettings.lockScreenDetail) updates.lockScreenDetail = newSettings.lockScreenDetail;
+    await this.saveSmartSettings(updates);
   }
 
   getSettings(): NotificationSettings {
-    return { ...this.settings };
-  }
-
-  private registerBackgroundTasks() {
-    // Register transaction reminder task
-    TaskManager.defineTask(TRANSACTION_REMINDER_TASK, async () => {
-      await this.sendTransactionReminder();
-      return { success: true };
-    });
-  }
-
-  async scheduleAllNotifications() {
-    if (!this.initialized) {
-      await this.initialize();
-    }
-
-    if (!this.initialized) {
-      return;
-    }
-
-    try {
-      // Cancel existing notifications
-      await Notifications.cancelAllScheduledNotificationsAsync();
-
-      if (this.settings.transactionReminders) {
-        await this.scheduleTransactionReminders();
-      }
-
-      // Debug: Check what notifications were actually scheduled
-      await this.logScheduledNotifications();
-    } catch (error) {
-      console.error("Failed to schedule notifications:", error);
-    }
-  }
-
-  private async scheduleTransactionReminders() {
-    // Schedule morning reminder
-    const morningTime = this.parseTimeString(this.settings.morningReminderTime);
-    await this.scheduleRepeatingNotification(
-      "transaction-reminder-morning",
-      "Add Your Transactions",
-      "Don't forget to log your expenses and income for today!",
-      morningTime.hour,
-      morningTime.minute,
-      true
-    );
-
-    // Schedule evening reminder
-    const eveningTime = this.parseTimeString(this.settings.eveningReminderTime);
-    await this.scheduleRepeatingNotification(
-      "transaction-reminder-evening",
-      "Daily Transaction Review",
-      "Have you added all your transactions for today?",
-      eveningTime.hour,
-      eveningTime.minute,
-      true
-    );
-  }
-
-  private async scheduleRepeatingNotification(
-    identifier: string,
-    title: string,
-    body: string,
-    hour: number,
-    minute: number,
-    shouldShow: boolean = true
-  ) {
-    if (!this.initialized) {
-      console.warn("NotificationService not initialized, skipping notification schedule");
-      return null;
-    }
-
-    // Validate input parameters
-    if (hour < 0 || hour > 23) {
-      console.error(`❌ Invalid hour: ${hour}. Must be 0-23`);
-      console.warn(`❌ Invalid hour: ${hour}. Must be 0-23`);
-      return null;
-    }
-
-    if (minute < 0 || minute > 59) {
-      console.error(`❌ Invalid minute: ${minute}. Must be 0-59`);
-      console.warn(`❌ Invalid minute: ${minute}. Must be 0-59`);
-      return null;
-    }
-
-    const trigger: Notifications.NotificationTriggerInput = {
-      type: Notifications.SchedulableTriggerInputTypes.DAILY,
-      hour,
-      minute,
+    return {
+      transactionReminders: this.smartSettings.enabled,
+      maxPerDay: this.smartSettings.maxPerDay,
+      quietStartHour: this.smartSettings.quietStartHour,
+      quietEndHour: this.smartSettings.quietEndHour,
+      tone: this.smartSettings.tone,
+      lockScreenDetail: this.smartSettings.lockScreenDetail,
     };
-    console.warn(`📅 Attempting to schedule "${identifier}" at ${hour}:${minute.toString().padStart(2, "0")}`);
-
-    try {
-      // First check if we can schedule notifications
-      const permissions = await Notifications.getPermissionsAsync();
-      if (!permissions.granted) {
-        console.error("❌ No notification permissions - cannot schedule");
-        console.warn("❌ No notification permissions - cannot schedule");
-        return null;
-      }
-
-      const notificationRequest = {
-        identifier,
-        content: {
-          title,
-          body,
-          sound: shouldShow ? "default" : false,
-          badge: shouldShow ? 1 : 0,
-          data: {
-            type: "scheduled",
-            identifier,
-            shouldShow,
-            scheduledAt: new Date().toISOString(),
-          },
-        },
-        trigger,
-      };
-      console.warn(`🔧 Notification request prepared for ${identifier}`);
-
-      const notificationId = await Notifications.scheduleNotificationAsync(notificationRequest);
-
-      if (notificationId) {
-        console.warn(`✅ Scheduled notification "${identifier}" with ID: ${notificationId}`);
-        return notificationId;
-      } else {
-        console.error(`❌ Scheduling returned null ID for ${identifier}`);
-        console.warn(`❌ Scheduling returned null ID for ${identifier}`);
-        return null;
-      }
-    } catch (error) {
-      console.error(`❌ Failed to schedule notification ${identifier}:`, error);
-      console.warn(`❌ Failed to schedule notification ${identifier}:`, error);
-
-      // Log more details about the error
-      if (error instanceof Error) {
-        console.error(`   Error message: ${error.message}`);
-        console.warn(`   Error message: ${error.message}`);
-        console.error(`   Error stack: ${error.stack}`);
-      }
-
-      // Log the trigger that failed
-      console.error(`   Failed trigger: ${JSON.stringify(trigger)}`);
-      console.warn(`   Failed trigger: ${JSON.stringify(trigger)}`);
-
-      return null;
-    }
   }
 
-  private parseTimeString(timeStr: string): { hour: number; minute: number } {
-    const [hour, minute] = timeStr.split(":").map(Number);
-    return { hour, minute };
+  async getNotificationSettings(): Promise<NotificationSettings & { enabled: boolean }> {
+    const current = await this.getSmartSettings();
+    return {
+      transactionReminders: current.enabled,
+      maxPerDay: current.maxPerDay,
+      quietStartHour: current.quietStartHour,
+      quietEndHour: current.quietEndHour,
+      tone: current.tone,
+      lockScreenDetail: current.lockScreenDetail,
+      enabled: current.enabled,
+    };
   }
 
   async requestPermissions(): Promise<boolean> {
     try {
       const { status } = await Notifications.requestPermissionsAsync();
       return status === "granted";
-    } catch (error) {
-      console.error("Failed to request notification permissions:", error);
+    } catch {
       return false;
     }
   }
 
-  async sendTransactionReminder(): Promise<void> {
+  /**
+   * Builds real data-backed signals from local SQLite (secret & archived wallets strictly excluded).
+   * Uses the exact same aggregates & safe-to-spend math as Dashboard and Widget.
+   */
+  async buildLiveNudgeSignals(now: Date = new Date()): Promise<NudgeContextSignals> {
+    try {
+      await DatabaseManager.getInstance().init();
+      const database = DatabaseManager.getInstance().getDatabase();
+      const { db } = require("../database/repositories");
+      const { computeCashEnvelopeStatus } = require("../../features/transactions/services/learningRulesService");
+      const { findPrimaryCashWallet } = require("../../features/wallets/services/widgetDataService");
+      const [settings, wallets, budgets, categories, cashEnv] = await Promise.all([
+        db.settings.getSettings().catch(() => null),
+        db.wallets.getAllWallets(),
+        db.budgets.getAllBudgets(),
+        db.categories.getAllCategories(),
+        computeCashEnvelopeStatus(now).catch(() => null),
+      ]);
+
+      const billingStartDay = settings?.billingPeriodStartDay ?? 1;
+      const range = getDateRangeForBillingPeriod(billingStartDay, now);
+      const prevRange = getDateRangeForBillingPeriod(billingStartDay, subDays(range.start, 1));
+      const activeBudgets = budgets.filter((b: any) => b && !b.deleted);
+
+      const agg = await db.transactions.getDashboardAggregates({
+        startIso: range.start.toISOString(),
+        endIso: range.end.toISOString(),
+        prevStartIso: prevRange.start.toISOString(),
+        prevEndIso: prevRange.end.toISOString(),
+        todayStartIso: startOfDay(now).toISOString(),
+        todayEndIso: endOfDay(now).toISOString(),
+        wallets,
+        budgets: activeBudgets.map((b: any) => ({ id: b.id, categoryId: b.categoryId, deleted: b.deleted })),
+      });
+
+      const daysLeft = Math.max(
+        1,
+        Math.ceil((range.end.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)),
+      );
+      const totalBudget = sumMoney(activeBudgets, (b: any) => b.amount);
+      const safe = calculateSafeToSpend({
+        totalBudget,
+        budgetedExpenses: agg.budgetedExpenses,
+        netBalance: agg.balance,
+        daysLeftInPeriod: daysLeft,
+      });
+
+      const cashWallet = findPrimaryCashWallet(wallets);
+      const cashBalance = cashWallet
+        ? normalizeMoney(agg.walletBalances[cashWallet.id] ?? cashWallet.initialBalance ?? 0)
+        : 0;
+
+      // Count today's non-secret logs & days since last log
+      const todayRow = (await database.getFirstAsync(
+        `SELECT COUNT(*) AS cnt
+         FROM transactions t
+         WHERE COALESCE(t.deleted, 0) = 0
+           AND t.date >= ? AND t.date <= ?
+           AND NOT EXISTS (
+             SELECT 1 FROM wallets w
+             WHERE w.id = COALESCE(NULLIF(t.account_id, ''), 'default_cash')
+               AND (w.is_secret = 1 OR w.archived = 1 OR w.deleted = 1)
+           )`,
+        [startOfDay(now).toISOString(), endOfDay(now).toISOString()],
+      )) as { cnt?: number } | null;
+      const logsToday = Number(todayRow?.cnt ?? 0);
+
+      const lastTx = await db.transactions.getLastTransaction().catch(() => null);
+      const daysSinceLastLog = lastTx?.date
+        ? Math.max(0, Math.floor((now.getTime() - new Date(lastTx.date).getTime()) / 86_400_000))
+        : 0;
+
+      // Check upcoming debt/installment within 48h
+      const horizonIso = new Date(now.getTime() + 48 * 60 * 60 * 1000).toISOString();
+      const dueRow = (await database.getFirstAsync(
+        `SELECT id FROM debts
+         WHERE COALESCE(deleted, 0) = 0
+           AND COALESCE(debt_type, 'i_owe') = 'i_owe'
+           AND current_balance > 0
+           AND due_date IS NOT NULL AND due_date != ''
+           AND due_date >= ? AND due_date <= ?
+         LIMIT 1`,
+        [startOfDay(now).toISOString(), horizonIso],
+      )) as { id?: string } | null;
+
+      // Top category name in this period
+      const topCatId = agg.topCategoryIds[0]?.categoryId;
+      const topCatName =
+        (topCatId ? categories.find((c: any) => c.id === topCatId)?.name : undefined) || "أكل";
+
+      const diffPct = Math.abs(Math.round(agg.balanceChangePct || 0));
+
+      return {
+        now,
+        logsToday,
+        daysSinceLastLog,
+        hasRecentAtmCashGap: Boolean(cashEnv?.hasGap),
+        isPaydayWindow: daysLeft <= 2 || now.getDate() === billingStartDay,
+        hasUpcomingObligation48h: Boolean(dueRow?.id),
+        isHighSpendDay: safe.dailySafeToSpend > 0 && agg.todayExpenses > safe.dailySafeToSpend,
+        isWeeklyReviewDay: now.getDay() === this.smartSettings.weeklyReviewWeekday,
+        params: {
+          today: formatCompactNumber(agg.todayExpenses),
+          safe: formatCompactNumber(safe.dailySafeToSpend),
+          cash: formatCompactNumber(cashBalance),
+          days: String(daysSinceLastLog >= 2 ? daysSinceLastLog : daysLeft),
+          diff: String(diffPct > 0 ? diffPct : 10),
+          cycle: formatCompactNumber(agg.totalExpenses),
+          top: topCatName,
+        },
+      };
+    } catch {
+      return {
+        now,
+        logsToday: 0,
+        daysSinceLastLog: 0,
+        hasRecentAtmCashGap: false,
+        isPaydayWindow: false,
+        hasUpcomingObligation48h: false,
+        isHighSpendDay: false,
+        isWeeklyReviewDay: now.getDay() === this.smartSettings.weeklyReviewWeekday,
+        params: {
+          today: "0",
+          safe: "0",
+          cash: "0",
+          days: "1",
+          diff: "10",
+          cycle: "0",
+          top: "أكل",
+        },
+      };
+    }
+  }
+
+  private async cancelScheduledSmartNudges(): Promise<void> {
+    try {
+      if (typeof Notifications.getAllScheduledNotificationsAsync === "function") {
+        const all = await Notifications.getAllScheduledNotificationsAsync();
+        for (const item of all) {
+          if (
+            item.identifier?.startsWith("smart-nudge-") ||
+            item.identifier?.startsWith("transaction-reminder-")
+          ) {
+            await Notifications.cancelScheduledNotificationAsync?.(item.identifier).catch(() => {});
+          }
+        }
+      }
+    } catch {
+      // Non-fatal in test/mock environments
+    }
+  }
+
+  private async schedulePlannedNudge(nudge: PlannedNudge): Promise<void> {
+    await Notifications.scheduleNotificationAsync({
+      identifier: nudge.identifier,
+      content: {
+        title: nudge.title,
+        body: nudge.body,
+        sound: "default",
+        categoryIdentifier: SMART_NUDGE_CATEGORY_ID,
+        data: {
+          type: "smart_nudge",
+          nudgeId: nudge.identifier,
+          templateId: nudge.templateId,
+          intent: nudge.intent,
+          tone: nudge.tone,
+          trigger: nudge.trigger || null,
+          scheduledAtMs: nudge.scheduledAt.getTime(),
+        },
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes?.DATE ?? ("date" as any),
+        date: nudge.scheduledAt,
+      } as any,
+    });
+  }
+
+  /**
+   * Replans local randomized smart nudges for remaining slots today + tomorrow.
+   * Local inexact scheduling only (no exact-alarm permission, no push server).
+   */
+  async replanSmartNudges(now: Date = new Date()): Promise<PlannedNudge[]> {
+    try {
+      const permissions = await Notifications.getPermissionsAsync();
+      if (permissions.status !== "granted" && !(permissions as any).granted) {
+        return [];
+      }
+
+      await this.cancelScheduledSmartNudges();
+      this.smartSettings = await loadSmartNudgeSettings();
+      if (!this.smartSettings.enabled || this.smartSettings.maxPerDay <= 0) {
+        return [];
+      }
+
+      const [state, signals] = await Promise.all([
+        loadNudgeRuntimeState(),
+        this.buildLiveNudgeSignals(now),
+      ]);
+
+      const todayPlan = planNudgesForDay({
+        targetDay: now,
+        settings: this.smartSettings,
+        state,
+        signals,
+      });
+
+      const tomorrow = addDays(now, 1);
+      const tomorrowState: NudgeRuntimeState = {
+        ...state,
+        lastScheduledMinutes:
+          todayPlan.planned.length > 0
+            ? todayPlan.planned.map((p) => p.minuteOfDay)
+            : state.lastScheduledMinutes,
+      };
+      const tomorrowPlan = planNudgesForDay({
+        targetDay: tomorrow,
+        settings: this.smartSettings,
+        state: tomorrowState,
+        signals: {
+          ...signals,
+          logsToday: 0,
+          isWeeklyReviewDay: tomorrow.getDay() === this.smartSettings.weeklyReviewWeekday,
+        },
+      });
+
+      const allPlanned = [...todayPlan.planned, ...tomorrowPlan.planned];
+      for (const nudge of allPlanned) {
+        await this.schedulePlannedNudge(nudge);
+        state.templateLastUsedMs[nudge.templateId] = nudge.scheduledAt.getTime();
+        if (nudge.trigger) {
+          state.triggerCooldownMs[nudge.trigger] = nudge.scheduledAt.getTime();
+        }
+      }
+      if (todayPlan.planned.length > 0) {
+        state.lastScheduledMinutes = todayPlan.planned.map((p) => p.minuteOfDay);
+      }
+      await saveNudgeRuntimeState(state);
+      return allPlanned;
+    } catch (error) {
+      console.warn("[NotificationService] Smart nudge replan warning:", error);
+      return [];
+    }
+  }
+
+  /**
+   * Sends an immediate real-data Arabic nudge ("جرّب إشعار دلوقتي") with all 4 action buttons.
+   */
+  async sendImmediateTestNudge(now: Date = new Date()): Promise<PlannedNudge | null> {
+    try {
+      await this.registerNudgeActionCategory();
+      this.smartSettings = await loadSmartNudgeSettings();
+      const [state, signals] = await Promise.all([
+        loadNudgeRuntimeState(),
+        this.buildLiveNudgeSignals(now),
+      ]);
+
+      const template = selectTemplateWithoutRepeat(
+        "cash_capture",
+        this.smartSettings.tone,
+        state.templateLastUsedMs,
+        now.getTime(),
+        Math.random,
+      );
+      const rendered = renderNudgeTemplate(
+        template,
+        signals.params,
+        this.smartSettings.lockScreenDetail,
+      );
+      const entryId = `smart-nudge-test-${now.getTime()}`;
+
+      await Notifications.scheduleNotificationAsync({
+        identifier: entryId,
+        content: {
+          title: rendered.title,
+          body: rendered.body,
+          sound: "default",
+          categoryIdentifier: SMART_NUDGE_CATEGORY_ID,
+          data: {
+            type: "smart_nudge",
+            nudgeId: entryId,
+            templateId: template.id,
+            intent: template.intent,
+            tone: template.tone,
+            scheduledAtMs: now.getTime(),
+          },
+        },
+        trigger: null,
+      });
+
+      state.stats.sent += 1;
+      state.templateLastUsedMs[template.id] = now.getTime();
+      state.history = [
+        ...state.history.slice(-119),
+        {
+          id: entryId,
+          templateId: template.id,
+          intent: template.intent,
+          tone: template.tone,
+          shownAtMs: now.getTime(),
+          hourBucket: now.getHours(),
+        },
+      ];
+      await saveNudgeRuntimeState(state);
+
+      return {
+        identifier: entryId,
+        scheduledAt: now,
+        minuteOfDay: now.getHours() * 60 + now.getMinutes(),
+        intent: template.intent,
+        templateId: template.id,
+        tone: template.tone,
+        title: rendered.title,
+        body: rendered.body,
+      };
+    } catch (error) {
+      console.warn("[NotificationService] Failed to send test nudge:", error);
+      return null;
+    }
+  }
+
+  /**
+   * Handles action button taps & body taps on Smart Nudge notifications.
+   * Returns target route ("quick_add" | "voice_capture" | null) — NEVER "dashboard".
+   */
+  async handleNudgeResponse(
+    actionIdentifier: string,
+    data: Record<string, any> = {},
+    now: Date = new Date(),
+  ): Promise<{ route: "quick_add" | "voice_capture" | null; snoozed?: boolean; cleanDay?: boolean }> {
+    const nudgeId = typeof data.nudgeId === "string" ? data.nudgeId : undefined;
+    let state = await loadNudgeRuntimeState();
+
+    // Ensure history entry exists for feedback loop
+    if (nudgeId && !state.history.some((h) => h.id === nudgeId)) {
+      state.stats.sent += 1;
+      state.history = [
+        ...state.history.slice(-119),
+        {
+          id: nudgeId,
+          templateId: String(data.templateId || "unknown"),
+          intent: (data.intent || "cash_capture") as any,
+          tone: (data.tone || this.smartSettings.tone) as any,
+          shownAtMs: Number(data.scheduledAtMs || now.getTime()),
+          hourBucket: now.getHours(),
+        },
+      ];
+    }
+
+    if (actionIdentifier === NUDGE_ACTION_CLEAN_DAY) {
+      state = applyCleanDay(state, now, nudgeId);
+      await saveNudgeRuntimeState(state);
+      await this.replanSmartNudges(now);
+      return { route: null, cleanDay: true };
+    }
+
+    if (actionIdentifier === NUDGE_ACTION_SNOOZE) {
+      const settings = await loadSmartNudgeSettings();
+      const snooze = computeSnoozeSchedule(now, settings, state);
+      state = applyNudgeAction(state, "snooze", now, nudgeId);
+      await saveNudgeRuntimeState(state);
+      if (snooze.allowed && snooze.scheduledAt) {
+        const signals = await this.buildLiveNudgeSignals(now);
+        const template = selectTemplateWithoutRepeat(
+          (data.intent || "cash_capture") as any,
+          settings.tone,
+          state.templateLastUsedMs,
+          now.getTime(),
+          Math.random,
+        );
+        const rendered = renderNudgeTemplate(template, signals.params, settings.lockScreenDetail);
+        await this.schedulePlannedNudge({
+          identifier: `smart-nudge-snooze-${getLocalDateKey(now)}`,
+          scheduledAt: snooze.scheduledAt,
+          minuteOfDay: snooze.scheduledAt.getHours() * 60 + snooze.scheduledAt.getMinutes(),
+          intent: template.intent,
+          templateId: template.id,
+          tone: settings.tone,
+          title: rendered.title,
+          body: rendered.body,
+        });
+        return { route: null, snoozed: true };
+      }
+      return { route: null, snoozed: false };
+    }
+
+    if (actionIdentifier === NUDGE_ACTION_VOICE) {
+      state = applyNudgeAction(state, "voice", now, nudgeId);
+      await saveNudgeRuntimeState(state);
+      return { route: "voice_capture" };
+    }
+
+    if (actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER || actionIdentifier === NUDGE_ACTION_QUICK_CASH) {
+      state = applyNudgeAction(
+        state,
+        actionIdentifier === NUDGE_ACTION_QUICK_CASH ? "quick_cash" : "opened",
+        now,
+        nudgeId,
+      );
+      await saveNudgeRuntimeState(state);
+      return { route: "quick_add" };
+    }
+
+    // Dismissed
+    state = applyDismissal(state, now.getTime(), nudgeId);
+    await saveNudgeRuntimeState(state);
+    await this.replanSmartNudges(now);
+    return { route: null };
+  }
+
+  async recordTransactionLogged(nowMs: number = Date.now()): Promise<void> {
+    try {
+      const state = await loadNudgeRuntimeState();
+      const updated = applyTransactionLoggedFeedback(state, nowMs);
+      await saveNudgeRuntimeState(updated);
+      if (this.replanTimer) clearTimeout(this.replanTimer);
+      this.replanTimer = setTimeout(() => {
+        this.replanTimer = null;
+        this.replanSmartNudges().catch(() => {});
+      }, 500);
+      (this.replanTimer as any)?.unref?.();
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async checkAndRescheduleIfNeeded(): Promise<void> {
     if (!this.initialized) {
+      await this.initialize();
       return;
     }
-
-    try {
-      await Notifications.scheduleNotificationAsync({
-        content: {
-          title: "Transaction Reminder",
-          body: "Don't forget to add your daily transactions!",
-          sound: true,
-          badge: 1,
-        },
-        trigger: null, // Send immediately
-      });
-    } catch (error) {
-      console.error("Failed to send transaction reminder:", error);
-    }
+    await this.replanSmartNudges();
   }
 
-  async getNotificationSettings(): Promise<NotificationSettings & { enabled: boolean; times: string[] }> {
-    return {
-      ...this.settings,
-      enabled: this.initialized,
-      times: [this.settings.morningReminderTime, this.settings.eveningReminderTime],
-    };
+  async scheduleAllNotifications(): Promise<void> {
+    await this.replanSmartNudges();
   }
 
-  private activeBudgetNotificationIds: Map<string, string> = new Map();
-  private sentBudgetAlertsDate: string | null = null;
-  private sentBudgetAlertKeysToday: Set<string> = new Set();
-
-  private static getLocalDateKey(now: Date = new Date()): string {
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, "0");
-    const d = String(now.getDate()).padStart(2, "0");
-    return `${y}-${m}-${d}`;
+  async cancelAllNotifications(): Promise<void> {
+    await this.cancelScheduledSmartNudges();
   }
+
+  // ── Budget Alerts (Once-Per-Day Gate, Preserved) ──────────────────────
 
   private async hasSentBudgetAlertToday(budgetKey: string, today: string): Promise<boolean> {
     if (this.sentBudgetAlertsDate === today && this.sentBudgetAlertKeysToday.has(budgetKey)) {
@@ -321,9 +677,7 @@ class NotificationService {
           return this.sentBudgetAlertKeysToday.has(budgetKey);
         }
       }
-    } catch {
-      // Fall through cleanly if storage is unreadable
-    }
+    } catch {}
     if (this.sentBudgetAlertsDate !== today) {
       this.sentBudgetAlertsDate = today;
       this.sentBudgetAlertKeysToday = new Set();
@@ -345,9 +699,7 @@ class NotificationService {
           ids: Array.from(this.sentBudgetAlertKeysToday),
         }),
       );
-    } catch {
-      // Non-fatal
-    }
+    } catch {}
   }
 
   async sendBudgetAlertNotification(
@@ -355,43 +707,33 @@ class NotificationService {
     spentFormatted: string,
     limitFormatted: string,
     percentageUsed: number,
-    budgetId?: string
+    budgetId?: string,
   ): Promise<boolean> {
     try {
       const budgetKey = (budgetId || budgetName).replace(/[^a-zA-Z0-9_-]/g, "_");
-      const today = NotificationService.getLocalDateKey();
+      const today = getLocalDateKey(new Date());
 
-      // Send each budget's alert at most once per calendar day
       if (await this.hasSentBudgetAlertToday(budgetKey, today)) {
         return false;
       }
-
-      // Reserve immediately to prevent duplicate sends from concurrent transactions
       await this.markBudgetAlertSentToday(budgetKey, today);
 
       if (!this.initialized) {
         await this.initialize();
       }
       const identifier = `budget-alert-${budgetKey}`;
-
-      // Dismiss any existing presented notification for this budget so it updates/replaces cleanly
       const prevNotifId = this.activeBudgetNotificationIds.get(budgetKey) || identifier;
       try {
-        await Notifications.dismissNotificationAsync(prevNotifId);
+        await Notifications.dismissNotificationAsync?.(prevNotifId);
       } catch {}
-      if (prevNotifId !== identifier) {
-        try {
-          await Notifications.dismissNotificationAsync(identifier);
-        } catch {}
-      }
 
       const isOver = percentageUsed >= 100;
       const title = isOver
-        ? `Over budget: ${budgetName}`
-        : `Budget alert: ${budgetName}`;
+        ? `تنبيه ميزانية: ${budgetName}`
+        : `قربت من حد ${budgetName}`;
       const body = isOver
-        ? `You have spent ${spentFormatted} (${Math.round(percentageUsed)}% of your ${limitFormatted} limit).`
-        : `You have reached ${Math.round(percentageUsed)}% of your ${budgetName} budget (${spentFormatted} / ${limitFormatted}).`;
+        ? `وصلت ${spentFormatted} (${Math.round(percentageUsed)}% من حد ${limitFormatted}).`
+        : `وصلت ${Math.round(percentageUsed)}% من ميزانية ${budgetName} (${spentFormatted} / ${limitFormatted}).`;
 
       const scheduledId = await Notifications.scheduleNotificationAsync({
         identifier,
@@ -420,238 +762,26 @@ class NotificationService {
 
   async showSyncNotification(message: string = "Syncing data..."): Promise<string | null> {
     try {
-      // Initialize if not already done
-      if (!this.initialized) {
-        await this.initialize();
-      }
-
-      if (!this.initialized) {
-        console.warn("NotificationService failed to initialize, cannot show sync notification");
-        return null;
-      }
-
-      const notificationId = await Notifications.scheduleNotificationAsync({
+      if (!this.initialized) await this.initialize();
+      return await Notifications.scheduleNotificationAsync({
         content: {
           title: "Sync in Progress",
           body: message,
-          data: {
-            type: "sync",
-            persistent: true,
-          },
-          sound: false, // No sound for sync notifications
+          data: { type: "sync", persistent: true },
+          sound: false,
         },
-        trigger: null, // Show immediately
+        trigger: null,
       });
-      return notificationId;
-    } catch (error) {
-      console.error("Failed to show sync notification:", error);
+    } catch {
       return null;
     }
   }
 
-  async dismissSyncNotification(notificationId: string | null) {
-    if (!notificationId) {
-      console.warn("No notification ID provided for dismissal");
-      return;
-    }
-
+  async dismissSyncNotification(notificationId: string | null): Promise<void> {
+    if (!notificationId) return;
     try {
-      // For presented notifications (trigger: null), use dismissNotificationAsync
-      await Notifications.dismissNotificationAsync(notificationId);
-    } catch (error) {
-      console.error("Failed to dismiss sync notification:", error);
-    }
-  }
-
-  async cancelAllNotifications() {
-    await Notifications.cancelAllScheduledNotificationsAsync();
-  }
-
-  // Method to force re-schedule all notifications (useful for debugging)
-  async forceRescheduleNotifications() {
-    console.warn("🔄 Force rescheduling all notifications...");
-
-    try {
-      // Ensure service is initialized
-      if (!this.initialized) {
-        console.warn("🚀 Initializing service first...");
-        await this.initialize();
-      }
-      console.warn("🗑️ Canceling all existing notifications...");
-      await this.cancelAllNotifications();
-      console.warn("📅 Scheduling new notifications...");
-      await this.scheduleAllNotifications();
-      console.warn("🔍 Checking what was actually scheduled...");
-      await this.logScheduledNotifications();
-      console.warn("✅ Force reschedule completed");
-    } catch (error) {
-      console.error("❌ Force reschedule failed:", error);
-      console.warn("❌ Force reschedule failed:", error);
-    }
-  }
-
-  // Method to check if notifications need to be rescheduled
-  async checkAndRescheduleIfNeeded() {
-    try {
-      if (!this.initialized) {
-        await this.initialize();
-        return; // initialize() already calls scheduleAllNotifications()
-      }
-
-      const scheduledNotifications = await Notifications.getAllScheduledNotificationsAsync();
-      const expectedNotifications: string[] = [];
-
-      if (this.settings.transactionReminders) {
-        expectedNotifications.push("transaction-reminder-morning");
-        expectedNotifications.push("transaction-reminder-evening");
-      }
-
-      const scheduledIdentifiers = scheduledNotifications.map((n) => n.identifier);
-      const missingNotifications = expectedNotifications.filter((id) => !scheduledIdentifiers.includes(id));
-
-      if (missingNotifications.length > 0) {
-        await this.scheduleAllNotifications();
-      } else {
-      }
-    } catch (error) {
-      console.error("Failed to check notifications:", error);
-    }
-  }
-
-  // Debug method to check notification permissions and settings
-  async checkNotificationStatus() {
-    try {
-      const permissions = await Notifications.getPermissionsAsync();
-
-      if (permissions.android) {
-      }
-
-      if (permissions.ios) {
-      }
-
-      return permissions;
-    } catch (error) {
-      console.error("Failed to check notification permissions:", error);
-      return null;
-    }
-  }
-
-  // Debug method to log currently scheduled notifications
-  async logScheduledNotifications() {
-    try {
-      const scheduledNotifications = await Notifications.getAllScheduledNotificationsAsync();
-
-      scheduledNotifications.forEach((notification, index) => {
-      });
-
-      if (scheduledNotifications.length === 0) {
-      }
-    } catch (error) {
-      console.error("Failed to get scheduled notifications:", error);
-    }
-  }
-
-  // Comprehensive debug method
-  async runNotificationDiagnostics() {
-    console.warn("🔍 Running Notification Diagnostics..."); // Also use warn for visibility
-
-    try {
-      console.warn(`📱 Service initialized: ${this.initialized}`);
-
-      // Force initialization if not done
-      if (!this.initialized) {
-        console.warn("🔧 Forcing initialization...");
-        await this.initialize();
-      }
-      console.warn("🔐 Checking permissions...");
-      await this.checkNotificationStatus();
-      console.warn("📅 Checking scheduled notifications...");
-      await this.logScheduledNotifications();
-      console.warn("⚙️ Current settings:");
-      console.warn(JSON.stringify(this.settings, null, 2));
-      console.warn("✅ Diagnostics complete!");
-
-      // Also alert to make sure we can see output
-      if (typeof alert !== "undefined") {
-        alert("Notification diagnostics completed - check console for details");
-      }
-    } catch (error) {
-      console.error("❌ Diagnostics failed:", error);
-      console.warn("❌ Diagnostics failed:", error);
-
-      if (typeof alert !== "undefined") {
-        alert(`Diagnostics failed: ${error instanceof Error ? error.message : "Unknown error"}`);
-      }
-    }
-  }
-
-  // Test method to schedule a notification in 10 seconds
-  async scheduleTestNotification() {
-    console.warn("🧪 Starting test notification process..."); // Also use warn for visibility
-
-    if (!this.initialized) {
-      console.warn("🔧 Initializing notification service for test...");
-      await this.initialize();
-    }
-    console.warn("🔍 Running diagnostics before test...");
-    await this.runNotificationDiagnostics();
-
-    try {
-      console.warn("🗑️ Canceling existing test notifications...");
-
-      // Cancel any existing test notifications
-      await Notifications.cancelScheduledNotificationAsync("test-notification");
-      console.warn("📱 Scheduling test notification...");
-
-      const notificationId = await Notifications.scheduleNotificationAsync({
-        identifier: "test-notification",
-        content: {
-          title: "Test notification",
-          body: `Scheduled at ${new Date().toLocaleTimeString()} - This should appear in 10 seconds`,
-          sound: "default",
-          data: { type: "test", scheduledAt: Date.now() },
-        },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
-          seconds: 10,
-        },
-      });
-      console.warn("✅ Test notification scheduled with ID:", notificationId);
-      console.warn("📢 Sending immediate test notification...");
-
-      const immediateId = await Notifications.scheduleNotificationAsync({
-        identifier: "test-immediate",
-        content: {
-          title: "Immediate test notification",
-          body: "This notification should appear right now",
-          sound: "default",
-        },
-        trigger: null, // Immediate
-      });
-      console.warn("✅ Immediate notification sent with ID:", immediateId);
-
-      // Verify it was scheduled
-      setTimeout(async () => {
-        console.warn("🔍 Checking scheduled notifications after 1 second...");
-        await this.logScheduledNotifications();
-      }, 1000);
-
-      return notificationId;
-    } catch (error) {
-      console.error("❌ Failed to schedule test notification:", error);
-      console.warn("❌ Failed to schedule test notification:", error);
-
-      if (error instanceof Error) {
-        console.error(`   Error details: ${error.message}`);
-        console.warn(`   Error details: ${error.message}`);
-      }
-
-      if (typeof alert !== "undefined") {
-        alert(`Test notification failed: ${error instanceof Error ? error.message : "Unknown error"}`);
-      }
-
-      return null;
-    }
+      await Notifications.dismissNotificationAsync?.(notificationId);
+    } catch {}
   }
 }
 

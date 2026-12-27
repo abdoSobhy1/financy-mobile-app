@@ -250,11 +250,58 @@ export function useAppBootstrap() {
 
     initApp();
 
+    const navigateWhenReady = (action: () => void) => {
+      let attempts = 0;
+      const run = () => {
+        const rootState = navigationRef.isReady()
+          ? navigationRef.getRootState()
+          : undefined;
+        if (navigationRef.isReady() && rootState?.routeNames?.includes("Main")) {
+          action();
+        } else if (attempts < 50) {
+          attempts += 1;
+          setTimeout(run, 200);
+        }
+      };
+      run();
+    };
+
     const handleNotificationResponse = async (
       response: Notifications.NotificationResponse | null,
     ) => {
       if (!response) return;
       const data = response.notification.request.content.data as any;
+
+      // Smart Nudge actions ("سجّل كاش", "صوت", "ما صرفتش النهاردة", "فكّرني بعدين") & body tap
+      if (data?.type === "smart_nudge") {
+        const result = await NotificationService.getInstance().handleNudgeResponse(
+          response.actionIdentifier,
+          data,
+        );
+        if (result.route === "quick_add") {
+          navigateWhenReady(() => {
+            (navigationRef as any).navigate("Main", {
+              screen: "Transactions",
+              params: {
+                screen: "AddTransaction",
+                params: { initialWalletId: "cash", focusAmount: true },
+              },
+            });
+          });
+        } else if (result.route === "voice_capture") {
+          navigateWhenReady(() => {
+            (navigationRef as any).navigate("Main", {
+              screen: "Transactions",
+              params: {
+                screen: "VoiceInput",
+                params: { autoStart: true },
+              },
+            });
+          });
+        }
+        return;
+      }
+
       if (data?.type !== "sms-transaction") return;
 
       const requestNotifId = response.notification.request.identifier;
@@ -304,22 +351,6 @@ export function useAppBootstrap() {
       );
 
     // Handle financy:// deep links (from widget & app shortcuts) and ACTION_SEND share intents
-    const navigateWhenReady = (action: () => void) => {
-      let attempts = 0;
-      const run = () => {
-        const rootState = navigationRef.isReady()
-          ? navigationRef.getRootState()
-          : undefined;
-        if (navigationRef.isReady() && rootState?.routeNames?.includes("Main")) {
-          action();
-        } else if (attempts < 50) {
-          attempts += 1;
-          setTimeout(run, 200);
-        }
-      };
-      run();
-    };
-
     const handleExternalIntent = async (payload: any) => {
       if (!payload || typeof payload !== "object") return;
       if (payload.kind === "deeplink" && typeof payload.url === "string") {

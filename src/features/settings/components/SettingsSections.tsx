@@ -210,19 +210,13 @@ export function SettingsSections({ settings }: SettingsSectionsProps) {
       />
       <SettingRow
         icon="notifications-outline"
-        title="Daily Reminders"
+        title="التنبيهات الذكية العشوائية"
         subtitle={
           notifSettings.transactionReminders
-            ? "Active — morning & evening reminders"
-            : "Disabled — tap to enable"
+            ? "مفعّلة — أوقات ذكية بأرقامك الحقيقية وأزرار تسجيل سريع"
+            : "متوقفة — اضغط للإعداد والتفعيل"
         }
-        rightElement={
-          <Switch
-            value={notifSettings.transactionReminders}
-            onValueChange={handleReminderToggle}
-          />
-        }
-        onPress={() => handleReminderToggle(!notifSettings.transactionReminders)}
+        onPress={() => navigation.navigate("SmartNudges")}
       />
       {Platform.OS === "android" && (
         <>
