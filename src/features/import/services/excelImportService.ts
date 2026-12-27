@@ -1,4 +1,3 @@
-import * as XLSX from "xlsx";
 import * as DocumentPicker from "expo-document-picker";
 import {
   ImportColumn,
@@ -51,7 +50,7 @@ export class ExcelImportService {
     try {
       // Read file content
       const fileUri = (file as any).uri;
-      let workbook: XLSX.WorkBook;
+      let workbook: any;
 
       if ((file as any).name?.endsWith(".json")) {
         const jsonText = await this.readFileAsText(fileUri);
@@ -109,16 +108,19 @@ export class ExcelImportService {
           backupStats: stats,
         };
       } else if ((file as any).name?.endsWith(".csv")) {
-        // Handle CSV files
+        // Handle CSV files (lazy-load SheetJS only when actually parsing spreadsheets)
+        const XLSX = require("xlsx") as typeof import("xlsx");
         const csvData = await this.readFileAsText(fileUri);
         workbook = XLSX.read(csvData, { type: "string" });
       } else {
-        // Handle Excel files
+        // Handle Excel files (lazy-load SheetJS only when actually parsing spreadsheets)
+        const XLSX = require("xlsx") as typeof import("xlsx");
         const arrayBuffer = await this.readFileAsArrayBuffer(fileUri);
         workbook = XLSX.read(arrayBuffer, { type: "array" });
       }
 
       // Get first worksheet
+      const XLSX = require("xlsx") as typeof import("xlsx");
       const sheetName = workbook.SheetNames[0];
       const worksheet = workbook.Sheets[sheetName];
 

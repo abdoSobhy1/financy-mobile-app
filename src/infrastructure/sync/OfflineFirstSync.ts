@@ -540,33 +540,27 @@ class OfflineFirstSync {
       console.error("Failed to initialize Firebase listeners:", error);
     });
 
-    // Setup periodic sync (every 2 minutes when online)
+    // Pending-driven maintenance: flush queued writes only if pending rows exist;
+    // remote changes are delivered via real-time Firestore onSnapshot listeners (0 idle reads).
     this.periodicSyncInterval = setInterval(
       async () => {
         try {
           if (!(await authService.isCloudSyncAllowedAsync())) return;
+          const pendingCount = await this.getPendingOperationsCount();
+          if (pendingCount === 0) return;
           const netInfo = await NetInfo.fetch();
           if (netInfo.isConnected) {
-            const pendingCount = await this.getPendingOperationsCount();
-            if (pendingCount > 0) {
-              await this.forceSyncAll();
-            }
-
-            // Always attempt a delta sync to pull recent remote changes
-            try {
-              await syncService.performDeltaSync();
-            } catch (deltaErr) {
-              console.warn("Periodic delta sync failed:", deltaErr);
-            }
+            await this.forceSyncAll();
           }
         } catch (error) {
-          console.error("Periodic sync failed:", error);
+          console.error("Pending queue flush failed:", error);
         }
       },
-      10 * 60 * 1000,
-    ); // Every 2 minutes
+      15 * 60 * 1000,
+    );
+    (this.periodicSyncInterval as any)?.unref?.();
 
-    // Cleanup old operations periodically (every hour)
+    // Cleanup old processed sync_log operations periodically (every hour)
     const cleanupInterval = setInterval(
       () => {
         this.cleanupOldOperations().catch((error) => {
@@ -574,7 +568,8 @@ class OfflineFirstSync {
         });
       },
       60 * 60 * 1000,
-    ); // Every hour
+    );
+    (cleanupInterval as any)?.unref?.();
 
     // Return cleanup function
     return () => {

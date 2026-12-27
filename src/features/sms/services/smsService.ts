@@ -420,16 +420,12 @@ class SmsService {
     if (Platform.OS !== "android") return false;
     try {
       const granted = await PermissionsAndroid.requestMultiple([
-        PermissionsAndroid.PERMISSIONS.READ_SMS,
         PermissionsAndroid.PERMISSIONS.RECEIVE_SMS,
       ]);
-      const read =
-        granted[PermissionsAndroid.PERMISSIONS.READ_SMS] ===
-        PermissionsAndroid.RESULTS.GRANTED;
-      const receive =
+      return (
         granted[PermissionsAndroid.PERMISSIONS.RECEIVE_SMS] ===
-        PermissionsAndroid.RESULTS.GRANTED;
-      return read && receive;
+        PermissionsAndroid.RESULTS.GRANTED
+      );
     } catch (error) {
       console.error("[SmsService] Permission request failed:", error);
       return false;
@@ -439,13 +435,9 @@ class SmsService {
   public async hasPermissions(): Promise<boolean> {
     if (Platform.OS !== "android") return false;
     try {
-      const read = await PermissionsAndroid.check(
-        PermissionsAndroid.PERMISSIONS.READ_SMS
-      );
-      const receive = await PermissionsAndroid.check(
+      return await PermissionsAndroid.check(
         PermissionsAndroid.PERMISSIONS.RECEIVE_SMS
       );
-      return read && receive;
     } catch {
       return false;
     }

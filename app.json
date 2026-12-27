@@ -24,7 +24,6 @@
       "predictiveBackGestureEnabled": false,
       "package": "com.sobhy.financy",
       "permissions": [
-        "android.permission.READ_SMS",
         "android.permission.RECEIVE_SMS",
         "android.permission.WAKE_LOCK",
         "android.permission.POST_NOTIFICATIONS"
@@ -35,7 +34,19 @@
     },
     "plugins": [
       "./plugins/withSmsDetection",
-      "expo-font",
+      [
+        "expo-font",
+        {
+          "fonts": [
+            "./node_modules/@expo-google-fonts/plus-jakarta-sans/400Regular/PlusJakartaSans_400Regular.ttf",
+            "./node_modules/@expo-google-fonts/plus-jakarta-sans/600SemiBold/PlusJakartaSans_600SemiBold.ttf",
+            "./node_modules/@expo-google-fonts/plus-jakarta-sans/700Bold/PlusJakartaSans_700Bold.ttf",
+            "./node_modules/@expo-google-fonts/ibm-plex-sans-arabic/400Regular/IBMPlexSansArabic_400Regular.ttf",
+            "./node_modules/@expo-google-fonts/ibm-plex-sans-arabic/600SemiBold/IBMPlexSansArabic_600SemiBold.ttf",
+            "./node_modules/@expo-google-fonts/ibm-plex-sans-arabic/700Bold/IBMPlexSansArabic_700Bold.ttf"
+          ]
+        }
+      ],
       [
         "expo-splash-screen",
         {

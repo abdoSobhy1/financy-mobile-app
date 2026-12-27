@@ -10,6 +10,7 @@ import {
   query,
   where,
   orderBy,
+  onSnapshot,
   Unsubscribe,
   DocumentChange,
   DocumentData,
@@ -349,34 +350,58 @@ export class SyncService {
     await Promise.all(startPromises);
   }
 
-  // Start efficient polling for a specific collection (only fetches changes)
+  // Start real-time Firestore snapshot listener for a specific collection (0 periodic polling reads when idle)
   private async startCollectionListener(
     userId: string,
     collectionName: CollectionName,
   ): Promise<void> {
+    const generation = this.syncGeneration;
+    const lastSyncTime = await this.getLastSyncTimestamp();
+    const collectionRef = collection(
+      this.getDb(),
+      "users",
+      userId,
+      collectionName,
+    );
 
-    // Run initial sync immediately on app start
-    try {
-      await this.pollCollectionForChanges(userId, collectionName);
-    } catch (error) {
-      console.error(`❌ Error in initial poll for ${collectionName}:`, error);
-    }
+    const changesQuery = query(
+      collectionRef,
+      where("updatedAt", ">", lastSyncTime),
+      orderBy("updatedAt", "desc"),
+    );
 
-    // Use polling with 10-minute intervals for periodic checks
-    const pollInterval = setInterval(async () => {
-      try {
-        await this.pollCollectionForChanges(userId, collectionName);
-      } catch (error) {
-        console.error(`❌ Error polling ${collectionName}:`, error);
-      }
-    }, 600000); // Poll every 10 minutes (600,000ms)
-
-    // Store the interval ID so we can clear it later
     this.unsubscribers.get(collectionName)?.();
-    this.unsubscribers.set(collectionName, () => {
-      clearInterval(pollInterval);
-    });
 
+    const unsubscribe = onSnapshot(
+      changesQuery,
+      async (snapshot) => {
+        if (generation !== this.syncGeneration) return;
+        const changes = snapshot.docChanges();
+        if (changes.length === 0) return;
+
+        let stillCurrent = generation === this.syncGeneration;
+        if (stillCurrent) {
+          try {
+            stillCurrent = (await authService.requireUserIdAsync()) === userId;
+          } catch {
+            stillCurrent = false;
+          }
+        }
+        if (!stillCurrent) return;
+
+        for (const change of changes) {
+          if (generation !== this.syncGeneration) return;
+          await this.handleDocumentChangeWithErrorHandling(collectionName, change);
+        }
+
+        await this.updateLastSyncTimestamp();
+      },
+      (error) => {
+        console.warn(`⚠️ Firestore listener error for ${collectionName}:`, error);
+      },
+    );
+
+    this.unsubscribers.set(collectionName, unsubscribe);
   }
 
   // Poll for changes since last sync timestamp

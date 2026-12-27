@@ -52,29 +52,19 @@ class NotificationService {
     }
 
     try {
-      console.warn("🔐 Requesting notification permissions...");
-
-      // Request permissions
-      const { status } = await Notifications.requestPermissionsAsync();
-      console.warn(`📋 Permission status: ${status}`);
+      // Never prompt for OS permissions during app bootstrap; check existing permission status only.
+      const { status } = await Notifications.getPermissionsAsync();
 
       if (status !== "granted") {
-        console.warn("❌ Notification permission denied");
-        this.initialized = true; // Mark as initialized even if permission denied
+        await this.loadSettings();
+        this.initialized = true;
         return false;
       }
-      console.warn("📂 Loading notification settings...");
 
-      // Load settings
       await this.loadSettings();
-      console.warn("🔧 Registering background tasks...");
-
-      // Register background tasks
       this.registerBackgroundTasks();
 
       this.initialized = true;
-      console.warn("✅ NotificationService initialized successfully");
-      console.warn("📅 Auto-scheduling notifications after initialization...");
       await this.scheduleAllNotifications();
 
       return true;

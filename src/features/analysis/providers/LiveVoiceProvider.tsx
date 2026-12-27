@@ -87,34 +87,12 @@ const selectDebtPayments = createSelector(
   (items): DebtPayment[] => Object.values(items || {}),
 );
 
-export interface StartLiveSessionParams {
-  voiceName: string;
-  language: AiAnalysisLanguage;
-  periodFilter: AnalysisPeriodFilter;
-  includeSecretVaults: boolean;
-  /** ID of the open chat session that owns this Live Voice call */
-  chatSessionId?: string;
-  /** Prior messages from the currently open chat (empty for a new chat) */
-  contextTurns?: LiveTranscriptTurn[];
-  onSessionEnded?: (turns: LiveTranscriptTurn[], modelName: string) => void;
-  onMemorySaved?: (memory: AiMemoryItem) => void;
-}
-
-interface LiveVoiceContextValue {
-  isSupported: boolean;
-  isActive: boolean;
-  isMinimized: boolean;
-  status: LiveVoiceStatus;
-  activeChatSessionId: string | null;
-  startLiveSession: (params: StartLiveSessionParams) => Promise<void>;
-  minimizeLiveSession: () => void;
-  expandLiveSession: () => void;
-  pauseLiveSession: () => Promise<void>;
-  resumeLiveSession: () => Promise<void>;
-  endLiveSession: () => Promise<void>;
-}
-
-const LiveVoiceContext = createContext<LiveVoiceContextValue | null>(null);
+import {
+  LiveVoiceContext,
+  type LiveVoiceContextValue,
+  type StartLiveSessionParams,
+} from "./DeferredLiveVoiceProvider";
+export { useLiveVoice, type StartLiveSessionParams } from "./DeferredLiveVoiceProvider";
 
 async function requestMicPermission(): Promise<boolean> {
   if (Platform.OS !== "android") return true;
@@ -929,23 +907,3 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     </LiveVoiceContext.Provider>
   );
 };
-
-export function useLiveVoice(): LiveVoiceContextValue {
-  const ctx = useContext(LiveVoiceContext);
-  if (!ctx) {
-    return {
-      isSupported: false,
-      isActive: false,
-      isMinimized: false,
-      status: "idle",
-      activeChatSessionId: null,
-      startLiveSession: async () => {},
-      minimizeLiveSession: () => {},
-      expandLiveSession: () => {},
-      pauseLiveSession: async () => {},
-      resumeLiveSession: async () => {},
-      endLiveSession: async () => {},
-    };
-  }
-  return ctx;
-}

@@ -4,24 +4,27 @@ import { CardStyleInterpolators, createStackNavigator } from "@react-navigation/
 import { useAuth } from "../../features/auth/providers/AuthContext";
 import { SignInScreen } from "../../features/auth/screens/SignInScreen";
 import TabNavigator from "./TabNavigator";
-import SettingsStackNavigator from "../../features/settings/navigation/SettingsStackNavigator";
-import { AiChatScreen } from "../../features/analysis/screens/AiChatScreen";
 import { Text, View, StyleSheet, ActivityIndicator } from "react-native";
 import { UI } from "../../shared/constants";
 import { useAppTheme } from "../../shared/theme/ThemeProvider";
+import { createLazyScreen } from "../../shared/ui/LazyScreen";
 
 export const navigationRef = createNavigationContainerRef<any>();
 
 const Stack = createStackNavigator();
 
+const LazySettingsStackNavigator = createLazyScreen(
+  () => require("../../features/settings/navigation/SettingsStackNavigator").default,
+);
+
+const LazyAiChatScreen = createLazyScreen(
+  () => require("../../features/analysis/screens/AiChatScreen").AiChatScreen,
+);
+
 const AppNavigator: React.FC = () => {
   const { isAuthenticated, loading } = useAuth();
   const { colors } = useAppTheme();
 
-  // Only block the UI with a spinner during the *initial* auth restore.
-  // `auth.loading` also toggles during signIn / signOut / guest login; tearing
-  // down the whole NavigationContainer for those caused the SignIn screen to be
-  // remounted mid-transition (clipped "Welcome back" title, lost form input).
   const [initialAuthResolved, setInitialAuthResolved] = useState(!loading);
   useEffect(() => {
     if (!loading) setInitialAuthResolved(true);
@@ -42,10 +45,10 @@ const AppNavigator: React.FC = () => {
         {isAuthenticated ? (
           <>
             <Stack.Screen name="Main" component={TabNavigator} />
-            <Stack.Screen name="Settings" component={SettingsStackNavigator} />
+            <Stack.Screen name="Settings" component={LazySettingsStackNavigator} />
             <Stack.Screen
               name="AiChat"
-              component={AiChatScreen}
+              component={LazyAiChatScreen}
               options={{
                 presentation: "modal",
                 cardStyleInterpolator: CardStyleInterpolators.forVerticalIOS,
@@ -71,18 +74,6 @@ const styles = StyleSheet.create({
     color: "#A0A0B0",
     fontSize: 16,
     marginTop: UI.SPACING.MD,
-    textAlign: "center",
-  },
-  errorTitle: {
-    color: "#FF7675",
-    fontSize: 20,
-    fontWeight: "600",
-    textAlign: "center",
-    marginBottom: UI.SPACING.SM,
-  },
-  errorMessage: {
-    color: "#A0A0B0",
-    fontSize: 14,
     textAlign: "center",
   },
 });

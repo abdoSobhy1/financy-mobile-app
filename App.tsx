@@ -1,6 +1,5 @@
 import { useAppBootstrap } from "./src/app/bootstrap/useAppBootstrap";
 
-import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
@@ -12,14 +11,11 @@ import { store } from "./src/app/store";
 import { AppBlurProvider, ErrorBoundary, GlobalAlertProvider, ToastOverlay, ToastProvider } from "./src/shared/ui";
 
 import { AuthProvider } from "./src/features/auth/providers/AuthContext";
-import { LiveVoiceProvider } from "./src/features/analysis/providers/LiveVoiceProvider";
+import { DeferredLiveVoiceProvider } from "./src/features/analysis/providers/DeferredLiveVoiceProvider";
 import { SyncProvider } from "./src/infrastructure/sync/providers/SyncProvider";
-
-import { ShimmerProvider } from "react-native-fast-shimmer";
 import { useSyncDataRefresh } from "./src/infrastructure/sync/hooks/useSyncDataRefresh";
 import { ThemeProvider } from "./src/shared/theme/ThemeProvider";
 
-// Internal component that uses the sync hook
 const AppWithSyncRefresh = () => {
   useSyncDataRefresh();
   return <AppNavigator />;
@@ -64,33 +60,29 @@ export default function App() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-        <ShimmerProvider duration={1000}>
-          <Provider store={store}>
-            <ThemeProvider>
-              <ErrorBoundary>
-                <AuthProvider>
-                  <ToastProvider renderOverlay={false}>
-                    <BottomSheetModalProvider>
-                      <SyncProvider>
-                        <AppBlurProvider
-                          overlays={
-                            <>
-                              <GlobalAlertProvider />
-                              <ToastOverlay />
-                            </>
-                          }>
-                          <LiveVoiceProvider>
-                            {!isLoading && !dbError && <AppWithSyncRefresh />}
-                          </LiveVoiceProvider>
-                        </AppBlurProvider>
-                      </SyncProvider>
-                    </BottomSheetModalProvider>
-                  </ToastProvider>
-                </AuthProvider>
-              </ErrorBoundary>
-            </ThemeProvider>
-          </Provider>
-        </ShimmerProvider>
+        <Provider store={store}>
+          <ThemeProvider>
+            <ErrorBoundary>
+              <AuthProvider>
+                <ToastProvider renderOverlay={false}>
+                  <SyncProvider>
+                    <AppBlurProvider
+                      overlays={
+                        <>
+                          <GlobalAlertProvider />
+                          <ToastOverlay />
+                        </>
+                      }>
+                      <DeferredLiveVoiceProvider>
+                        {!isLoading && !dbError && <AppWithSyncRefresh />}
+                      </DeferredLiveVoiceProvider>
+                    </AppBlurProvider>
+                  </SyncProvider>
+                </ToastProvider>
+              </AuthProvider>
+            </ErrorBoundary>
+          </ThemeProvider>
+        </Provider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

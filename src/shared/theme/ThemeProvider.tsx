@@ -114,12 +114,12 @@ export const resolveCategoryColor = (
 
 export const FONT_FAMILIES = {
   regular: "PlusJakartaSans_400Regular",
-  medium: "PlusJakartaSans_500Medium",
+  medium: "PlusJakartaSans_600SemiBold",
   semibold: "PlusJakartaSans_600SemiBold",
   bold: "PlusJakartaSans_700Bold",
-  extrabold: "PlusJakartaSans_800ExtraBold",
+  extrabold: "PlusJakartaSans_700Bold",
   arabicRegular: "IBMPlexSansArabic_400Regular",
-  arabicMedium: "IBMPlexSansArabic_500Medium",
+  arabicMedium: "IBMPlexSansArabic_600SemiBold",
   arabicSemibold: "IBMPlexSansArabic_600SemiBold",
   arabicBold: "IBMPlexSansArabic_700Bold",
 } as const;

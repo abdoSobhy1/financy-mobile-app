@@ -6,12 +6,16 @@ import { BlurTargetView } from "expo-blur";
 import { RootTabParamList } from "../../shared/types";
 import { useAppTheme } from "../../shared/theme/ThemeProvider";
 import { getNativeLiquidGlass } from "../../shared/ui/BlurSurface";
+import { createLazyScreen } from "../../shared/ui/LazyScreen";
 
 import TransactionStackNavigator from "../../features/transactions/navigation/TransactionStackNavigator";
 import BudgetStackNavigator from "../../features/budgets/navigation/BudgetStackNavigator";
 import DebtStackNavigator from "../../features/debts/navigation/DebtStackNavigator";
-import AnalysisStackNavigator from "../../features/analysis/navigation/AnalysisStackNavigator";
 import { TabBar } from "./components/TabBar";
+
+const LazyAnalysisStackNavigator = createLazyScreen(
+  () => require("../../features/analysis/navigation/AnalysisStackNavigator").default,
+);
 
 const Tab = createBottomTabNavigator<RootTabParamList>();
 
@@ -102,7 +106,7 @@ const TabNavigator: React.FC = () => {
       />
       <Tab.Screen
         name="Analysis"
-        component={AnalysisStackNavigator}
+        component={LazyAnalysisStackNavigator}
         options={{ tabBarLabel: "Analysis" }}
       />
     </Tab.Navigator>

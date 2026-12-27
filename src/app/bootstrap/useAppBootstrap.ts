@@ -1,28 +1,26 @@
 import { useEffect, useState } from "react";
-import { AppState, Platform } from "react-native";
+import { AppState, InteractionManager, Platform } from "react-native";
 
 import * as Font from "expo-font";
 import * as Notifications from "expo-notifications";
 import * as SplashScreen from "expo-splash-screen";
 import {
   PlusJakartaSans_400Regular,
-  PlusJakartaSans_500Medium,
   PlusJakartaSans_600SemiBold,
   PlusJakartaSans_700Bold,
-  PlusJakartaSans_800ExtraBold,
 } from "@expo-google-fonts/plus-jakarta-sans";
 import {
   IBMPlexSansArabic_400Regular,
-  IBMPlexSansArabic_500Medium,
   IBMPlexSansArabic_600SemiBold,
   IBMPlexSansArabic_700Bold,
 } from "@expo-google-fonts/ibm-plex-sans-arabic";
+import { endOfDay, startOfDay, subDays } from "date-fns";
+
 import { DatabaseManager } from "../../infrastructure/database";
 import { navigationRef } from "../navigation/AppNavigator";
 import { store } from "../store";
 
 import { initializeFirebase } from "../../infrastructure/firebase/client";
-
 import {
   fetchBudgets,
   markSynced as markBudgetSynced,
@@ -33,18 +31,26 @@ import {
 } from "../../features/categories/store/categoriesSlice";
 import { markSynced as markDebtSynced } from "../../features/debts/store/debtsSlice";
 import {
-  fetchTransactions,
+  fetchDashboardAggregates,
   markSynced as markTransactionSynced,
 } from "../../features/transactions/store/transactionsSlice";
 import { walletService } from "../../features/wallets/services/walletService";
-import { offlineFirstSync, registerSyncDispatchListener } from "../../infrastructure/sync/OfflineFirstSync";
+import {
+  offlineFirstSync,
+  registerSyncDispatchListener,
+} from "../../infrastructure/sync/OfflineFirstSync";
 import { setLastSync } from "../../infrastructure/sync/store/syncSlice";
 import { registerDeltaSyncListener } from "../../infrastructure/sync/syncService";
-
 import { fetchSettings } from "../../features/settings/store/settingsSlice";
-import { clearSmsTransaction, retrieveSmsTransaction, smsService, getSmsDetectionEnabled } from "../../features/sms/services/smsService";
+import {
+  clearSmsTransaction,
+  retrieveSmsTransaction,
+  smsService,
+  getSmsDetectionEnabled,
+} from "../../features/sms/services/smsService";
 import { subscribeSmsConfig } from "../../features/sms/services/smsConfigService";
 import NotificationService from "../../infrastructure/notifications/notificationService";
+import { getDateRangeForBillingPeriod } from "../../shared/utils";
 
 SplashScreen.preventAutoHideAsync();
 
@@ -72,159 +78,174 @@ registerDeltaSyncListener((timestamp) => {
   store.dispatch(setLastSync(timestamp));
 });
 
-export function useAppBootstrap() {
+function getLocalDateKey(now: Date): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
 
+export function useAppBootstrap() {
   const [isLoading, setIsLoading] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
 
   useEffect(() => {
+    let mounted = true;
     let networkUnsubscribe: (() => void) | null = null;
     let appStateListener: any = null;
+    let deferredHandle: { cancel?: () => void } | null = null;
+
     const smsConfigUnsubscribe = subscribeSmsConfig(() => {
       (async () => {
         if (!(await getSmsDetectionEnabled())) {
           smsService.stopListening();
         } else if (await smsService.hasPermissions()) {
           const state = store.getState();
-          smsService.startListening(Object.values(state.categories.items), state.budgets.items);
+          smsService.startListening(
+            Object.values(state.categories.items),
+            state.budgets.items,
+          );
         }
-      })().catch((error) => console.warn("Could not apply synced SMS toggle:", error));
+      })().catch((error) =>
+        console.warn("Could not apply synced SMS toggle:", error),
+      );
     });
+
+    const startDeferredServices = () => {
+      // Fonts (already embedded via expo-font config plugin; loadAsync is a fast safety fallback)
+      Font.loadAsync({
+        PlusJakartaSans_400Regular,
+        PlusJakartaSans_600SemiBold,
+        PlusJakartaSans_700Bold,
+        IBMPlexSansArabic_400Regular,
+        IBMPlexSansArabic_600SemiBold,
+        IBMPlexSansArabic_700Bold,
+      }).catch(() => {});
+
+      // Firebase & Sync (deferred after first frame)
+      try {
+        initializeFirebase();
+        networkUnsubscribe = offlineFirstSync.initialize();
+      } catch (e) {
+        console.warn("Deferred Firebase/sync init warning:", e);
+      }
+
+      // Reschedule local notifications on foreground resume without blocking bootstrap
+      appStateListener = AppState.addEventListener("change", (nextAppState) => {
+        if (nextAppState === "active") {
+          NotificationService.getInstance()
+            .checkAndRescheduleIfNeeded()
+            .catch(() => {});
+        }
+      });
+
+      // Notification service init (checks status only; NEVER shows permission prompt during bootstrap)
+      NotificationService.getInstance()
+        .initialize()
+        .catch((error) => {
+          console.warn("Deferred notification init failed:", error);
+        });
+
+      // SMS Detection listener (Android only — checks already-granted permission only, NEVER prompts during bootstrap!)
+      if (Platform.OS === "android") {
+        (async () => {
+          if (!(await getSmsDetectionEnabled())) return;
+          const hasPerms = await smsService.hasPermissions();
+          if (hasPerms) {
+            const state = store.getState() as any;
+            const cats = Object.values(state.categories?.items || {}) as any[];
+            const budgets = state.budgets?.items || {};
+            smsService.startListening(
+              cats.map((c: any) => ({ id: c.id, name: c.name })),
+              budgets,
+            );
+          }
+        })().catch((e) => {
+          console.warn("Deferred SMS listener check failed (non-critical):", e);
+        });
+      }
+    };
 
     const initApp = async () => {
       try {
         setIsLoading(true);
 
-        // Load custom geometric + Arabic fonts in parallel with Firebase & DB init
-        try {
-          await Font.loadAsync({
-            PlusJakartaSans_400Regular,
-            PlusJakartaSans_500Medium,
-            PlusJakartaSans_600SemiBold,
-            PlusJakartaSans_700Bold,
-            PlusJakartaSans_800ExtraBold,
-            IBMPlexSansArabic_400Regular,
-            IBMPlexSansArabic_500Medium,
-            IBMPlexSansArabic_600SemiBold,
-            IBMPlexSansArabic_700Bold,
-          });
-        } catch (fontErr) {
-          console.warn("Could not preload custom fonts (falling back to system fonts):", fontErr);
-        }
-
-        // Initialize Firebase
-        initializeFirebase();
-
-        // Initialize Database
+        // Critical path BEFORE hiding splash: DB open + settings + first-screen SQL aggregates ONLY
         const dbManager = DatabaseManager.getInstance();
         await dbManager.init();
 
-        // Hydrate settings, wallets, and core dashboard state before hiding splash screen
         try {
-          await Promise.all([
+          const [settingsAction, , budgetsAction, wallets] = await Promise.all([
             store.dispatch(fetchSettings()),
-            store.dispatch(fetchTransactions()),
             store.dispatch(fetchCategories()),
             store.dispatch(fetchBudgets()),
             walletService.getWallets(),
           ]);
+
+          const settingsData = (settingsAction as any)?.payload;
+          const billingStartDay = settingsData?.billingPeriodStartDay ?? 1;
+          const budgetsList = Array.isArray((budgetsAction as any)?.payload)
+            ? (budgetsAction as any).payload
+            : [];
+
+          const now = new Date();
+          const current = getDateRangeForBillingPeriod(billingStartDay, now);
+          const previous = getDateRangeForBillingPeriod(
+            billingStartDay,
+            subDays(current.start, 1),
+          );
+
+          await store.dispatch(
+            fetchDashboardAggregates({
+              startIso: current.start.toISOString(),
+              endIso: current.end.toISOString(),
+              prevStartIso: previous.start.toISOString(),
+              prevEndIso: previous.end.toISOString(),
+              todayStartIso: startOfDay(now).toISOString(),
+              todayEndIso: endOfDay(now).toISOString(),
+              wallets,
+              budgets: budgetsList.map((b: any) => ({
+                id: b.id,
+                categoryId: b.categoryId,
+                deleted: b.deleted,
+              })),
+              rangeKey: `${billingStartDay}:${getLocalDateKey(now)}:b${budgetsList.length}:w${wallets.length}`,
+              force: true,
+            }),
+          );
         } catch (e) {
-          console.warn("Could not pre-fetch initial dashboard state:", e);
+          console.warn("Could not pre-fetch initial dashboard aggregates:", e);
         }
 
-        // Initialize sync service (includes network listener and periodic sync)
-        networkUnsubscribe = offlineFirstSync.initialize();
-
-        // Setup app state listener to sync when app comes to foreground
-        appStateListener = AppState.addEventListener(
-          "change",
-          async (nextAppState) => {
-            if (nextAppState === "active") {
-              offlineFirstSync.forceSyncAll().catch((error) => {
-                console.error("Background sync failed:", error);
-              });
-
-              // Also ensure notifications are still scheduled
-              try {
-                const notificationService = NotificationService.getInstance();
-
-                // Smart check - only reschedules if needed
-                await notificationService.checkAndRescheduleIfNeeded();
-              } catch (error) {
-                console.error(
-                  "Failed to check/reschedule notifications:",
-                  error,
-                );
-              }
-            }
-          },
-        );
-
-        // Initialize Notification Service
-        try {
-          const notificationService = NotificationService.getInstance();
-          await notificationService.initialize();
-        } catch (error) {
-          console.error("Failed to initialize notification service:", error);
+        if (mounted) {
+          setIsLoading(false);
         }
-
-        // Initialize SMS Detection Service (Android only)
-        if (Platform.OS === "android") {
-          try {
-            const state = store.getState() as any;
-            const cats = Object.values(state.categories?.items || {}) as any[];
-            const budgets = state.budgets?.items || {};
-            const hasPerms = await smsService.hasPermissions();
-            if (hasPerms) {
-              smsService.startListening(
-                cats.map((c: any) => ({ id: c.id, name: c.name })),
-                budgets
-              );
-            } else {
-              // Request permissions — user will see the dialog
-              const granted = await smsService.requestPermissions();
-              if (granted) {
-                smsService.startListening(
-                  cats.map((c: any) => ({ id: c.id, name: c.name })),
-                  budgets
-                );
-              }
-            }
-          } catch (e) {
-            console.warn("SMS service init failed (non-critical):", e);
-          }
-        }
-
-        // Note: Initial cloud pull will happen after user authentication
-        // See AuthContext for post-authentication cloud restore logic
-
-        setIsLoading(false);
       } catch (error) {
         console.error("App initialization failed:", error);
         const errorMessage =
           error instanceof Error
             ? `Initialization failed: ${error.message}`
             : "Failed to initialize app. Please restart.";
-        setDbError(errorMessage);
-        setIsLoading(false);
+        if (mounted) {
+          setDbError(errorMessage);
+          setIsLoading(false);
+        }
       } finally {
-        // Hide the splash screen after initialization is complete
         await SplashScreen.hideAsync();
+        if (mounted) {
+          deferredHandle = InteractionManager.runAfterInteractions(() => {
+            if (mounted) startDeferredServices();
+          });
+        }
       }
     };
 
     initApp();
 
-    // ── Notification tap handler — SMS deep-link ──────────────────────
-    // When user taps an SMS notification, open AddTransaction pre-filled
     const handleNotificationResponse = async (
-      response: Notifications.NotificationResponse | null
+      response: Notifications.NotificationResponse | null,
     ) => {
       if (!response) return;
       const data = response.notification.request.content.data as any;
       if (data?.type !== "sms-transaction") return;
 
-      // Resolve key from either custom data payload or notification request identifier
       const requestNotifId = response.notification.request.identifier;
       const payloadNotifId =
         data?.smsNotifId && data.smsNotifId !== "pending"
@@ -237,7 +258,6 @@ export function useAppBootstrap() {
       }
       if (!tx) return;
 
-      // Navigate — wait for navigator AND Main authenticated stack to be ready
       let attempts = 0;
       const navigate = async () => {
         const rootState = navigationRef.isReady()
@@ -263,14 +283,18 @@ export function useAppBootstrap() {
       navigate();
     };
 
-    // Cold-start notification click check
-    Notifications.getLastNotificationResponseAsync().then(handleNotificationResponse).catch(() => { });
+    Notifications.getLastNotificationResponseAsync()
+      .then(handleNotificationResponse)
+      .catch(() => {});
 
-    // Foreground/background notification click listener
     const notifSubscription =
-      Notifications.addNotificationResponseReceivedListener(handleNotificationResponse);
+      Notifications.addNotificationResponseReceivedListener(
+        handleNotificationResponse,
+      );
 
     return () => {
+      mounted = false;
+      deferredHandle?.cancel?.();
       if (networkUnsubscribe) networkUnsubscribe();
       if (appStateListener) appStateListener.remove();
       notifSubscription.remove();
@@ -278,5 +302,6 @@ export function useAppBootstrap() {
       smsConfigUnsubscribe();
     };
   }, []);
+
   return { isLoading, dbError };
 }

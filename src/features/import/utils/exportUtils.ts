@@ -1,4 +1,3 @@
-import * as XLSX from "xlsx";
 import { AlertService } from "../../../shared/services/AlertService";
 import { writeAsStringAsync, documentDirectory, EncodingType } from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
@@ -27,7 +26,7 @@ export interface ExportData {
 
 export const exportToExcel = async (data: ExportData): Promise<void> => {
   try {
-
+    const XLSX = require("xlsx") as typeof import("xlsx");
     const workbook = XLSX.utils.book_new();
 
     // 1. Master Transactions sheet (all transactions with wallet & transfer details)

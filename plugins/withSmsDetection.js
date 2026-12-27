@@ -247,7 +247,6 @@ function withSmsDetection(config) {
     }
 
     const requiredPermissions = [
-      "android.permission.READ_SMS",
       "android.permission.RECEIVE_SMS",
       "android.permission.WAKE_LOCK",
       "android.permission.POST_NOTIFICATIONS",

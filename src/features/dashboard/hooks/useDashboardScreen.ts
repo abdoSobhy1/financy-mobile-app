@@ -31,7 +31,7 @@ import { OcrReceiptResult } from "../../receipts/services/ocrService";
 import { prefetchOcrQuota } from "../../receipts/services/ocrRateLimitService";
 import { useIsOwner } from "../../auth/hooks/useIsOwner";
 import { hasCustomAIApiKey } from "../../../infrastructure/ai/aiConfigService";
-import { useLiveVoice } from "../../analysis/providers/LiveVoiceProvider";
+import { useLiveVoice } from "../../analysis/providers/DeferredLiveVoiceProvider";
 import {
   DEFAULT_AI_VOICE_NAME,
   getSelectedVoiceName,
