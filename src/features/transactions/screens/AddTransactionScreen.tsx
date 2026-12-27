@@ -2,7 +2,7 @@ import { TransactionFormContent } from "../components/TransactionFormContent";
 
 import { styles } from "../components/AddTransactionForm.styles";
 import { useAddTransactionScreen } from "../hooks/useAddTransactionScreen";
-import React from "react";
+import React, { useState } from "react";
 import { View, ScrollView, Text, TouchableWithoutFeedback, KeyboardAvoidingView, Platform, Keyboard, Animated, StatusBar } from "react-native";
 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -15,6 +15,7 @@ import { CategoryCreationModal } from "../../categories/components/CategoryCreat
 export const AddTransactionScreen: React.FC = () => {
   const { colors, spacing, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
+  const [measuredKeypadHeight, setMeasuredKeypadHeight] = useState(288);
   const form = useAddTransactionScreen();
   const {
     navigation,
@@ -24,7 +25,6 @@ export const AddTransactionScreen: React.FC = () => {
     setDate,
     showDatePicker,
     setShowDatePicker,
-    KEYPAD_HEIGHT,
     showKeypad,
     setShowKeypad,
     isKeypadMounted,
@@ -89,11 +89,9 @@ export const AddTransactionScreen: React.FC = () => {
           ref={scrollViewRef}
           contentContainerStyle={{
             padding: spacing.lg,
-            paddingBottom: showKeypad
-              ? KEYPAD_HEIGHT + spacing.md
-              : isKeyboardVisible
-                ? Math.max(keyboardHeight, 280) + spacing.xl
-                : spacing.xxl,
+            paddingBottom: isKeyboardVisible
+              ? Math.max(keyboardHeight, 240) + spacing.lg
+              : spacing.lg,
           }}
           keyboardDismissMode="on-drag"
           onScrollBeginDrag={() => {
@@ -116,12 +114,12 @@ export const AddTransactionScreen: React.FC = () => {
           </TouchableWithoutFeedback>
         </ScrollView>
 
-        {/* Thumb-reachable sticky Save bar (always accessible above keypad or bottom) */}
+        {/* Thumb-reachable sticky Save bar (sits flush above keypad or bottom) */}
         <View
           style={{
             paddingHorizontal: spacing.lg,
             paddingTop: spacing.xs,
-            paddingBottom: showKeypad ? KEYPAD_HEIGHT + spacing.xs : spacing.sm,
+            paddingBottom: showKeypad ? measuredKeypadHeight + spacing.xs : spacing.sm,
             backgroundColor: colors.background,
           }}>
           <Button
@@ -146,6 +144,12 @@ export const AddTransactionScreen: React.FC = () => {
 
         {isKeypadMounted && (
           <Animated.View
+            onLayout={(e) => {
+              const h = Math.round(e.nativeEvent.layout.height);
+              if (h > 0 && h !== measuredKeypadHeight) {
+                setMeasuredKeypadHeight(h);
+              }
+            }}
             style={{
               position: "absolute",
               bottom: 0,
