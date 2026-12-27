@@ -1,54 +1,50 @@
-# Financy — Offline-First Personal Finance & Smart Expense OS
+# Financy — Offline-First Personal Finance & Zero-Friction Cash OS
 
 <div align="center">
   <img src="./assets/icon.png" alt="Financy Logo" width="96" height="96" />
-  <h3>An Offline-First React Native Financial Companion Built for Real-World Spending</h3>
-  <p>Automated Egyptian Bank & InstaPay SMS Detection • Arabic/English Voice Logging • Hybrid Receipt OCR • Multi-Wallet & Secret Vaults</p>
+  <h3>An Offline-First Android-First Expense Tracker Built for Cash-Heavy Spending</h3>
+  <p>2-Tap Home-Screen Cash Widget • Local-First Learning Rules • Bank & InstaPay SMS/Notification Parsing • Egyptian Arabic Voice Logging • Smart Randomized Arabic Nudges</p>
 </div>
 
 ---
 
 ## 💡 Why Financy?
 
-Most personal finance trackers fail within the first week because logging every coffee, transfer, and supermarket receipt by hand is tedious—especially across fragmented payment channels like **InstaPay**, **Vodafone Cash**, **bank card SMS alerts**, and **pocket cash**. Meanwhile, cloud-only trackers demand sensitive bank credentials or lag behind network requests.
-
-**Financy** eliminates logging friction while keeping your financial data **100% offline-first** in a local **SQLite** database (`<100ms` cold start, `60fps` animations), paired with optional conflict-resilient **Firebase Cloud Sync**.
+Most expense trackers fail because every small cash purchase costs a decision—opening the app, picking a wallet, picking a category, typing an amount. **Financy** removes that friction while staying **100% offline-first** on local **SQLite** (`PRAGMA user_version` migrations, integer minor-unit money math, guest mode with zero login required) and optional conflict-resilient **Firebase Cloud Sync**.
 
 ---
 
-## ✨ Key Engineering & Product Features
+## ✨ Key Product & Engineering Features
 
-### 1. 📩 Automated Bank & InstaPay SMS Detection (Android)
-- **Real-Time Native Receiver**: Custom Android broadcast receiver (`withSmsDetection` Expo config plugin) captures incoming transaction alerts even when the app is backgrounded or closed.
-- **20+ Pre-Configured Regional Senders (`smsParser.ts`)**: Out-of-the-box support for **CIB, NBE (Al-Ahly), Banque Misr, QNB, HSBC, AlexBank, Banque du Caire, EG Bank, InstaPay, Vodafone Cash, Fawry, Telda, and Klivvr**.
-- **Smart ATM Withdrawal Filtering**: Automatically distinguishes ATM cash withdrawals (*"تم سحب"*, *"ATM"*, *"صراف آلي"*) from merchant purchases so moving cash from your bank card to your wallet is never double-counted as an expense.
-- **Customizable Rule Engine**: Add or remove bank sender IDs, income/expense keywords, and parsing rules directly in Settings.
+### 1. ⚡ 2-Tap Android Home-Screen Cash Widget, Shortcuts & Share Target
+- **Native Kotlin `AppWidgetProvider` (`4×2` & `4×1`, RTL, Dark/Light)**: Shows today's spend, daily safe-to-spend until payday, cash wallet balance, amount chips (`20 / 50 / 100 / مبلغ آخر`), and your top 4 frequent cash categories.
+- **Zero-Launch 2-Tap Capture + 10s Undo**: Tap amount → tap category (or reverse) to write directly to SQLite + sync outbox via `WidgetHeadlessTask` without opening the app, with a 10-second `"تراجع"` undo banner and double-tap debounce.
+- **App Shortcuts & Share Target**: Long-press shortcuts (`سجّل كاش`, `صوت`, `صوّر فاتورة`) plus Android `ACTION_SEND` sharing for bank text or receipt/InstaPay screenshots.
+- **Unified Expo Config Plugin (`plugins/withFinancyNative.js`)**: Clean `npx expo prebuild --platform android` reproduces the widget, shortcuts, share target, SMS receiver, bank notification listener, and native modules from source.
 
-### 2. 👛 Multi-Wallet Cockpit & Secret Vaults 🔒
-- **Unified Liquidity Tracking (`walletService.ts`)**: Manage Cash, Bank Accounts, Credit Cards, and Mobile Wallets with real-time balance computation.
-- **Secret Vaults 🔒**: Mark savings or emergency accounts as **Secret** to exclude them from daily disposable net balance calculations on the main dashboard.
-- **Instant Inter-Wallet Transfers**: Transfer funds between accounts (e.g., *CIB Account → Vodafone Cash*) with optional budget allocation in a single atomic transaction.
+### 2. 🧠 Local-First Learning, Egyptian Arabic Capture & Strict Privacy
+- **Local Learned Rules (`merchant_rules`, `sender_rules`, `capture_patterns`)**: Correct a merchant once and future captures pre-fill automatically with calibrated confidence (`exact rule` → high confidence, `fuzzy` → confirm, `uncertain/foreign currency` → review inbox). Inspect, add, or delete rules anytime in Settings.
+- **Egyptian Arabic Voice & Multi-Item Cash Capture**: Parses phrases like `"قهوة ٥٠ ومواصلات ٢٠"`, Arabic-Indic digits (`٠-٩`), Egyptian spoken numbers (`ألف`, `ألفين`, `نص`, `ربع`, `خمسيناية`, `مية وخمسين`), and decimal commas (`12,50` → `12.50`). Verified in CI on a **100-sample synthetic eval set** (60 cash phrases + 40 bank SMS): **100.0% amount accuracy**, **96.9% category accuracy**.
+- **Privacy Guardrails**: Raw SMS/notification text never leaves the device by default and is never stored in plaintext. Cloud SMS AI is opt-in only with an Arabic disclosure and automatic redaction of balances, card fragments, references, and digit sequences ≥ 4. Secret wallets (`is_secret`) are excluded from the widget, notifications, default exports, and every AI surface (chat, insights, live voice, SMS, OCR).
 
-### 3. 🎙️ Bilingual Voice Expense Logging (Arabic & English NLP)
-- **Multi-Transaction Utterance Parsing (`voiceParser.ts`)**: Speak naturally in Egyptian Arabic or English to log multiple transactions in a single sentence:
-  - *"دفعت 50 جنيه كهربا واشتريت بطاطس ب20 جنيه"* → Extracts 2 structured expenses with amounts, descriptions, and auto-matched categories.
-  - *"استلمت 5000 مرتب"* → Extracts income transaction and maps to Salary.
-- **Digit & Spoken Number Normalization**: Seamlessly normalizes Eastern Arabic numerals (`٠-٩`) and spoken Arabic number words (*ألف*, *ألفين*, *نص*, *ربع*).
+### 3. 🔔 Smart Randomized Egyptian Arabic Nudges
+- **Replaces Fixed Reminders**: Learns your active windows over 28 days (defaults `10:00–13:00` and `18:00–22:00`), randomizes minutes with ≥ 4h spacing, never repeats yesterday's minute, respects editable quiet hours (`23:00–08:00`), caps daily nudges (`0–3`), pauses 3 days after 3 consecutive dismissals, and suppresses automatically once you log 2+ transactions or tap `"ما صرفتش النهاردة"`.
+- **54 Data-Backed Templates × 3 Distinct Tones**: `هادي` (calm), `مرح` (playful), and `صريح` (direct), with 14-day no-repeat rotation and lock-screen privacy levels.
+- **Actionable Notification Buttons**: `"سجّل كاش"`, `"صوت"`, `"ما صرفتش النهاردة"` (background), and `"فكّرني بعدين"` (+2h once/day).
 
-### 4. 🧾 Hybrid Receipt & InstaPay Slip Scanner (On-Device OCR + Multimodal Vision)
-- **Tier 1 — On-Device Offline OCR (`ocrService.ts`)**: Uses **Google ML Kit** / **Apple Vision** (`@dariyd/react-native-text-recognition`) and document edge detection (`react-native-document-scanner-plugin`) for instant, private, zero-network extraction.
-- **Tier 2 — Multimodal Vision AI (`aiService.ts`)**: Optional cloud enhancement supporting **Google Gemini**, **Groq (Llama 3.3)**, or **OpenAI (GPT-4o-mini)** with proportional client-side image compression and hardware-encrypted API key storage via `expo-secure-store`.
-- **Line-Item Decomposition**: Automatically splits multi-item supermarket or restaurant receipts into categorized transactions or extracts InstaPay transfer slips.
+### 4. 📊 SQLite Performance & Measured Benchmarks
+Measured on a deterministic **10,000-transaction** SQLite fixture (`scripts/perf/seed10k.cjs`, median of 5 runs):
+- **Dashboard SQL aggregates**: `333.12 ms` → **`17.34 ms`** (**19.2x faster**)
+- **Transaction list first page (`LIMIT 50` keyset pagination)**: `288.04 ms` → **`0.35 ms`** (**823x faster**)
+- **Analysis screen SQL `GROUP BY`**: `691.72 ms` → **`14.80 ms`** (**46.7x faster**)
+- **Debounced SQL search keystroke**: `431.95 ms` → **`0.80 ms`** (**540x faster**)
+- **Production Android JS bundle**: `7.25 MB` → **`6.86 MB`** (`-5.4%`)
+- **Release APK (`arm64-v8a`, Hermes + R8)**: `44.53 MB` → **`40.17 MB`** (`-9.8%`, CI-enforced `<= +5%` budget)
+- Full breakdown and re-run instructions: [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
-### 5. 📊 Dynamic Payday Budgets, Analytics & Installment Tracker
-- **Payday-Aligned Billing Cycles**: Align monthly budgets with your actual salary day (e.g., the **25th of each month**) rather than rigid calendar months.
-- **Debt & Installment Portfolio**: Track credit card installments (e.g., *CIB Installments*), personal loans, payoff percentages, and one-tap repayment histories linked directly to wallet balances.
-- **Cash Flow & Spending Intelligence**: Interactive category breakdown rings, multi-month cash flow bar charts, and live budget health indicators.
-
-### 6. 🔄 Offline-First SQLite Engine, Outbox Sync & Full Data Portability
-- **SQLite Single Source of Truth**: All reads and writes execute against local SQLite (`expo-sqlite`) with schema-aware dynamic migrations.
-- **Transactional Outbox (`sync_log`)**: Every mutation (`insert`, `update`, `delete`) is recorded in a local outbox table with device-fingerprinted metadata to prevent sync loops during delta Firestore synchronization.
-- **Complete Import/Export Suite**: Export or restore your financial history via **Multi-Sheet Excel (`.xlsx`)**, **CSV**, **Full JSON Snapshot (`.json`)**, or **Raw SQLite Database (`.db`)**, plus an interactive column-mapping **Import Wizard**.
+### 5. 👛 Multi-Wallet Cockpit, Secret Vaults, Payday Budgets & Data Portability
+- **Integer Minor-Unit Money Math**: Exact qirsh/cents calculations across SQLite and JS; foreign currencies are flagged for review rather than booked 1:1 into base currency.
+- **Complete Import/Export**: Lazy-loaded SheetJS `xlsx 0.20.3` Excel export/import, CSV, JSON backup, and raw SQLite `.db` backup (excluding secret wallets by default).
 
 ---
 
@@ -58,104 +54,70 @@ Most personal finance trackers fail within the first week because logging every 
 | :--- | :--- |
 | **Framework** | React Native `0.86` + Expo SDK `57` (New Architecture & Hermes Bytecode) |
 | **Language** | TypeScript `6.0` (Strict mode) |
-| **Local Database** | `expo-sqlite` with automated schema & cloud-compatibility migrations |
-| **State Management** | Redux Toolkit (`@reduxjs/toolkit`) + React Context (`SyncProvider`, `AuthProvider`) |
-| **Cloud & Auth** | Firebase Authentication + Cloud Firestore (Transactional Outbox & Delta Sync) |
+| **Local Database** | `expo-sqlite` with `PRAGMA user_version` migrations & composite indexes |
+| **State Management** | Redux Toolkit (`@reduxjs/toolkit`) with staleness guards + SQLite repositories |
+| **Cloud & Auth** | Optional Firebase Authentication + Cloud Firestore (Transactional Outbox + `onSnapshot`) |
 | **OCR & Speech** | `@dariyd/react-native-text-recognition`, `react-native-document-scanner-plugin`, `@jamsch/expo-speech-recognition` |
-| **Security** | `expo-secure-store` for hardware-encrypted API credentials |
-| **UI & Animations** | Matte Slate Dark/Light Theme Engine, `react-native-reanimated`, `@gorhom/bottom-sheet`, `react-native-svg` |
-| **Build Optimization** | R8 Code Shrinking, Resource Shrinking, ABI Filtering (`~37.5 MB` Release APK) |
+| **Security** | `expo-secure-store` (headers-only Gemini API keys, wiped on sign-out) |
+| **UI & Charts** | Dark/Light Theme Engine, `react-native-reanimated`, `react-native-svg` |
+| **Build Optimization** | R8 Code Shrinking, Resource Shrinking, `arm64-v8a` ABI Filtering (`40.17 MB` Release APK) |
 
 ---
 
 ## 📂 Project Architecture
 
-Financy follows a strict **Feature-Based Clean Architecture** verified automatically in CI (`npm run check:architecture`). Each feature encapsulates its own screens, UI components, controller hooks, domain services, Redux slice, and SQLite repository:
+Financy follows a strict **Feature-Based Clean Architecture** verified automatically in CI (`npm run check:architecture`):
 
 ```text
 src/
-├── app/                 # Bootstrap lifecycle, root navigation, Redux store composition
+├── app/                 # Bootstrap lifecycle, deep-link/share routing, navigation, Redux store
 ├── features/            # Domain-isolated product features
-│   ├── analysis/        # Cash flow trends, spending breakdown rings, budget health
-│   ├── auth/            # Authentication, guest mode, session persistence
-│   ├── budgets/         # Payday-aligned monthly budgets & overspend alerts
+│   ├── analysis/        # SQL aggregates, SVG charts, AI chat, Live Voice, proactive insights
+│   ├── auth/            # Authentication, guest mode, session & key cleanup
+│   ├── budgets/         # Payday-aligned monthly budgets & once-per-day alerts
 │   ├── categories/      # Bilingual category dictionary & custom icon/color management
-│   ├── dashboard/       # Net balance cockpit, quick-add slots, recent activity
+│   ├── dashboard/       # Net balance cockpit, safe-to-spend, quick-add slots
 │   ├── debts/           # Loans, credit card installments & repayment schedules
-│   ├── import/          # Excel/CSV import wizard & SQLite/JSON/Excel backup engine
-│   ├── receipts/        # On-device ML Kit OCR & multimodal AI receipt scanner
-│   ├── settings/        # Currency, billing cycle, theme, AI & data management
-│   ├── sms/             # Native Android bank SMS listener, parser & keyword editor
-│   ├── transactions/    # Ledger, filtering, calculator keypad & CRUD flows
-│   ├── voice/           # Arabic/English voice recognition & NLP parser
-│   └── wallets/         # Multi-account management, Secret Vaults & transfers
-├── infrastructure/      # SQLite, Firebase, Outbox Sync, AI clients, Notifications
-└── shared/              # Pure UI primitives, theme tokens, formatting & contracts
-tests/unit/              # Automated unit & regression test suites
+│   ├── import/          # Lazy xlsx 0.20.3 / CSV / JSON / SQLite backup & import wizard
+│   ├── receipts/        # On-device ML Kit OCR & optional Vision AI
+│   ├── settings/        # Currency, cycle, theme, Learned Rules, Smart Nudges, AI & data
+│   ├── sms/             # Native Android bank SMS & notification listener, local parser
+│   ├── transactions/    # Paginated ledger, learning rules, dedupe, share intake, quick add
+│   ├── voice/           # Egyptian Arabic voice recognition & instant high-confidence logging
+│   └── wallets/         # Multi-account management, Secret Vaults, Android Widget data/headless task
+├── infrastructure/      # SQLite migrations, Firebase, Outbox Sync, AI clients, Smart Nudges
+└── shared/              # Pure UI primitives, theme tokens, minor-unit money, privacy redactor
+plugins/                 # Unified Expo config plugin (withFinancyNative) + authoritative Kotlin/XML sources
+scripts/perf/            # 10k seed, SQL/bundle/Android benchmark scripts & CI size budgets
+tests/unit/              # Automated unit, parity, privacy, eval-set, and migration tests
 ```
-
-- **Strict Boundary Enforcement**: `shared/` modules cannot import from `app/`, `features/`, or `infrastructure/`. Feature views (`screens/` & `components/`) never import repositories, services, or store slices directly at runtime—all side effects and state orchestration flow through dedicated controller hooks.
-- See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for detailed module rules.
 
 ---
 
 ## 🚀 Getting Started
 
 ### Prerequisites
-- **Node.js** `>= 18`
-- **Android Studio** (Android SDK & NDK) or **Xcode** (macOS)
-  > **Note:** Because Financy includes custom native modules (on-device ML Kit OCR, speech recognition, and native Android SMS broadcast receivers), build and run it with an **Expo Development Build** (`npx expo run:android`) rather than standard Expo Go.
-
-### 1. Clone & Install
+- **Node.js** `>= 22`
+- **Android Studio** (Android SDK 36 & NDK 27)
+  > Build with an **Expo Development Build** (`npx expo run:android`) rather than Expo Go because Financy includes custom native Android modules (widget, shortcuts, share target, SMS receiver, bank notification listener, ML Kit OCR).
 
 ```bash
 git clone https://github.com/abdoSobhy1/financy-mobile-app.git
 cd financy-mobile-app
 npm install
+npx expo prebuild --platform android --no-install
 ```
 
-### 2. Environment Configuration (Optional)
-
-Financy works **100% offline out of the box** using local SQLite. To enable optional Firebase Cloud Sync, copy `.env.example` to `.env`:
+### Build Release APK (`arm64-v8a`)
 
 ```bash
-cp .env.example .env
-```
-
-```env
-EXPO_PUBLIC_FIREBASE_API_KEY=your_firebase_api_key
-EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN=your_project_id.firebaseapp.com
-EXPO_PUBLIC_FIREBASE_PROJECT_ID=your_project_id
-EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET=your_project_id.firebasestorage.app
-EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=your_messaging_sender_id
-EXPO_PUBLIC_FIREBASE_APP_ID=your_firebase_app_id
-```
-
-### 3. Run Development or Release Build
-
-```bash
-# Run Android development build
-npx expo run:android
-
-# Build optimized Release APK (~37.5 MB with Hermes + R8)
 cd android && ./gradlew assembleRelease
 ```
 
----
-
-## 🧪 Quality Checks & Testing
-
-Run architecture boundary verification, strict TypeScript type-checking, and the unit test suite with a single command:
+### Quality Checks & Tests
 
 ```bash
-npm run check
-```
-
-Individual commands:
-```bash
-npm run check:architecture   # Enforces feature boundaries & clean view/controller separation
-npm run typecheck            # Runs tsc --noEmit across app and test suites
-npm test                     # Runs unit & regression tests (SMS/Voice NLP, OCR, Sync, Wallets)
+npm run check                # check:architecture + typecheck + full unit/eval/privacy/parity suite
 ```
 
 ---
