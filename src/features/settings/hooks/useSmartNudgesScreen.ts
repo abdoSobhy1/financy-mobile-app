@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import NotificationService from "../../../infrastructure/notifications/notificationService";
 import {
+  computeMaxSchedulableNudges,
   DEFAULT_SMART_NUDGE_SETTINGS,
   DEFAULT_NUDGE_STATE,
   NudgeRuntimeState,
@@ -97,8 +98,14 @@ export function useSmartNudgesScreen() {
     showSuccess(reduce ? "Daily nudge frequency reduced" : "Keeping your current nudge cap");
   };
 
+  const maxFitByQuietHours = computeMaxSchedulableNudges(
+    settings.quietStartHour,
+    settings.quietEndHour,
+  );
+
   return {
     settings,
+    maxFitByQuietHours,
     stats: runtimeState.stats,
     shouldAskFewerInApp: runtimeState.shouldAskFewerInApp,
     testing,

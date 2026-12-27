@@ -6,6 +6,7 @@ import {
   applyDismissal,
   applyNudgeAction,
   applyTransactionLoggedFeedback,
+  computeMaxSchedulableNudges,
   computeSnoozeSchedule,
   DEFAULT_SMART_NUDGE_SETTINGS,
   getLocalDateKey,
@@ -15,12 +16,14 @@ import {
   NudgeRuntimeState,
   PlannedNudge,
   planNudgesForDay,
+  recordShownNudgeForDay,
   saveNudgeRuntimeState,
   saveSmartNudgeSettings,
   selectTemplateWithoutRepeat,
   SmartNudgeSettings,
 } from "./nudgeEngine";
-import { renderNudgeTemplate } from "./nudgeMessages";
+import { NudgeIntent, renderNudgeTemplate } from "./nudgeMessages";
+import { registerNudgeBackgroundTask } from "./nudgeBackgroundTask";
 import { DatabaseManager } from "../database";
 import {
   calculateSafeToSpend,
@@ -31,6 +34,7 @@ import {
 } from "../../shared/utils";
 
 export const SMART_NUDGE_CATEGORY_ID = "financy_smart_nudge";
+export const SMART_NUDGE_CHANNEL_ID = "financy_smart_nudges";
 export const NUDGE_ACTION_QUICK_CASH = "NUDGE_QUICK_CASH";
 export const NUDGE_ACTION_VOICE = "NUDGE_VOICE";
 export const NUDGE_ACTION_CLEAN_DAY = "NUDGE_CLEAN_DAY";
@@ -80,7 +84,9 @@ class NotificationService {
 
     try {
       this.smartSettings = await loadSmartNudgeSettings();
+      await this.ensureNudgeChannel();
       await this.registerNudgeActionCategory();
+      await registerNudgeBackgroundTask();
 
       // Never prompt for OS permissions during app bootstrap; check existing status only.
       const { status } = await Notifications.getPermissionsAsync();
@@ -117,6 +123,24 @@ class NotificationService {
       console.warn("[NotificationService] Initialization warning:", error);
       this.initialized = true;
       return false;
+    }
+  }
+
+  private async ensureNudgeChannel(): Promise<void> {
+    try {
+      if (typeof Notifications.setNotificationChannelAsync === "function") {
+        const isMinimal = this.smartSettings.lockScreenDetail === "minimal";
+        await Notifications.setNotificationChannelAsync(SMART_NUDGE_CHANNEL_ID, {
+          name: "Smart Reminders",
+          importance: Notifications.AndroidImportance?.DEFAULT ?? 3,
+          lockscreenVisibility: isMinimal
+            ? Notifications.AndroidNotificationVisibility?.PRIVATE ?? 2
+            : Notifications.AndroidNotificationVisibility?.PUBLIC ?? 1,
+          sound: "default",
+        });
+      }
+    } catch {
+      // Non-fatal on iOS or mock environments
     }
   }
 
@@ -168,6 +192,9 @@ class NotificationService {
     this.smartSettings = await saveSmartNudgeSettings(updates);
     if (updates.primaryQuickAction !== undefined) {
       await this.registerNudgeActionCategory();
+    }
+    if (updates.lockScreenDetail !== undefined) {
+      await this.ensureNudgeChannel();
     }
     await this.replanSmartNudges();
     return { ...this.smartSettings };
@@ -231,10 +258,11 @@ class NotificationService {
   }
 
   /**
-   * Builds real data-backed signals from local SQLite (secret & archived wallets strictly excluded).
+   * Builds real data-backed signals from local SQLite (secret wallets strictly excluded).
    * Uses the exact same aggregates & safe-to-spend math as Dashboard and Widget.
+   * On DB error, returns null so callers skip scheduling instead of inventing numbers.
    */
-  async buildLiveNudgeSignals(now: Date = new Date()): Promise<NudgeContextSignals> {
+  async buildLiveNudgeSignals(now: Date = new Date()): Promise<NudgeContextSignals | null> {
     try {
       await DatabaseManager.getInstance().init();
       const database = DatabaseManager.getInstance().getDatabase();
@@ -243,7 +271,7 @@ class NotificationService {
       const { findPrimaryCashWallet } = require("../../features/wallets/services/widgetDataService");
       const [settings, wallets, budgets, categories, cashEnv] = await Promise.all([
         db.settings.getSettings().catch(() => null),
-        db.wallets.getAllWallets(),
+        db.wallets.getAllWallets({ includeArchived: true }),
         db.budgets.getAllBudgets(),
         db.categories.getAllCategories(),
         computeCashEnvelopeStatus(now).catch(() => null),
@@ -290,8 +318,8 @@ class NotificationService {
            AND t.date >= ? AND t.date <= ?
            AND NOT EXISTS (
              SELECT 1 FROM wallets w
-             WHERE w.id = COALESCE(NULLIF(t.account_id, ''), 'default_cash')
-               AND (w.is_secret = 1 OR w.archived = 1 OR w.deleted = 1)
+             WHERE w.id = COALESCE(NULLIF(TRIM(t.account_id), ''), 'default_cash')
+               AND (w.is_secret = 1 OR LOWER(COALESCE(w.type, '')) = 'secret')
            )`,
         [startOfDay(now).toISOString(), endOfDay(now).toISOString()],
       )) as { cnt?: number } | null;
@@ -303,7 +331,6 @@ class NotificationService {
         : 0;
 
       // Check upcoming debt/installment within 48h using local YYYY-MM-DD bounds
-      // so date-only due_date values are matched accurately across all timezones
       const todayKey = getLocalDateKey(now);
       const horizonKey = getLocalDateKey(addDays(now, 2));
       const dueRow = (await database.getFirstAsync(
@@ -317,13 +344,17 @@ class NotificationService {
         [todayKey, horizonKey],
       )) as { id?: string } | null;
 
-      // Top category name in this period
+      // Real top category name (never fabricate "Food" when absent)
       const topCatId = agg.topCategoryIds[0]?.categoryId;
       const topCatName =
-        (topCatId ? categories.find((c: any) => c.id === topCatId)?.name : undefined) || "Food";
+        (topCatId ? categories.find((c: any) => c.id === topCatId)?.name : undefined) || "";
       const currencyCode = (settings?.currency || "EGP").toUpperCase();
 
-      const diffPct = Math.abs(Math.round(agg.balanceChangePct || 0));
+      // Honest cycle comparison (only populate diff when prior cycle had real activity and spend improved)
+      const diffPct =
+        agg.prevExpenses > 0 && agg.totalExpenses < agg.prevExpenses
+          ? Math.round(((agg.prevExpenses - agg.totalExpenses) / agg.prevExpenses) * 100)
+          : 0;
 
       return {
         now,
@@ -341,35 +372,15 @@ class NotificationService {
           days: String(daysLeft),
           daysLeft: String(daysLeft),
           silentDays: String(Math.max(1, daysSinceLastLog)),
-          diff: String(diffPct > 0 ? diffPct : 10),
+          diff: diffPct > 0 ? String(diffPct) : "",
           cycle: formatCompactNumber(agg.totalExpenses),
           top: topCatName,
           currency: currencyCode,
         },
       };
-    } catch {
-      return {
-        now,
-        logsToday: 0,
-        daysSinceLastLog: 0,
-        hasRecentAtmCashGap: false,
-        isPaydayWindow: false,
-        hasUpcomingObligation48h: false,
-        isHighSpendDay: false,
-        isWeeklyReviewDay: now.getDay() === this.smartSettings.weeklyReviewWeekday,
-        params: {
-          today: "0",
-          safe: "0",
-          cash: "0",
-          days: "1",
-          daysLeft: "1",
-          silentDays: "1",
-          diff: "10",
-          cycle: "0",
-          top: "Food",
-          currency: "EGP",
-        },
-      };
+    } catch (err) {
+      console.warn("[NotificationService] Skipping nudge signals due to DB query error:", err);
+      return null;
     }
   }
 
@@ -417,6 +428,7 @@ class NotificationService {
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes?.DATE ?? ("date" as any),
         date: nudge.scheduledAt,
+        channelId: SMART_NUDGE_CHANNEL_ID,
       } as any,
     });
   }
@@ -450,21 +462,55 @@ class NotificationService {
         return [];
       }
 
-      // Preserve any active 2-hour snooze when rescheduling normal slots
-      await this.cancelScheduledSmartNudges({ includeSnooze: false });
+      // Guard quiet hours BEFORE cancelling existing nudges so empty waking windows never throw
+      if (
+        computeMaxSchedulableNudges(
+          this.smartSettings.quietStartHour,
+          this.smartSettings.quietEndHour,
+        ) <= 0
+      ) {
+        return [];
+      }
 
-      const [state, signals] = await Promise.all([
+      const [loadedState, signals] = await Promise.all([
         loadNudgeRuntimeState(),
         this.buildLiveNudgeSignals(now),
       ]);
 
-      // Commit template/trigger cooldowns ONLY for previously scheduled nudges whose fire time already passed
+      // Skip scheduling completely on DB error rather than fabricating numbers
+      if (!signals) {
+        return [];
+      }
+
+      let state = loadedState;
       const nowMs = now.getTime();
+      const todayKey = getLocalDateKey(now);
+
+      // Reconcile previously scheduled nudges:
+      // 1) Any nudge whose scheduledAtMs <= nowMs already fired -> record in shownTodayByDate + cooldowns
+      // 2) Any pending snooze still in the future today -> preserve it and count toward today's cap
+      let pendingSnoozeCount = 0;
+      try {
+        if (typeof Notifications.getAllScheduledNotificationsAsync === "function") {
+          const scheduledNow = await Notifications.getAllScheduledNotificationsAsync();
+          for (const item of scheduledNow) {
+            const id = item.identifier || "";
+            if (id === `smart-nudge-snooze-${todayKey}`) {
+              pendingSnoozeCount += 1;
+            }
+          }
+        }
+      } catch {
+        // Non-fatal in mock environments
+      }
+
       const pendingMetaRaw = await AsyncStorage.getItem("@financy_pending_nudge_meta_v1").catch(() => null);
       if (pendingMetaRaw) {
         try {
           const prevScheduled = JSON.parse(pendingMetaRaw) as Array<{
+            identifier?: string;
             templateId: string;
+            intent?: NudgeIntent;
             trigger?: string;
             scheduledAtMs: number;
           }>;
@@ -474,6 +520,14 @@ class NotificationService {
               if (item.trigger) {
                 (state.triggerCooldownMs as Record<string, number>)[item.trigger] = item.scheduledAtMs;
               }
+              if (item.identifier && item.intent) {
+                state = recordShownNudgeForDay(state, {
+                  identifier: item.identifier,
+                  templateId: item.templateId,
+                  intent: item.intent,
+                  scheduledAtMs: item.scheduledAtMs,
+                });
+              }
             }
           }
         } catch {
@@ -481,11 +535,15 @@ class NotificationService {
         }
       }
 
+      // Preserve any active 2-hour snooze when rescheduling normal slots
+      await this.cancelScheduledSmartNudges({ includeSnooze: false });
+
       const todayPlan = planNudgesForDay({
         targetDay: now,
         settings: this.smartSettings,
         state,
         signals,
+        pendingSnoozeCount,
       });
 
       const tomorrow = addDays(now, 1);
@@ -527,7 +585,9 @@ class NotificationService {
         "@financy_pending_nudge_meta_v1",
         JSON.stringify(
           allPlanned.map((p) => ({
+            identifier: p.identifier,
             templateId: p.templateId,
+            intent: p.intent,
             trigger: p.trigger,
             scheduledAtMs: p.scheduledAt.getTime(),
           })),
@@ -547,15 +607,20 @@ class NotificationService {
 
   /**
    * Sends an immediate real-data English nudge ("Send Test Nudge Now") with action buttons.
+   * Never consumes the user's daily reminder cap (`shownTodayByDate`).
    */
   async sendImmediateTestNudge(now: Date = new Date()): Promise<PlannedNudge | null> {
     try {
+      await this.ensureNudgeChannel();
       await this.registerNudgeActionCategory();
       this.smartSettings = await loadSmartNudgeSettings();
       const [state, signals] = await Promise.all([
         loadNudgeRuntimeState(),
         this.buildLiveNudgeSignals(now),
       ]);
+      if (!signals) {
+        return null;
+      }
 
       const template = selectTemplateWithoutRepeat(
         "cash_capture",
@@ -563,6 +628,9 @@ class NotificationService {
         state.templateLastUsedMs,
         now.getTime(),
         Math.random,
+        new Set(),
+        undefined,
+        signals.params,
       );
       const rendered = renderNudgeTemplate(
         template,
@@ -585,24 +653,14 @@ class NotificationService {
             intent: template.intent,
             tone: template.tone,
             scheduledAtMs: now.getTime(),
+            isTestNudge: true,
           },
         },
         trigger: null,
       });
 
+      // Intentionally do NOT add test nudge to `shownTodayByDate` so it never consumes the daily cap.
       state.stats.sent += 1;
-      state.templateLastUsedMs[template.id] = now.getTime();
-      state.history = [
-        ...state.history.slice(-119),
-        {
-          id: entryId,
-          templateId: template.id,
-          intent: template.intent,
-          tone: template.tone,
-          shownAtMs: now.getTime(),
-          hourBucket: now.getHours(),
-        },
-      ];
       await saveNudgeRuntimeState(state);
 
       return {
@@ -664,12 +722,18 @@ class NotificationService {
       await saveNudgeRuntimeState(state);
       if (snooze.allowed && snooze.scheduledAt) {
         const signals = await this.buildLiveNudgeSignals(now);
+        if (!signals) {
+          return { route: null, snoozed: false };
+        }
         const template = selectTemplateWithoutRepeat(
           (data.intent || "cash_capture") as any,
           settings.tone,
           state.templateLastUsedMs,
           now.getTime(),
           Math.random,
+          new Set(),
+          undefined,
+          signals.params,
         );
         const rendered = renderNudgeTemplate(template, signals.params, settings.lockScreenDetail);
         await this.schedulePlannedNudge({

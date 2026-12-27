@@ -39,6 +39,7 @@ import { walletService } from "../../features/wallets/services/walletService";
 import { syncWidgetSnapshot } from "../../features/wallets/services/widgetDataService";
 import { parseAndValidateFinancyDeepLink } from "./deepLinkValidator";
 import { parseSharedText, processSharedImage } from "../../features/transactions/services/shareIntakeService";
+import { runHistoryLearningBackfill } from "../../features/transactions/services/learningRulesService";
 import {
   offlineFirstSync,
   registerSyncDispatchListener,
@@ -57,6 +58,7 @@ import {
 import { db } from "../../infrastructure/database/repositories";
 import { subscribeSmsConfig } from "../../features/sms/services/smsConfigService";
 import NotificationService from "../../infrastructure/notifications/notificationService";
+import { claimNotificationResponseKey } from "../../infrastructure/notifications/nudgeBackgroundTask";
 import { getDateRangeForBillingPeriod } from "../../shared/utils";
 
 SplashScreen.preventAutoHideAsync();
@@ -154,6 +156,11 @@ export function useAppBootstrap() {
           .then(() => syncWidgetSnapshot())
           .catch(() => {});
       }
+
+      // One-time post-upgrade history learning backfill (runs after first frame, guarded by versioned flag)
+      runHistoryLearningBackfill({ force: false }).catch((e) => {
+        console.warn("Deferred history learning backfill warning:", e);
+      });
 
       // Notification service init (checks status only; NEVER shows permission prompt during bootstrap)
       NotificationService.getInstance()
@@ -295,6 +302,10 @@ export function useAppBootstrap() {
       const responseKey = `${response.notification.request.identifier}::${response.actionIdentifier}`;
       if (handledNotifKeys.has(responseKey)) return;
       handledNotifKeys.add(responseKey);
+
+      const claimed = await claimNotificationResponseKey(responseKey);
+      await Notifications.clearLastNotificationResponseAsync?.().catch(() => {});
+      if (!claimed) return;
 
       const data = response.notification.request.content.data as any;
 

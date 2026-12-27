@@ -2,7 +2,7 @@ import * as SQLite from "expo-sqlite";
 import { DATABASE } from "../../shared/constants";
 import { invalidateCloudRestore } from "../sync/cloudRestoreState";
 
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 4;
 
 export interface SqliteLikeDatabase {
   execAsync(source: string): Promise<void>;
@@ -196,8 +196,9 @@ const V3_LEARNING_AND_PRIVACY_DDL = `
     category_id TEXT,
     wallet_id TEXT,
     hit_count INTEGER NOT NULL DEFAULT 1,
+    evidence_count INTEGER NOT NULL DEFAULT 0,
     last_used INTEGER NOT NULL DEFAULT 0,
-    source TEXT NOT NULL DEFAULT 'learned' CHECK (source IN ('learned', 'manual'))
+    source TEXT NOT NULL DEFAULT 'learned' CHECK (source IN ('learned', 'manual', 'history'))
   );
 
   CREATE TABLE IF NOT EXISTS sender_rules (
@@ -206,7 +207,16 @@ const V3_LEARNING_AND_PRIVACY_DDL = `
     wallet_id TEXT,
     default_category_id TEXT,
     hit_count INTEGER NOT NULL DEFAULT 1,
+    evidence_count INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'learned' CHECK (source IN ('learned', 'manual', 'history')),
     updated_at INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS rule_tombstones (
+    rule_type TEXT NOT NULL CHECK (rule_type IN ('merchant', 'sender')),
+    normalized_key TEXT NOT NULL,
+    deleted_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (rule_type, normalized_key)
   );
 
   CREATE TABLE IF NOT EXISTS capture_patterns (
@@ -276,6 +286,7 @@ const REQUIRED_TABLES = [
   "capture_dedupe",
   "pending_proposals",
   "dismissed_insights",
+  "rule_tombstones",
 ] as const;
 
 const REQUIRED_COLUMNS: Record<string, Array<{ name: string; definition: string }>> = {
@@ -342,6 +353,13 @@ const REQUIRED_COLUMNS: Record<string, Array<{ name: string; definition: string 
     { name: "foreign_currency", definition: "TEXT" },
     { name: "to_account_id", definition: "TEXT" },
     { name: "possible_duplicate", definition: "INTEGER NOT NULL DEFAULT 0" },
+  ],
+  merchant_rules: [
+    { name: "evidence_count", definition: "INTEGER NOT NULL DEFAULT 0" },
+  ],
+  sender_rules: [
+    { name: "evidence_count", definition: "INTEGER NOT NULL DEFAULT 0" },
+    { name: "source", definition: "TEXT NOT NULL DEFAULT 'learned'" },
   ],
 };
 
@@ -473,6 +491,53 @@ export async function runDatabaseMigrations(database: SqliteLikeDatabase): Promi
       await database.execAsync("PRAGMA user_version = 3;");
       await database.execAsync("COMMIT;");
       version = 3;
+    } catch (error) {
+      await database.execAsync("ROLLBACK;").catch(() => {});
+      throw error;
+    }
+  }
+
+  if (version < 4) {
+    await database.execAsync("BEGIN IMMEDIATE;");
+    try {
+      // Rebuild merchant_rules to widen source CHECK constraint to include 'history' while preserving all rows
+      const mrCols = (await database.getAllAsync<{ name: string }>("PRAGMA table_info(merchant_rules)")).map((c) => c.name);
+      const hasEvidence = mrCols.includes("evidence_count");
+      await database.execAsync(`
+        CREATE TABLE IF NOT EXISTS merchant_rules_v4 (
+          id TEXT PRIMARY KEY,
+          normalized_keyword TEXT NOT NULL UNIQUE,
+          display_keyword TEXT NOT NULL,
+          category_id TEXT,
+          wallet_id TEXT,
+          hit_count INTEGER NOT NULL DEFAULT 1,
+          evidence_count INTEGER NOT NULL DEFAULT 0,
+          last_used INTEGER NOT NULL DEFAULT 0,
+          source TEXT NOT NULL DEFAULT 'learned' CHECK (source IN ('learned', 'manual', 'history'))
+        );
+        INSERT OR REPLACE INTO merchant_rules_v4
+          (id, normalized_keyword, display_keyword, category_id, wallet_id, hit_count, evidence_count, last_used, source)
+        SELECT
+          id, normalized_keyword, display_keyword, category_id, wallet_id, hit_count,
+          ${hasEvidence ? "evidence_count" : "0"},
+          last_used, source
+        FROM merchant_rules;
+        DROP TABLE merchant_rules;
+        ALTER TABLE merchant_rules_v4 RENAME TO merchant_rules;
+        CREATE INDEX IF NOT EXISTS idx_merchant_rules_kw ON merchant_rules (normalized_keyword);
+      `);
+      await database.execAsync(`
+        CREATE TABLE IF NOT EXISTS rule_tombstones (
+          rule_type TEXT NOT NULL CHECK (rule_type IN ('merchant', 'sender')),
+          normalized_key TEXT NOT NULL,
+          deleted_at INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (rule_type, normalized_key)
+        );
+      `);
+      await repairMissingColumns(database);
+      await database.execAsync("PRAGMA user_version = 4;");
+      await database.execAsync("COMMIT;");
+      version = 4;
     } catch (error) {
       await database.execAsync("ROLLBACK;").catch(() => {});
       throw error;
@@ -622,6 +687,7 @@ export class DatabaseManager {
         DROP TABLE IF EXISTS capture_dedupe;
         DROP TABLE IF EXISTS pending_proposals;
         DROP TABLE IF EXISTS dismissed_insights;
+        DROP TABLE IF EXISTS rule_tombstones;
       `);
       await this.db.execAsync(BASE_SCHEMA_DDL);
       await this.db.execAsync(V2_INDEXES_DDL);
@@ -668,6 +734,7 @@ export class DatabaseManager {
       DELETE FROM capture_dedupe;
       DELETE FROM pending_proposals;
       DELETE FROM dismissed_insights;
+      DELETE FROM rule_tombstones;
       UPDATE settings SET 
         billing_period_start_day = 1,
         currency = 'USD',

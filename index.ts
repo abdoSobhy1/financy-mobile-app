@@ -1,6 +1,9 @@
 import { registerRootComponent } from "expo";
 import { AppRegistry } from "react-native";
 
+// Register background notification response task at root so Snooze & No Spend Today work when app is killed
+import "./src/infrastructure/notifications/nudgeBackgroundTask";
+
 import App from "./App";
 
 // Register Headless JS tasks for background SMS, bank/InstaPay notifications, and Android Home Widget

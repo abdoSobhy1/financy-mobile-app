@@ -627,8 +627,8 @@ export class TransactionRepository {
     }
 
     const sortedActiveBudgets = [...budgets]
-      .filter((b) => !b.deleted)
-      .sort((a, b) => a.id.localeCompare(b.id));
+      .filter((b) => b && !b.deleted && b.id)
+      .sort((a, b) => String(a.id || "").localeCompare(String(b.id || "")));
     const claimedCategories = new Set<string>();
     const budgetSpentById: Record<string, number> = {};
     for (const b of sortedActiveBudgets) {

@@ -7,6 +7,7 @@ import {
   NudgeTemplateParams,
   NudgeTone,
   renderNudgeTemplate,
+  templateUsesMissingToken,
 } from "./nudgeMessages";
 
 export type NudgeTriggerType =
@@ -32,23 +33,27 @@ export interface ActiveWindow {
 
 export interface SmartNudgeSettings {
   enabled: boolean;
-  maxPerDay: number; // 0..3, default 2
+  maxPerDay: number; // 0..5, default 5
   quietStartHour: number; // default 23
   quietEndHour: number; // default 8
   tone: NudgeTone; // default "playful"
-  lockScreenDetail: LockScreenDetailLevel; // default "full"
+  lockScreenDetail: LockScreenDetailLevel; // default "minimal" (hides amounts unless opted in)
   weeklyReviewWeekday: number; // 0..6 (default 5 = Friday evening)
   /** Primary action slot alongside No Spend Today & Snooze 2h (Android 3-action limit) */
   primaryQuickAction?: "quick_cash" | "voice";
+  /** Optional owner-configured custom active windows (never overwritten by history seeding) */
+  customWindows?: ActiveWindow[];
 }
+
+export const MAX_DAILY_NUDGE_CAP = 5;
 
 export const DEFAULT_SMART_NUDGE_SETTINGS: SmartNudgeSettings = {
   enabled: true,
-  maxPerDay: 2,
+  maxPerDay: 5,
   quietStartHour: 23,
   quietEndHour: 8,
   tone: "playful",
-  lockScreenDetail: "full",
+  lockScreenDetail: "minimal",
   weeklyReviewWeekday: 5,
   primaryQuickAction: "quick_cash",
 };
@@ -64,6 +69,13 @@ export interface NudgeHistoryEntry {
   loggedWithin30m?: boolean;
 }
 
+export interface ShownTodayRecord {
+  identifiers: string[];
+  templateIds: string[];
+  intents: NudgeIntent[];
+  minutes: number[];
+}
+
 export interface NudgeRuntimeState {
   /** Recent template usage for 14-day no-repeat rule */
   templateLastUsedMs: Record<string, number>;
@@ -73,7 +85,7 @@ export interface NudgeRuntimeState {
   triggerCooldownMs: Partial<Record<NudgeTriggerType, number>>;
   /** Activity timestamps (app open / transaction log) over rolling 28 days */
   activityTimestampsMs: number[];
-  /** Date key (YYYY-MM-DD) when user tapped "ما صرفتش النهاردة" */
+  /** Date key (YYYY-MM-DD) when user tapped "No Spend Today" */
   cleanDayDateKey: string | null;
   /** Date key when user used their once-per-day snooze */
   snoozedDateKey: string | null;
@@ -83,6 +95,8 @@ export interface NudgeRuntimeState {
   pausedUntilMs: number;
   /** True when user hit 3 dismissals and we haven't asked them once in-app yet */
   shouldAskFewerInApp: boolean;
+  /** Per-day accounting of already-fired nudges so replans never exceed the daily cap */
+  shownTodayByDate?: Record<string, ShownTodayRecord>;
   /** Rolling feedback history (max 120 entries) */
   history: NudgeHistoryEntry[];
   /** Lifetime simple stats */
@@ -103,6 +117,7 @@ export const DEFAULT_NUDGE_STATE: NudgeRuntimeState = {
   consecutiveDismissals: 0,
   pausedUntilMs: 0,
   shouldAskFewerInApp: false,
+  shownTodayByDate: {},
   history: [],
   stats: { sent: 0, actedOn: 0, cleanDays: 0 },
 };
@@ -134,14 +149,9 @@ export interface PlannedNudge {
 const SETTINGS_KEY = "@financy_smart_nudge_settings_v1";
 const STATE_KEY = "@financy_smart_nudge_state_v1";
 
-const DEFAULT_WINDOWS: ActiveWindow[] = [
-  { startHour: 10, endHour: 13 },
-  { startHour: 18, endHour: 22 },
-];
-
 const NO_REPEAT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 const ACTIVITY_WINDOW_MS = 28 * 24 * 60 * 60 * 1000;
-const MIN_SPACING_MINUTES = 240; // 4 hours minimum between nudges
+export const MIN_SPACING_MINUTES = 120; // 2 hours minimum between nudges so 5 fit across waking hours
 const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
 
 export const TRIGGER_COOLDOWN_MS: Record<NudgeTriggerType, number> = {
@@ -162,7 +172,7 @@ export function isMinuteInQuietHours(
   quietStartHour: number,
   quietEndHour: number,
 ): boolean {
-  const hour = Math.floor(((minuteOfDay % 1440) + 1440) % 1440 / 60);
+  const hour = Math.floor((((minuteOfDay % 1440) + 1440) % 1440) / 60);
   if (quietStartHour === quietEndHour) return false;
   if (quietStartHour > quietEndHour) {
     // Wraps midnight, e.g. 23:00 -> 08:00
@@ -171,59 +181,127 @@ export function isMinuteInQuietHours(
   return hour >= quietStartHour && hour < quietEndHour;
 }
 
+function getWakingHours(quietStartHour: number, quietEndHour: number): number[] {
+  const hours: number[] = [];
+  for (let h = 0; h < 24; h++) {
+    if (!isMinuteInQuietHours(h * 60, quietStartHour, quietEndHour)) {
+      hours.push(h);
+    }
+  }
+  return hours;
+}
+
 /**
- * Learns up to 2 preferred active windows from rolling 28-day app-open & transaction-log timestamps.
- * Falls back to 10:00-13:00 and 18:00-22:00 until at least 10 activity points exist.
+ * Computes the exact maximum number of reminders (0..MAX_DAILY_NUDGE_CAP) that can fit
+ * inside the user's waking hours while respecting `MIN_SPACING_MINUTES`.
+ * Never throws, even if all 24 hours are marked quiet.
+ */
+export function computeMaxSchedulableNudges(
+  quietStartHour: number,
+  quietEndHour: number,
+  minSpacingMinutes: number = MIN_SPACING_MINUTES,
+): number {
+  const wakingMinutes: number[] = [];
+  for (let m = 0; m < 1440; m++) {
+    if (!isMinuteInQuietHours(m, quietStartHour, quietEndHour)) {
+      wakingMinutes.push(m);
+    }
+  }
+  if (wakingMinutes.length === 0) return 0;
+
+  let count = 0;
+  let lastPicked = -Infinity;
+  for (const m of wakingMinutes) {
+    if (m - lastPicked >= minSpacingMinutes) {
+      count += 1;
+      lastPicked = m;
+      if (count >= MAX_DAILY_NUDGE_CAP) break;
+    }
+  }
+  return count;
+}
+
+/**
+ * Builds up to `targetCount` (default 5) non-quiet active windows distributed across
+ * waking hours, biasing centers toward the user's learned active hours when available.
+ * Never overrides manually configured `customWindows`. Never returns quiet-only windows.
  */
 export function learnActiveWindows(
   activityTimestampsMs: number[],
   nowMs: number,
   quietStartHour: number,
   quietEndHour: number,
+  targetCount: number = MAX_DAILY_NUDGE_CAP,
+  customWindows?: ActiveWindow[],
 ): ActiveWindow[] {
+  if (Array.isArray(customWindows) && customWindows.length > 0) {
+    const filtered = customWindows.filter(
+      (w) =>
+        w.endHour > w.startHour &&
+        !isMinuteInQuietHours(w.startHour * 60, quietStartHour, quietEndHour),
+    );
+    if (filtered.length > 0) return filtered;
+  }
+
+  const wakingHours = getWakingHours(quietStartHour, quietEndHour);
+  if (wakingHours.length === 0) return [];
+
+  const maxSlots = Math.min(
+    Math.max(1, targetCount),
+    computeMaxSchedulableNudges(quietStartHour, quietEndHour),
+  );
+  if (maxSlots <= 0) return [];
+
+  // Score each waking hour from recent activity (rolling 28d) when >= 10 samples exist
   const cutoff = nowMs - ACTIVITY_WINDOW_MS;
   const recent = activityTimestampsMs.filter((ts) => ts >= cutoff && ts <= nowMs);
-  if (recent.length < 10) {
-    return DEFAULT_WINDOWS.filter(
-      (w) => !isMinuteInQuietHours(w.startHour * 60, quietStartHour, quietEndHour),
-    );
-  }
-
   const hourCounts = new Array<number>(24).fill(0);
-  for (const ts of recent) {
-    const h = new Date(ts).getHours();
-    if (!isMinuteInQuietHours(h * 60, quietStartHour, quietEndHour)) {
-      hourCounts[h] += 1;
+  if (recent.length >= 10) {
+    for (const ts of recent) {
+      const h = new Date(ts).getHours();
+      if (!isMinuteInQuietHours(h * 60, quietStartHour, quietEndHour)) {
+        hourCounts[h] += 1;
+      }
     }
   }
 
-  // Score every 3-hour sliding window and pick top 2 separated by >= 5 hours
-  const candidates: Array<{ startHour: number; endHour: number; score: number }> = [];
-  for (let start = 0; start <= 21; start++) {
-    const hours = [start, start + 1, start + 2];
-    if (hours.some((h) => isMinuteInQuietHours(h * 60, quietStartHour, quietEndHour))) {
-      continue;
-    }
-    const score = hours.reduce((acc, h) => acc + hourCounts[h], 0);
-    if (score > 0) {
-      candidates.push({ startHour: start, endHour: start + 3, score });
-    }
-  }
-  candidates.sort((a, b) => b.score - a.score);
+  // Partition waking hours into `maxSlots` balanced segments across the waking day,
+  // preferring peak activity hours inside each segment when learned data exists.
+  const windows: ActiveWindow[] = [];
+  const segLen = wakingHours.length / maxSlots;
+  for (let i = 0; i < maxSlots; i++) {
+    const startIdx = Math.floor(i * segLen);
+    const endIdx = Math.max(startIdx + 1, Math.min(wakingHours.length, Math.floor((i + 1) * segLen)));
+    const segment = wakingHours.slice(startIdx, endIdx);
+    if (segment.length === 0) continue;
 
-  const picked: ActiveWindow[] = [];
-  for (const cand of candidates) {
-    if (picked.length >= 2) break;
-    const tooClose = picked.some((p) => Math.abs(p.startHour - cand.startHour) < 5);
-    if (!tooClose) {
-      picked.push({ startHour: cand.startHour, endHour: cand.endHour });
+    // Pick contiguous range within the segment (or around peak hour in segment)
+    if (segment.length <= 3) {
+      windows.push({
+        startHour: segment[0],
+        endHour: Math.min(24, segment[segment.length - 1] + 1),
+      });
+    } else {
+      let bestStart = 0;
+      let bestScore = -1;
+      for (let j = 0; j <= segment.length - 2; j++) {
+        if (segment[j + 1] !== segment[j] + 1) continue;
+        const score = hourCounts[segment[j]] + hourCounts[segment[j + 1]];
+        if (score > bestScore) {
+          bestScore = score;
+          bestStart = j;
+        }
+      }
+      const winStart = segment[bestStart];
+      const winEnd =
+        bestStart + 2 < segment.length && segment[bestStart + 2] === winStart + 2
+          ? winStart + 3
+          : winStart + 2;
+      windows.push({ startHour: winStart, endHour: Math.min(24, winEnd) });
     }
   }
 
-  if (picked.length === 0) {
-    return DEFAULT_WINDOWS;
-  }
-  return picked.sort((a, b) => a.startHour - b.startHour);
+  return windows.sort((a, b) => a.startHour - b.startHour);
 }
 
 /**
@@ -233,8 +311,10 @@ export function computeIntentWeights(history: NudgeHistoryEntry[]): Record<Nudge
   const weights: Record<NudgeIntent, number> = {
     cash_capture: 1.0,
     safe_to_spend: 1.0,
-    cash_gap_or_silence: 1.0,
+    midday_pulse: 1.0,
     positive_reinforcement: 1.0,
+    evening_recap: 1.0,
+    cash_gap_or_silence: 1.0,
     weekly_review: 1.0,
     payday_or_upcoming: 1.0,
   };
@@ -260,29 +340,42 @@ export function selectTemplateWithoutRepeat(
   rng: () => number,
   excludeIds: Set<string> = new Set(),
   trigger?: NudgeTriggerType,
+  params?: NudgeTemplateParams,
 ): NudgeTemplate {
-  const tonePool = NUDGE_TEMPLATES.filter((t) => t.tone === tone);
+  const isDataValid = (t: NudgeTemplate) =>
+    !params || !templateUsesMissingToken(t, params);
+
+  const tonePool = NUDGE_TEMPLATES.filter((t) => t.tone === tone && isDataValid(t));
   const intentTonePool = tonePool.filter((t) => t.intent === intent);
   const triggerTonePool = trigger
     ? intentTonePool.filter((t) => t.triggerTag === trigger)
     : [];
 
-  const notRepeated = (list: NudgeTemplate[]) =>
+  const notRepeated14d = (list: NudgeTemplate[]) =>
     list.filter(
       (t) =>
         !excludeIds.has(t.id) &&
         (!templateLastUsedMs[t.id] || nowMs - templateLastUsedMs[t.id] >= NO_REPEAT_WINDOW_MS),
     );
 
-  let candidates = triggerTonePool.length > 0 ? notRepeated(triggerTonePool) : [];
+  const notExcludedToday = (list: NudgeTemplate[]) =>
+    list.filter((t) => !excludeIds.has(t.id));
+
+  let candidates = triggerTonePool.length > 0 ? notRepeated14d(triggerTonePool) : [];
   if (candidates.length === 0 && triggerTonePool.length > 0) {
-    candidates = triggerTonePool;
+    candidates = notExcludedToday(triggerTonePool);
   }
   if (candidates.length === 0) {
-    candidates = notRepeated(intentTonePool);
+    candidates = notRepeated14d(intentTonePool);
   }
   if (candidates.length === 0) {
-    candidates = notRepeated(tonePool);
+    candidates = notRepeated14d(tonePool);
+  }
+  if (candidates.length === 0) {
+    candidates = notExcludedToday(intentTonePool);
+  }
+  if (candidates.length === 0) {
+    candidates = notExcludedToday(tonePool);
   }
   if (candidates.length === 0) {
     candidates = intentTonePool.length > 0 ? intentTonePool : tonePool;
@@ -326,17 +419,15 @@ function getActiveTriggers(
   return active;
 }
 
-function pickRandomMinuteInWindow(
-  window: ActiveWindow,
+function pickRandomMinuteInRange(
+  startMin: number,
+  endMin: number,
   forbiddenMinutes: Set<number>,
   existingMinutes: number[],
   quietStartHour: number,
   quietEndHour: number,
-  minMinuteOfDay: number,
   rng: () => number,
 ): number | null {
-  const startMin = Math.max(window.startHour * 60, minMinuteOfDay);
-  const endMin = window.endHour * 60 - 1;
   if (endMin < startMin) return null;
 
   const valid: number[] = [];
@@ -352,9 +443,35 @@ function pickRandomMinuteInWindow(
   return valid[idx];
 }
 
+function pickRandomMinuteInWindow(
+  window: ActiveWindow,
+  forbiddenMinutes: Set<number>,
+  existingMinutes: number[],
+  quietStartHour: number,
+  quietEndHour: number,
+  minMinuteOfDay: number,
+  rng: () => number,
+): number | null {
+  const startMin = Math.max(window.startHour * 60, minMinuteOfDay);
+  const endMin = window.endHour * 60 - 1;
+  return pickRandomMinuteInRange(
+    startMin,
+    endMin,
+    forbiddenMinutes,
+    existingMinutes,
+    quietStartHour,
+    quietEndHour,
+    rng,
+  );
+}
+
 /**
- * Pure, deterministic-when-seeded planner implementing the exact Phase 4 scheduling algorithm.
- * Works with fake clocks & injected RNG in unit tests and real clocks in production.
+ * Pure, deterministic-when-seeded planner supporting 1..5 randomized reminders/day.
+ * Restraint rules:
+ * - Respects quiet hours; if quiet hours allow fewer than maxPerDay, schedules as many as fit and never throws.
+ * - No same template and no same intent twice in one day (including already-shown nudges today).
+ * - Trigger nudges count toward the daily cap and replace generic slots, never stacking above maxPerDay.
+ * - Clean day, 3-dismissal pause, or already logging >=2 today reduces/suppresses remaining nudges.
  */
 export function planNudgesForDay(input: {
   targetDay: Date;
@@ -362,9 +479,11 @@ export function planNudgesForDay(input: {
   state: NudgeRuntimeState;
   signals: NudgeContextSignals;
   rng?: () => number;
+  pendingSnoozeCount?: number;
 }): {
   planned: PlannedNudge[];
   suppressedReason?: string;
+  maxAllowedByQuietHours: number;
 } {
   const { targetDay, settings, state, signals } = input;
   const rng = input.rng || Math.random;
@@ -373,36 +492,47 @@ export function planNudgesForDay(input: {
   const todayDateKey = getLocalDateKey(signals.now);
   const isPlanningToday = targetDateKey === todayDateKey;
 
+  const maxAllowedByQuietHours = computeMaxSchedulableNudges(
+    settings.quietStartHour,
+    settings.quietEndHour,
+  );
+
   if (!settings.enabled || settings.maxPerDay <= 0) {
-    return { planned: [], suppressedReason: "disabled_or_zero_cap" };
+    return { planned: [], suppressedReason: "disabled_or_zero_cap", maxAllowedByQuietHours };
+  }
+
+  if (maxAllowedByQuietHours <= 0) {
+    return { planned: [], suppressedReason: "all_hours_quiet", maxAllowedByQuietHours: 0 };
   }
 
   // 3-dismissal pause (3 days)
   if (state.pausedUntilMs > targetDay.getTime()) {
-    return { planned: [], suppressedReason: "paused_after_3_dismissals" };
+    return { planned: [], suppressedReason: "paused_after_3_dismissals", maxAllowedByQuietHours };
   }
 
   // Same-day suppressions: clean day or already logged >= 2 transactions today
   if (isPlanningToday) {
     if (state.cleanDayDateKey === todayDateKey) {
-      return { planned: [], suppressedReason: "clean_day_marked" };
+      return { planned: [], suppressedReason: "clean_day_marked", maxAllowedByQuietHours };
     }
     if (signals.logsToday >= 2) {
-      return { planned: [], suppressedReason: "already_logged_2_today" };
+      return { planned: [], suppressedReason: "already_logged_2_today", maxAllowedByQuietHours };
     }
   }
 
-  const activeTriggers = getActiveTriggers(signals, state);
-  // Default: 1 nudge; 2 if a trigger is active; up to 3 when user selects maxPerDay=3 and >=2 triggers are active
-  const triggerDesired =
-    activeTriggers.length >= 2 ? 3 : activeTriggers.length === 1 ? 2 : 1;
-  const desiredCount = Math.min(
-    Math.max(0, Math.min(3, settings.maxPerDay)),
-    triggerDesired,
-  );
+  // Shown-today accounting (survives reopen, logging, settings save, and replans)
+  const shownRecord = isPlanningToday ? state.shownTodayByDate?.[targetDateKey] : undefined;
+  const alreadyShownCount = shownRecord?.identifiers?.length ?? 0;
+  const pendingSnoozeCount = isPlanningToday ? Math.max(0, input.pendingSnoozeCount ?? 0) : 0;
 
-  if (desiredCount <= 0) {
-    return { planned: [], suppressedReason: "zero_desired" };
+  const cappedTarget = Math.min(
+    Math.max(0, Math.min(MAX_DAILY_NUDGE_CAP, settings.maxPerDay)),
+    maxAllowedByQuietHours,
+  );
+  const remainingSlots = Math.max(0, cappedTarget - alreadyShownCount - pendingSnoozeCount);
+
+  if (remainingSlots <= 0) {
+    return { planned: [], suppressedReason: "daily_cap_reached", maxAllowedByQuietHours };
   }
 
   const windows = learnActiveWindows(
@@ -410,7 +540,12 @@ export function planNudgesForDay(input: {
     nowMs,
     settings.quietStartHour,
     settings.quietEndHour,
+    cappedTarget,
+    settings.customWindows,
   );
+  if (windows.length === 0) {
+    return { planned: [], suppressedReason: "all_hours_quiet", maxAllowedByQuietHours };
+  }
 
   // Never pick the exact same minute-of-day as yesterday
   const forbiddenMinutes = new Set<number>(state.lastScheduledMinutes);
@@ -418,27 +553,63 @@ export function planNudgesForDay(input: {
     ? signals.now.getHours() * 60 + signals.now.getMinutes() + 10
     : 0;
 
+  const usedTemplateIds = new Set<string>(shownRecord?.templateIds ?? []);
+  const usedIntents = new Set<NudgeIntent>(shownRecord?.intents ?? []);
+  const pickedMinutes: number[] = [...(shownRecord?.minutes ?? [])];
+
+  // Trigger nudges replace generic slots (count toward the cap, never stack above maxPerDay)
+  // Deduplicate active triggers by intent so no intent ever repeats in the same day.
+  const activeTriggers = getActiveTriggers(signals, state);
+  const triggerQueue: Array<{ intent: NudgeIntent; trigger: NudgeTriggerType }> = [];
+  const plannedTriggerIntents = new Set<NudgeIntent>(usedIntents);
+  for (const t of activeTriggers) {
+    const intent = triggerToIntent(t);
+    if (!plannedTriggerIntents.has(intent)) {
+      plannedTriggerIntents.add(intent);
+      triggerQueue.push({ intent, trigger: t });
+    }
+  }
+
   const intentWeights = computeIntentWeights(state.history);
-  const baseIntents: NudgeIntent[] = ["cash_capture", "safe_to_spend", "positive_reinforcement"];
+  const baseIntents: NudgeIntent[] = [
+    "cash_capture",
+    "safe_to_spend",
+    "midday_pulse",
+    "positive_reinforcement",
+    "evening_recap",
+  ];
   baseIntents.sort((a, b) => (intentWeights[b] ?? 1) - (intentWeights[a] ?? 1));
 
-  const planned: PlannedNudge[] = [];
-  const usedTemplateIds = new Set<string>();
-  const pickedMinutes: number[] = [];
+  // Build ordered slot assignments: triggers replace generic slots (never exceeding remainingSlots)
+  const slotAssignments: Array<{ intent: NudgeIntent; trigger?: NudgeTriggerType }> = [];
+  for (const trig of triggerQueue) {
+    if (slotAssignments.length >= remainingSlots) break;
+    slotAssignments.push(trig);
+    usedIntents.add(trig.intent);
+  }
+  for (const baseIntent of baseIntents) {
+    if (slotAssignments.length >= remainingSlots) break;
+    if (usedIntents.has(baseIntent)) continue;
+    slotAssignments.push({ intent: baseIntent });
+    usedIntents.add(baseIntent);
+  }
 
-  for (let slot = 0; slot < desiredCount; slot++) {
-    const window = windows[slot % windows.length] || windows[0];
-    let minute = pickRandomMinuteInWindow(
-      window,
-      forbiddenMinutes,
-      pickedMinutes,
-      settings.quietStartHour,
-      settings.quietEndHour,
-      minMinute,
-      rng,
-    );
+  // Pick randomized times across waking windows (strictly >= MIN_SPACING_MINUTES apart, non-quiet)
+  const scheduledMinutes: number[] = [];
+  for (let i = 0; i < slotAssignments.length; i++) {
+    const preferredWindow = windows[i % windows.length];
+    let minute = preferredWindow
+      ? pickRandomMinuteInWindow(
+          preferredWindow,
+          forbiddenMinutes,
+          pickedMinutes,
+          settings.quietStartHour,
+          settings.quietEndHour,
+          minMinute,
+          rng,
+        )
+      : null;
 
-    // Try alternate window if first window is already past or too close
     if (minute === null) {
       for (const alt of windows) {
         minute = pickRandomMinuteInWindow(
@@ -454,30 +625,54 @@ export function planNudgesForDay(input: {
       }
     }
 
-    if (minute === null) continue;
+    // Fallback across any remaining valid waking minute if window boundaries were tight
+    if (minute === null) {
+      minute = pickRandomMinuteInRange(
+        minMinute,
+        1439,
+        forbiddenMinutes,
+        pickedMinutes,
+        settings.quietStartHour,
+        settings.quietEndHour,
+        rng,
+      );
+    }
 
+    if (minute === null) break;
     pickedMinutes.push(minute);
+    scheduledMinutes.push(minute);
     forbiddenMinutes.add(minute);
+  }
 
-    const trigger =
-      slot >= 1 && activeTriggers.length >= slot
-        ? activeTriggers[slot - 1]
-        : slot === 0 && activeTriggers.length > 0 && desiredCount === 1
-          ? activeTriggers[0]
-          : undefined;
+  // Sort chosen minutes chronologically so morning->evening order matches midday/evening intents
+  scheduledMinutes.sort((a, b) => a - b);
 
-    const intent: NudgeIntent = trigger
-      ? triggerToIntent(trigger)
-      : baseIntents[slot % baseIntents.length];
+  // Order everyday slots naturally (cash_capture / safe_to_spend early, midday mid, evening late)
+  const orderedSlots = slotAssignments.slice(0, scheduledMinutes.length);
+  const slotRank = (item: { intent: NudgeIntent; trigger?: NudgeTriggerType }): number => {
+    if (item.intent === "cash_capture") return 1;
+    if (item.intent === "safe_to_spend") return 2;
+    if (item.intent === "midday_pulse") return 3;
+    if (item.intent === "positive_reinforcement") return 4;
+    if (item.intent === "evening_recap") return 6;
+    return 5; // triggers land naturally in afternoon/evening
+  };
+  orderedSlots.sort((a, b) => slotRank(a) - slotRank(b));
+
+  const planned: PlannedNudge[] = [];
+  for (let slot = 0; slot < scheduledMinutes.length; slot++) {
+    const minute = scheduledMinutes[slot];
+    const assignment = orderedSlots[slot];
 
     const template = selectTemplateWithoutRepeat(
-      intent,
+      assignment.intent,
       settings.tone,
       state.templateLastUsedMs,
       targetDay.getTime(),
       rng,
       usedTemplateIds,
-      trigger,
+      assignment.trigger,
+      signals.params,
     );
     usedTemplateIds.add(template.id);
 
@@ -498,11 +693,11 @@ export function planNudgesForDay(input: {
     );
 
     planned.push({
-      identifier: `smart-nudge-${targetDateKey}-${slot}`,
+      identifier: `smart-nudge-${targetDateKey}-${alreadyShownCount + slot}`,
       scheduledAt,
       minuteOfDay: minute,
-      intent,
-      trigger,
+      intent: assignment.intent,
+      trigger: assignment.trigger,
       templateId: template.id,
       tone: settings.tone,
       title: rendered.title,
@@ -510,7 +705,7 @@ export function planNudgesForDay(input: {
     });
   }
 
-  return { planned };
+  return { planned, maxAllowedByQuietHours };
 }
 
 /**
@@ -534,6 +729,50 @@ export function computeSnoozeSchedule(
 }
 
 // ── State Transitions (Pure + Persistent Helpers) ──────────────────────
+
+export function recordShownNudgeForDay(
+  state: NudgeRuntimeState,
+  item: {
+    identifier: string;
+    templateId: string;
+    intent: NudgeIntent;
+    scheduledAtMs: number;
+  },
+): NudgeRuntimeState {
+  if (!item.identifier || item.identifier.startsWith("smart-nudge-test-")) {
+    return state;
+  }
+  const dateObj = new Date(item.scheduledAtMs);
+  const dateKey = getLocalDateKey(dateObj);
+  const existingMap = state.shownTodayByDate || {};
+  const rec: ShownTodayRecord = existingMap[dateKey] || {
+    identifiers: [],
+    templateIds: [],
+    intents: [],
+    minutes: [],
+  };
+  if (rec.identifiers.includes(item.identifier)) {
+    return state;
+  }
+  const minute = dateObj.getHours() * 60 + dateObj.getMinutes();
+  const nextRec: ShownTodayRecord = {
+    identifiers: [...rec.identifiers, item.identifier],
+    templateIds: [...rec.templateIds, item.templateId],
+    intents: rec.intents.includes(item.intent) ? rec.intents : [...rec.intents, item.intent],
+    minutes: [...rec.minutes, minute],
+  };
+
+  // Prune old date keys (keep last 3 days only)
+  const pruned: Record<string, ShownTodayRecord> = {};
+  const keys = Object.keys(existingMap).sort().slice(-2);
+  for (const k of keys) pruned[k] = existingMap[k];
+  pruned[dateKey] = nextRec;
+
+  return {
+    ...state,
+    shownTodayByDate: pruned,
+  };
+}
 
 export function applyDismissal(state: NudgeRuntimeState, nowMs: number, entryId?: string): NudgeRuntimeState {
   const nextDismissals = state.consecutiveDismissals + 1;
@@ -617,7 +856,15 @@ export async function loadSmartNudgeSettings(): Promise<SmartNudgeSettings> {
   try {
     const raw = await AsyncStorage.getItem(SETTINGS_KEY);
     if (raw) {
-      return { ...DEFAULT_SMART_NUDGE_SETTINGS, ...JSON.parse(raw) };
+      const parsed = JSON.parse(raw);
+      return {
+        ...DEFAULT_SMART_NUDGE_SETTINGS,
+        ...parsed,
+        maxPerDay: Math.max(
+          0,
+          Math.min(MAX_DAILY_NUDGE_CAP, Number(parsed.maxPerDay ?? DEFAULT_SMART_NUDGE_SETTINGS.maxPerDay)),
+        ),
+      };
     }
   } catch {
     // Fallback to defaults
@@ -632,7 +879,10 @@ export async function saveSmartNudgeSettings(
   const next: SmartNudgeSettings = {
     ...current,
     ...updates,
-    maxPerDay: Math.max(0, Math.min(3, updates.maxPerDay ?? current.maxPerDay)),
+    maxPerDay: Math.max(
+      0,
+      Math.min(MAX_DAILY_NUDGE_CAP, updates.maxPerDay ?? current.maxPerDay),
+    ),
   };
   await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
   return next;
@@ -656,6 +906,7 @@ export async function loadNudgeRuntimeState(): Promise<NudgeRuntimeState> {
     lastScheduledMinutes: [],
     triggerCooldownMs: {},
     activityTimestampsMs: [],
+    shownTodayByDate: {},
     history: [],
     stats: { sent: 0, actedOn: 0, cleanDays: 0 },
   };

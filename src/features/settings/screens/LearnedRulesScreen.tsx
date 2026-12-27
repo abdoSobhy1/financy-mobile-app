@@ -36,6 +36,9 @@ export const LearnedRulesScreen: React.FC = () => {
     handleStartEditSenderRule,
     handleSaveSenderRule,
     handleDeleteSenderRule,
+    backfillRunning,
+    backfillSummary,
+    handleRunHistoryBackfill,
   } = useLearnedRulesScreen();
 
   const walletName = (id: string | null) =>
@@ -54,6 +57,27 @@ export const LearnedRulesScreen: React.FC = () => {
         />
 
         <ScrollView contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: 80 }}>
+          <Card variant="default" style={{ padding: spacing.md }}>
+            <Text style={[typography.label, { color: colors.onSurface, marginBottom: 4 }]}>
+              Learn From Past Transactions
+            </Text>
+            <Text style={[typography.caption, { color: colors.onSurfaceVariant, marginBottom: spacing.sm }]}>
+              Mine existing history for consistent merchant and sender patterns (minimum 3 entries and 70% agreement). Manual rules are never modified.
+            </Text>
+            <Button
+              title={backfillRunning ? "Analyzing history..." : "Learn from my history"}
+              onPress={handleRunHistoryBackfill}
+              loading={backfillRunning}
+              size="medium"
+              fullWidth
+            />
+            {backfillSummary ? (
+              <Text style={[typography.caption, { color: colors.primary, marginTop: spacing.sm }]}>
+                {backfillSummary}
+              </Text>
+            ) : null}
+          </Card>
+
           <Card variant="default" style={{ padding: spacing.md }}>
             <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
               {editingMerchantRuleId ? "Edit Merchant Rule" : "Add Manual Merchant Rule"}
@@ -184,7 +208,12 @@ export const LearnedRulesScreen: React.FC = () => {
                       {rule.displayKeyword}
                     </Text>
                     <Text style={[typography.caption, { color: colors.onSurfaceVariant, marginTop: 2 }]}>
-                      Category: {rule.categoryId ? categoriesMap[rule.categoryId]?.name || "—" : "—"} · Wallet: {walletName(rule.walletId)} · {rule.hitCount}×
+                      Category: {rule.categoryId ? categoriesMap[rule.categoryId]?.name || "-" : "-"} · Wallet: {walletName(rule.walletId)} ·{" "}
+                      {rule.source === "history"
+                        ? `From ${rule.evidenceCount || rule.hitCount} past transactions`
+                        : rule.source === "manual"
+                          ? "Manual rule"
+                          : `Learned (${rule.hitCount}x)`}
                     </Text>
                   </View>
                   <TouchableOpacity
@@ -312,7 +341,12 @@ export const LearnedRulesScreen: React.FC = () => {
                         {s.normalizedSender}
                       </Text>
                       <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>
-                        Wallet: {walletName(s.walletId)} · Category: {s.defaultCategoryId ? categoriesMap[s.defaultCategoryId]?.name || "—" : "Auto"} · {s.hitCount}×
+                        Wallet: {walletName(s.walletId)} · Category: {s.defaultCategoryId ? categoriesMap[s.defaultCategoryId]?.name || "-" : "Auto"} ·{" "}
+                        {s.source === "history"
+                          ? `From ${s.evidenceCount || s.hitCount} past transactions`
+                          : s.source === "manual"
+                            ? "Manual rule"
+                            : `Learned (${s.hitCount}x)`}
                       </Text>
                     </View>
                     <TouchableOpacity

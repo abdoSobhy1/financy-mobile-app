@@ -439,7 +439,7 @@ export async function runGroupBMoneyTests(): Promise<void> {
       // 3) Missing-column DB where user_version ALREADY claims CURRENT_SCHEMA_VERSION
       const corruptRaw = new DatabaseSync(":memory:");
       await runDatabaseMigrations(wrapNodeSqlite(corruptRaw));
-      corruptRaw.exec("DROP TABLE merchant_rules; PRAGMA user_version = 3;");
+      corruptRaw.exec(`DROP TABLE merchant_rules; PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
       const repairedMig = await runDatabaseMigrations(wrapNodeSqlite(corruptRaw));
       assert.equal(repairedMig.repaired, true, "Must not blindly trust user_version when table is missing");
       const hasMerchantRules = corruptRaw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='merchant_rules'").get();

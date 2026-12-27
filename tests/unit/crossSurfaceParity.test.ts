@@ -221,10 +221,11 @@ export async function runCrossSurfaceParityTests(): Promise<void> {
     assert.equal(widgetSnap.cashBalance, dashAgg.walletBalances["default_cash"], "Widget cashBalance must match Dashboard");
 
     // Smart Nudges === Dashboard & Widget
-    assert.equal(nudgeSignals.params.today, formatCompactNumber(dashAgg.todayExpenses), "Nudge today must match Dashboard");
-    assert.equal(nudgeSignals.params.safe, formatCompactNumber(dashSafe.dailySafeToSpend), "Nudge safe must match Dashboard");
-    assert.equal(nudgeSignals.params.cash, formatCompactNumber(dashAgg.walletBalances["default_cash"]), "Nudge cash must match Dashboard");
-    assert.equal(nudgeSignals.params.cycle, formatCompactNumber(dashAgg.totalExpenses), "Nudge cycle must match Dashboard");
+    assert.ok(nudgeSignals, "Live nudge signals must resolve when DB is healthy");
+    assert.equal(nudgeSignals!.params.today, formatCompactNumber(dashAgg.todayExpenses), "Nudge today must match Dashboard");
+    assert.equal(nudgeSignals!.params.safe, formatCompactNumber(dashSafe.dailySafeToSpend), "Nudge safe must match Dashboard");
+    assert.equal(nudgeSignals!.params.cash, formatCompactNumber(dashAgg.walletBalances["default_cash"]), "Nudge cash must match Dashboard");
+    assert.equal(nudgeSignals!.params.cycle, formatCompactNumber(dashAgg.totalExpenses), "Nudge cycle must match Dashboard");
 
     // Analysis === Dashboard
     assert.equal(analysisAgg.totalExpenses, dashAgg.totalExpenses, "Analysis totalExpenses must match Dashboard");

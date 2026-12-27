@@ -81,6 +81,7 @@ export const DEFAULT_CASH_WIDGET_CATEGORIES: ReadonlyArray<{
 ];
 
 export const DEFAULT_WIDGET_AMOUNTS = [20, 50, 100];
+export const WIDGET_SEEDED_AMOUNTS_KEY = "@financy_widget_seeded_amounts_v1";
 
 const DOUBLE_TAP_DEBOUNCE_MS = 1500;
 let lastQuickLogGuard: { key: string; timestamp: number; transactionId: string } | null = null;
@@ -220,6 +221,31 @@ export async function computeWidgetSnapshot(now: Date = new Date()): Promise<Wid
 
   const todaySpent = normalizeMoney(aggregates.todayExpenses);
 
+  // Use history-seeded frequent cash amounts ONLY until real widget quick-log usage exists
+  let presetAmounts = [...DEFAULT_WIDGET_AMOUNTS];
+  try {
+    const database = DatabaseManager.getInstance().getDatabase();
+    const usageRow = (await database.getFirstAsync(
+      "SELECT COUNT(*) AS cnt FROM capture_dedupe WHERE source = 'widget'",
+    )) as { cnt?: number } | null;
+    if (Number(usageRow?.cnt ?? 0) === 0) {
+      const AsyncStorage = require("@react-native-async-storage/async-storage").default;
+      const seededRaw = await AsyncStorage.getItem(WIDGET_SEEDED_AMOUNTS_KEY);
+      if (seededRaw) {
+        const parsed = JSON.parse(seededRaw);
+        if (
+          Array.isArray(parsed) &&
+          parsed.length >= 3 &&
+          parsed.every((n: any) => typeof n === "number" && Number.isFinite(n) && n > 0)
+        ) {
+          presetAmounts = parsed.slice(0, 3);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal fallback to defaults
+  }
+
   return {
     todaySpent,
     todaySpentFormatted: formatCompactNumber(todaySpent, { useArabicIndic, maxCompact: true }),
@@ -235,7 +261,7 @@ export async function computeWidgetSnapshot(now: Date = new Date()): Promise<Wid
     currencyCode,
     currencyShortLabel: getShortCurrencyLabel(currencyCode),
     useArabicIndic,
-    presetAmounts: [...DEFAULT_WIDGET_AMOUNTS],
+    presetAmounts,
     topCategories,
     updatedAt: now.getTime(),
     dateKey: getLocalDateKey(now),

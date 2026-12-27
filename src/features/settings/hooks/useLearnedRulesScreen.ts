@@ -4,10 +4,12 @@ import { RootState } from "../../../app/store";
 import {
   deleteMerchantRule,
   deleteSenderRule,
+  formatBackfillSummary,
   getAllMerchantRules,
   getAllSenderRules,
   learnFromUserCorrection,
   MerchantRule,
+  runHistoryLearningBackfill,
   SenderRule,
   updateMerchantRule,
   upsertSenderRule,
@@ -37,6 +39,8 @@ export function useLearnedRulesScreen() {
   const [senderCategoryId, setSenderCategoryId] = useState<string>("");
 
   const [loading, setLoading] = useState(true);
+  const [backfillRunning, setBackfillRunning] = useState(false);
+  const [backfillSummary, setBackfillSummary] = useState<string | null>(null);
 
   const loadRules = useCallback(async () => {
     try {
@@ -185,6 +189,22 @@ export function useLearnedRulesScreen() {
     [editingSenderRuleId, resetSenderForm, showError, showSuccess],
   );
 
+  const handleRunHistoryBackfill = useCallback(async () => {
+    if (backfillRunning) return;
+    try {
+      setBackfillRunning(true);
+      const summary = await runHistoryLearningBackfill({ force: true });
+      const text = formatBackfillSummary(summary);
+      setBackfillSummary(text);
+      await loadRules();
+      showSuccess("History learning complete");
+    } catch {
+      showError("Could not learn from transaction history");
+    } finally {
+      setBackfillRunning(false);
+    }
+  }, [backfillRunning, loadRules, showError, showSuccess]);
+
   const expenseCategories = Object.values(categoriesMap).filter(
     (c) => c && !c.deleted && c.type === "expense",
   );
@@ -218,6 +238,9 @@ export function useLearnedRulesScreen() {
     handleStartEditSenderRule,
     handleSaveSenderRule,
     handleDeleteSenderRule,
+    backfillRunning,
+    backfillSummary,
+    handleRunHistoryBackfill,
     loading,
   };
 }

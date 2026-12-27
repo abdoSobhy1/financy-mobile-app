@@ -3,8 +3,10 @@ export type NudgeTone = "calm" | "playful" | "direct";
 export type NudgeIntent =
   | "cash_capture"
   | "safe_to_spend"
-  | "cash_gap_or_silence"
+  | "midday_pulse"
   | "positive_reinforcement"
+  | "evening_recap"
+  | "cash_gap_or_silence"
   | "weekly_review"
   | "payday_or_upcoming";
 
@@ -516,7 +518,169 @@ export const NUDGE_TEMPLATES: ReadonlyArray<NudgeTemplate> = [
     body: "Today: {today} {cur} vs {safe} {cur}/day safe pace.",
     minimalBody: "Today's spending exceeded your daily pace.",
   },
+
+  // ── 7. MIDDAY PULSE (9 variants: 3 per tone) ─────────────────────────
+  {
+    id: "mp_playful_1",
+    intent: "midday_pulse",
+    tone: "playful",
+    title: "Midday wallet check",
+    body: "Halfway through the day with {today} {cur} logged so far. Anything from lunch or errands to add?",
+    minimalBody: "Halfway through the day—anything from lunch or errands to add?",
+  },
+  {
+    id: "mp_playful_2",
+    intent: "midday_pulse",
+    tone: "playful",
+    title: "Quick afternoon ping",
+    body: "Cash wallet sits at {cash} {cur}. Drop in any midday spend before the afternoon gets busy.",
+    minimalBody: "Drop in any midday spend before the afternoon gets busy.",
+  },
+  {
+    id: "mp_playful_3",
+    intent: "midday_pulse",
+    tone: "playful",
+    title: "Midday pace check",
+    body: "You still have {safe} {cur}/day safe room for the next {daysLeft} days. Tap if you picked up anything.",
+    minimalBody: "Midday check-in: tap if you picked up anything in cash.",
+  },
+  {
+    id: "mp_calm_1",
+    intent: "midday_pulse",
+    tone: "calm",
+    title: "Midday check-in",
+    body: "So far today you have logged {today} {cur}. Add any lunch or transit expense when you have a moment.",
+    minimalBody: "Add any lunch or transit expense when you have a moment.",
+  },
+  {
+    id: "mp_calm_2",
+    intent: "midday_pulse",
+    tone: "calm",
+    title: "Afternoon balance note",
+    body: "Your Cash wallet is {cash} {cur} with {daysLeft} days left in the cycle.",
+    minimalBody: "Your afternoon balance summary is ready whenever you need it.",
+  },
+  {
+    id: "mp_calm_3",
+    intent: "midday_pulse",
+    tone: "calm",
+    title: "Quiet midday reminder",
+    body: "Safe daily room is {safe} {cur}. Everything stays easy to track when small spends are logged early.",
+    minimalBody: "Small spends are easiest to track when logged early.",
+  },
+  {
+    id: "mp_direct_1",
+    intent: "midday_pulse",
+    tone: "direct",
+    title: "Midday summary",
+    body: "Spent today: {today} {cur} · Safe/day: {safe} {cur}. Tap to add an expense.",
+    minimalBody: "Midday check: tap to add an expense.",
+  },
+  {
+    id: "mp_direct_2",
+    intent: "midday_pulse",
+    tone: "direct",
+    title: "Midday cash check",
+    body: "Cash: {cash} {cur} · Cycle: {cycle} {cur}. Log any midday spend.",
+    minimalBody: "Log any midday spend in two taps.",
+  },
+  {
+    id: "mp_direct_3",
+    intent: "midday_pulse",
+    tone: "direct",
+    title: "Afternoon check",
+    body: "{daysLeft} days left in cycle · Today: {today} {cur}.",
+    minimalBody: "Quick afternoon check: log any unrecorded spend.",
+  },
+
+  // ── 8. EVENING RECAP (9 variants: 3 per tone) ────────────────────────
+  {
+    id: "er_playful_1",
+    intent: "evening_recap",
+    tone: "playful",
+    title: "Evening wrap-up",
+    body: "Wrapping up the day at {today} {cur}. Any last cash spend to catch, or tap No Spend Today.",
+    minimalBody: "Wrapping up the day—any last cash spend to catch?",
+  },
+  {
+    id: "er_playful_2",
+    intent: "evening_recap",
+    tone: "playful",
+    title: "End-of-day pocket check",
+    body: "Cash stands at {cash} {cur} tonight. Two taps now means zero guessing tomorrow.",
+    minimalBody: "Two taps tonight means zero guessing tomorrow.",
+  },
+  {
+    id: "er_playful_3",
+    intent: "evening_recap",
+    tone: "playful",
+    title: "Before you wind down",
+    body: "Cycle spend is at {cycle} {cur} with {daysLeft} days to go. Anything left from today?",
+    minimalBody: "Anything left from today before you wind down?",
+  },
+  {
+    id: "er_calm_1",
+    intent: "evening_recap",
+    tone: "calm",
+    title: "Evening check-in",
+    body: "Today's logged total is {today} {cur}. Add any remaining receipts or mark a no-spend day.",
+    minimalBody: "Add any remaining expenses from today or mark a no-spend day.",
+  },
+  {
+    id: "er_calm_2",
+    intent: "evening_recap",
+    tone: "calm",
+    title: "Closing the day",
+    body: "Your safe daily pace remains {safe} {cur} with {daysLeft} days left. Everything is up to date.",
+    minimalBody: "Take a quick moment to close out today's spending.",
+  },
+  {
+    id: "er_calm_3",
+    intent: "evening_recap",
+    tone: "calm",
+    title: "Nightly cash check",
+    body: "Cash wallet shows {cash} {cur}. Log any evening purchase before calling it a night.",
+    minimalBody: "Log any evening purchase before calling it a night.",
+  },
+  {
+    id: "er_direct_1",
+    intent: "evening_recap",
+    tone: "direct",
+    title: "End-of-day log",
+    body: "Today: {today} {cur} · Cash: {cash} {cur}. Log remaining spend or tap No Spend Today.",
+    minimalBody: "Log remaining spend or tap No Spend Today.",
+  },
+  {
+    id: "er_direct_2",
+    intent: "evening_recap",
+    tone: "direct",
+    title: "Daily close",
+    body: "Cycle total: {cycle} {cur} · Safe/day: {safe} {cur}. Any evening expenses?",
+    minimalBody: "Any evening expenses to record before bed?",
+  },
+  {
+    id: "er_direct_3",
+    intent: "evening_recap",
+    tone: "direct",
+    title: "Tonight's check",
+    body: "Today: {today} {cur} · {daysLeft} days remaining in cycle.",
+    minimalBody: "Final check for today's cash expenses.",
+  },
 ];
+
+export function templateUsesMissingToken(
+  template: NudgeTemplate,
+  params: NudgeTemplateParams,
+): boolean {
+  const combined = `${template.title} ${template.body}`;
+  if (combined.includes("{diff}") && (!params.diff || !params.diff.trim())) {
+    return true;
+  }
+  if (combined.includes("{top}") && (!params.top || !params.top.trim())) {
+    return true;
+  }
+  return false;
+}
 
 export function renderNudgeTemplate(
   template: NudgeTemplate,

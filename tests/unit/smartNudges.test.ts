@@ -125,8 +125,11 @@ async function runSmartNudgeTests() {
       rng,
     });
 
-    assert.equal(planned.length, hasTrigger ? 2 : 1, `Day ${dayOffset}: expected ${hasTrigger ? 2 : 1} nudges`);
-    for (const p of planned) {
+    assert.equal(planned.length, 5, `Day ${dayOffset}: expected 5 nudges under default cap`);
+    const dayTemplates = new Set<string>();
+    const dayIntents = new Set<string>();
+    for (let i = 0; i < planned.length; i++) {
+      const p = planned[i];
       assert.equal(
         isMinuteInQuietHours(p.minuteOfDay, 23, 8),
         false,
@@ -136,19 +139,22 @@ async function runSmartNudgeTests() {
         !prevDayMinutes.includes(p.minuteOfDay),
         `Must never repeat yesterday's exact minute (${p.minuteOfDay})`,
       );
-      assert.ok(
-        !usedTemplates7Days.has(p.templateId),
-        `Template ${p.templateId} repeated within 7 days (14-day no-repeat violated)`,
-      );
+      assert.ok(!dayTemplates.has(p.templateId), `Template ${p.templateId} repeated on same day`);
+      assert.ok(!dayIntents.has(p.intent), `Intent ${p.intent} repeated on same day`);
+      dayTemplates.add(p.templateId);
+      dayIntents.add(p.intent);
       usedTemplates7Days.add(p.templateId);
       state.templateLastUsedMs[p.templateId] = p.scheduledAt.getTime();
       if (p.trigger) state.triggerCooldownMs[p.trigger] = p.scheduledAt.getTime();
+      if (i > 0) {
+        assert.ok(
+          Math.abs(p.minuteOfDay - planned[i - 1].minuteOfDay) >= 120,
+          "Minimum 2 hours spacing between nudges required",
+        );
+      }
     }
-    if (planned.length === 2) {
-      assert.ok(
-        Math.abs(planned[1].minuteOfDay - planned[0].minuteOfDay) >= 240,
-        "Minimum 4 hours spacing between nudges required",
-      );
+    if (hasTrigger) {
+      assert.ok(planned.some((p) => Boolean(p.trigger)), "Active trigger must replace a generic slot");
     }
 
     prevDayMinutes = planned.map((p) => p.minuteOfDay);

@@ -25,6 +25,7 @@ export const SmartNudgesScreen: React.FC = () => {
   const { colors, glass, spacing, radius, typography, isDark } = useAppTheme();
   const {
     settings,
+    maxFitByQuietHours,
     stats,
     shouldAskFewerInApp,
     testing,
@@ -83,16 +84,16 @@ export const SmartNudgesScreen: React.FC = () => {
           {/* Max per day */}
           <Card variant="default" style={{ padding: spacing.md }}>
             <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
-              Daily Cap (0 – 3)
+              Daily Cap (1 - 5)
             </Text>
             <View style={{ flexDirection: "row", gap: 8 }}>
-              {[0, 1, 2, 3].map((n) => {
+              {[1, 2, 3, 4, 5].map((n) => {
                 const active = settings.maxPerDay === n;
                 return (
                   <TouchableOpacity
                     key={n}
                     accessibilityRole="button"
-                    accessibilityLabel={`Maximum ${n} nudges per day`}
+                    accessibilityLabel={`Maximum ${n} reminders per day`}
                     onPress={() => handleSetMaxPerDay(n)}
                     style={{
                       flex: 1,
@@ -111,6 +112,13 @@ export const SmartNudgesScreen: React.FC = () => {
                 );
               })}
             </View>
+            {maxFitByQuietHours < settings.maxPerDay && (
+              <Text style={[typography.caption, { color: colors.onSurfaceVariant, marginTop: spacing.sm }]}>
+                {maxFitByQuietHours === 0
+                  ? "Your quiet hours currently block all reminders."
+                  : `Your quiet hours allow up to ${maxFitByQuietHours} reminder${maxFitByQuietHours === 1 ? "" : "s"} a day.`}
+              </Text>
+            )}
           </Card>
 
           {/* Quiet hours */}

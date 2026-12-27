@@ -3,6 +3,7 @@ import {
   handleWidgetUndo,
   syncWidgetSnapshot,
 } from "./widgetDataService";
+import NotificationService from "../../../infrastructure/notifications/notificationService";
 
 export default async (taskData: any) => {
   try {
@@ -25,6 +26,8 @@ export default async (taskData: any) => {
       return;
     }
     await syncWidgetSnapshot();
+    // Morning/date rollover, reboot, and timezone changes also replan fresh nudges in background
+    await NotificationService.getInstance().replanSmartNudges().catch(() => {});
   } catch (error) {
     console.error("[WidgetHeadlessTask] Error:", error);
   }

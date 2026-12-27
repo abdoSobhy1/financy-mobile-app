@@ -1,8 +1,16 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { DatabaseManager } from "../../../infrastructure/database";
 import { db } from "../../../infrastructure/database/repositories";
 import { Budget, Category, ParsedTransaction, TransactionType, WalletAccount } from "../../../shared/types";
 import { fromMinorUnits, generateId, normalizeMoney, toMinorUnits } from "../../../shared/utils";
-import { findPrimaryCashWallet } from "../../wallets/services/widgetDataService";
+import { findPrimaryCashWallet, WIDGET_SEEDED_AMOUNTS_KEY } from "../../wallets/services/widgetDataService";
+import {
+  loadNudgeRuntimeState,
+  loadSmartNudgeSettings,
+  saveNudgeRuntimeState,
+} from "../../../infrastructure/notifications/nudgeEngine";
+
+export type RuleSource = "learned" | "manual" | "history";
 
 export interface MerchantRule {
   id: string;
@@ -11,8 +19,9 @@ export interface MerchantRule {
   categoryId: string | null;
   walletId: string | null;
   hitCount: number;
+  evidenceCount: number;
   lastUsed: number;
-  source: "learned" | "manual";
+  source: RuleSource;
 }
 
 export interface SenderRule {
@@ -21,8 +30,32 @@ export interface SenderRule {
   walletId: string | null;
   defaultCategoryId: string | null;
   hitCount: number;
+  evidenceCount: number;
+  source: RuleSource;
   updatedAt: number;
 }
+
+export interface HistoryBackfillSummary {
+  alreadyRan: boolean;
+  scannedTransactions: number;
+  createdMerchantRules: number;
+  updatedMerchantRules: number;
+  createdSenderRules: number;
+  updatedSenderRules: number;
+  unchangedRules: number;
+  skippedManual: number;
+  skippedTombstoned: number;
+  skippedLowEvidenceOrConflict: number;
+  seededWidgetAmounts: number[] | null;
+  seededNudgeActivityCount: number;
+}
+
+export const HISTORY_BACKFILL_FLAG_KEY = "@financy_history_learning_backfill_v1";
+export const HISTORY_BACKFILL_VERSION = 1;
+export const BACKFILL_MIN_OCCURRENCES = 3;
+export const BACKFILL_MIN_DOMINANCE = 0.7;
+const RECENCY_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
+const RECENCY_WEIGHT = 2.0;
 
 export interface CaptureTemplate {
   categoryId: string;
@@ -78,11 +111,16 @@ export function normalizeMerchantKeyword(raw: string): string {
     .replace(/ة/g, "ه")
     .replace(/ى/g, "ي")
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    // Strip reference tags and trailing numbers / order IDs (e.g. "#4021", "ref 99812", "branch 04")
+    .replace(/\b(?:ref|trx|txn|id|no|order|inv)[\s:#-]*[a-z0-9]*\d[a-z0-9]*\b/gi, " ")
+    .replace(/#\s*[a-z0-9]*\d[a-z0-9]*/gi, " ")
     .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .replace(
       /(?<![\p{L}\p{N}])(?:تحويل|الي|من|عند|في|ب|جنيه|جنيهات|egp|le|pos|paymob|fawry)(?![\p{L}\p{N}])/giu,
       " ",
     )
+    .replace(/(?:\s+[a-z]{0,3}\d{2,})+$/gi, "")
+    .replace(/\s+\d+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -153,7 +191,13 @@ export async function learnFromUserCorrection(input: {
   const norm = normalizeMerchantKeyword(display);
   if (!norm || norm.length < 2) return null;
 
-  const incomingSource = input.source || "learned";
+  if (input.source === "manual") {
+    await database
+      .runAsync("DELETE FROM rule_tombstones WHERE rule_type = 'merchant' AND normalized_key = ?", [norm])
+      .catch(() => {});
+  }
+
+  const incomingSource: RuleSource = input.source || "learned";
   const existing = (await database.getFirstAsync(
     "SELECT * FROM merchant_rules WHERE normalized_keyword = ?",
     [norm],
@@ -173,6 +217,7 @@ export async function learnFromUserCorrection(input: {
       categoryId: existing.category_id ?? null,
       walletId: existing.wallet_id ?? null,
       hitCount: nextHits,
+      evidenceCount: Number(existing.evidence_count || 0),
       lastUsed: now,
       source: "manual",
     };
@@ -180,8 +225,8 @@ export async function learnFromUserCorrection(input: {
 
   const id = existing?.id || generateId();
   await database.runAsync(
-    `INSERT INTO merchant_rules (id, normalized_keyword, display_keyword, category_id, wallet_id, hit_count, last_used, source)
-     VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+    `INSERT INTO merchant_rules (id, normalized_keyword, display_keyword, category_id, wallet_id, hit_count, evidence_count, last_used, source)
+     VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?)
      ON CONFLICT(normalized_keyword) DO UPDATE SET
        display_keyword = excluded.display_keyword,
        category_id = COALESCE(excluded.category_id, merchant_rules.category_id),
@@ -202,8 +247,9 @@ export async function learnFromUserCorrection(input: {
     categoryId: saved?.category_id ?? null,
     walletId: saved?.wallet_id ?? null,
     hitCount: Number(saved?.hit_count || 1),
+    evidenceCount: Number(saved?.evidence_count || 0),
     lastUsed: Number(saved?.last_used || now),
-    source: (saved?.source as "learned" | "manual") || incomingSource,
+    source: (saved?.source as RuleSource) || incomingSource,
   };
 }
 
@@ -211,7 +257,7 @@ export async function getAllMerchantRules(): Promise<MerchantRule[]> {
   await DatabaseManager.getInstance().init();
   const database = DatabaseManager.getInstance().getDatabase();
   const rows = (await database.getAllAsync(
-    "SELECT * FROM merchant_rules ORDER BY hit_count DESC, last_used DESC",
+    "SELECT * FROM merchant_rules ORDER BY CASE WHEN source = 'manual' THEN 0 ELSE 1 END, hit_count DESC, last_used DESC",
   )) as any[];
   return rows.map((r) => ({
     id: r.id,
@@ -220,14 +266,27 @@ export async function getAllMerchantRules(): Promise<MerchantRule[]> {
     categoryId: r.category_id || null,
     walletId: r.wallet_id || null,
     hitCount: Number(r.hit_count || 0),
+    evidenceCount: Number(r.evidence_count || 0),
     lastUsed: Number(r.last_used || 0),
-    source: r.source === "manual" ? "manual" : "learned",
+    source: r.source === "manual" ? "manual" : r.source === "history" ? "history" : "learned",
   }));
 }
 
 export async function deleteMerchantRule(id: string): Promise<void> {
   await DatabaseManager.getInstance().init();
   const database = DatabaseManager.getInstance().getDatabase();
+  const existing = (await database.getFirstAsync(
+    "SELECT normalized_keyword FROM merchant_rules WHERE id = ?",
+    [id],
+  )) as { normalized_keyword?: string } | null;
+  if (existing?.normalized_keyword) {
+    await database
+      .runAsync(
+        `INSERT OR REPLACE INTO rule_tombstones (rule_type, normalized_key, deleted_at) VALUES ('merchant', ?, ?)`,
+        [existing.normalized_keyword, Date.now()],
+      )
+      .catch(() => {});
+  }
   await database.runAsync("DELETE FROM merchant_rules WHERE id = ?", [id]);
 }
 
@@ -282,6 +341,7 @@ export async function updateMerchantRule(
     categoryId: nextCategoryId,
     walletId: safeWalletId,
     hitCount: Number(existing.hit_count || 1),
+    evidenceCount: Number(existing.evidence_count || 0),
     lastUsed: now,
     source: "manual",
   };
@@ -292,6 +352,7 @@ export async function upsertSenderRule(input: {
   sender: string;
   walletId?: string | null;
   defaultCategoryId?: string | null;
+  source?: RuleSource;
   now?: number;
 }): Promise<SenderRule | null> {
   const normSender = normalizeSenderKey(input.sender);
@@ -300,6 +361,7 @@ export async function upsertSenderRule(input: {
   await DatabaseManager.getInstance().init();
   const database = DatabaseManager.getInstance().getDatabase();
   const now = input.now ?? Date.now();
+  const incomingSource: RuleSource = input.source || "manual";
 
   let safeWalletId: string | null = input.walletId || null;
   if (safeWalletId) {
@@ -312,12 +374,18 @@ export async function upsertSenderRule(input: {
     }
   }
 
+  if (incomingSource === "manual") {
+    await database
+      .runAsync("DELETE FROM rule_tombstones WHERE rule_type = 'sender' AND normalized_key = ?", [normSender])
+      .catch(() => {});
+  }
+
   if (input.id) {
     await database.runAsync(
       `UPDATE sender_rules
-       SET normalized_sender = ?, wallet_id = ?, default_category_id = ?, updated_at = ?
+       SET normalized_sender = ?, wallet_id = ?, default_category_id = ?, source = ?, updated_at = ?
        WHERE id = ?`,
-      [normSender, safeWalletId, input.defaultCategoryId || null, now, input.id],
+      [normSender, safeWalletId, input.defaultCategoryId || null, incomingSource, now, input.id],
     );
     const updated = (await database.getFirstAsync(
       "SELECT * FROM sender_rules WHERE id = ?",
@@ -330,6 +398,8 @@ export async function upsertSenderRule(input: {
         walletId: updated.wallet_id || null,
         defaultCategoryId: updated.default_category_id || null,
         hitCount: Number(updated.hit_count || 1),
+        evidenceCount: Number(updated.evidence_count || 0),
+        source: updated.source === "manual" ? "manual" : updated.source === "history" ? "history" : "learned",
         updatedAt: Number(updated.updated_at || now),
       };
     }
@@ -337,13 +407,14 @@ export async function upsertSenderRule(input: {
 
   const id = generateId();
   await database.runAsync(
-    `INSERT INTO sender_rules (id, normalized_sender, wallet_id, default_category_id, hit_count, updated_at)
-     VALUES (?, ?, ?, ?, 1, ?)
+    `INSERT INTO sender_rules (id, normalized_sender, wallet_id, default_category_id, hit_count, evidence_count, source, updated_at)
+     VALUES (?, ?, ?, ?, 1, 0, ?, ?)
      ON CONFLICT(normalized_sender) DO UPDATE SET
        wallet_id = excluded.wallet_id,
        default_category_id = excluded.default_category_id,
+       source = excluded.source,
        updated_at = excluded.updated_at`,
-    [id, normSender, safeWalletId, input.defaultCategoryId || null, now],
+    [id, normSender, safeWalletId, input.defaultCategoryId || null, incomingSource, now],
   );
   const saved = (await database.getFirstAsync(
     "SELECT * FROM sender_rules WHERE normalized_sender = ?",
@@ -355,6 +426,8 @@ export async function upsertSenderRule(input: {
     walletId: saved?.wallet_id || null,
     defaultCategoryId: saved?.default_category_id || null,
     hitCount: Number(saved?.hit_count || 1),
+    evidenceCount: Number(saved?.evidence_count || 0),
+    source: saved?.source === "manual" ? "manual" : saved?.source === "history" ? "history" : "learned",
     updatedAt: Number(saved?.updated_at || now),
   };
 }
@@ -363,7 +436,7 @@ export async function getAllSenderRules(): Promise<SenderRule[]> {
   await DatabaseManager.getInstance().init();
   const database = DatabaseManager.getInstance().getDatabase();
   const rows = (await database.getAllAsync(
-    "SELECT * FROM sender_rules ORDER BY hit_count DESC, updated_at DESC",
+    "SELECT * FROM sender_rules ORDER BY CASE WHEN source = 'manual' THEN 0 ELSE 1 END, hit_count DESC, updated_at DESC",
   )) as any[];
   return rows.map((r) => ({
     id: r.id,
@@ -371,6 +444,8 @@ export async function getAllSenderRules(): Promise<SenderRule[]> {
     walletId: r.wallet_id || null,
     defaultCategoryId: r.default_category_id || null,
     hitCount: Number(r.hit_count || 0),
+    evidenceCount: Number(r.evidence_count || 0),
+    source: r.source === "manual" ? "manual" : r.source === "history" ? "history" : "learned",
     updatedAt: Number(r.updated_at || 0),
   }));
 }
@@ -378,7 +453,566 @@ export async function getAllSenderRules(): Promise<SenderRule[]> {
 export async function deleteSenderRule(id: string): Promise<void> {
   await DatabaseManager.getInstance().init();
   const database = DatabaseManager.getInstance().getDatabase();
+  const existing = (await database.getFirstAsync(
+    "SELECT normalized_sender FROM sender_rules WHERE id = ?",
+    [id],
+  )) as { normalized_sender?: string } | null;
+  if (existing?.normalized_sender) {
+    await database
+      .runAsync(
+        `INSERT OR REPLACE INTO rule_tombstones (rule_type, normalized_key, deleted_at) VALUES ('sender', ?, ?)`,
+        [existing.normalized_sender, Date.now()],
+      )
+      .catch(() => {});
+  }
   await database.runAsync("DELETE FROM sender_rules WHERE id = ?", [id]);
+}
+
+function extractSenderFromStoredNote(note?: string | null): string | null {
+  if (!note) return null;
+  const match = note.match(/(?:auto-captured from|from:|sender:)\s*([A-Za-z0-9_-]{2,24})/i);
+  if (match && match[1]) {
+    const key = normalizeSenderKey(match[1]);
+    return key.length >= 2 ? key : null;
+  }
+  return null;
+}
+
+function pickDominantOutcome(
+  buckets: Map<string, { count: number; weight: number }>,
+  totalCount: number,
+  totalWeight: number,
+): { value: string; count: number; share: number } | null {
+  if (totalCount < BACKFILL_MIN_OCCURRENCES || totalWeight <= 0) return null;
+  let bestKey: string | null = null;
+  let bestWeight = 0;
+  let bestCount = 0;
+  for (const [k, stats] of buckets.entries()) {
+    if (stats.weight > bestWeight || (stats.weight === bestWeight && stats.count > bestCount)) {
+      bestKey = k;
+      bestWeight = stats.weight;
+      bestCount = stats.count;
+    }
+  }
+  if (!bestKey) return null;
+  const share = bestWeight / totalWeight;
+  if (bestCount < BACKFILL_MIN_OCCURRENCES || share < BACKFILL_MIN_DOMINANCE) {
+    return null;
+  }
+  return { value: bestKey, count: bestCount, share };
+}
+
+export function formatBackfillSummary(summary: HistoryBackfillSummary): string {
+  if (summary.alreadyRan) {
+    return "History learning already completed.";
+  }
+  const created = summary.createdMerchantRules + summary.createdSenderRules;
+  const updated = summary.updatedMerchantRules + summary.updatedSenderRules;
+  const skipParts: string[] = [];
+  if (summary.skippedManual > 0) skipParts.push(`${summary.skippedManual} manual`);
+  if (summary.skippedTombstoned > 0) skipParts.push(`${summary.skippedTombstoned} deleted`);
+  if (summary.skippedLowEvidenceOrConflict > 0) {
+    skipParts.push(`${summary.skippedLowEvidenceOrConflict} low-evidence or conflicting`);
+  }
+  const skippedTotal =
+    summary.skippedManual + summary.skippedTombstoned + summary.skippedLowEvidenceOrConflict;
+  const skipDetail = skipParts.length > 0 ? ` (${skipParts.join(", ")})` : "";
+  return `Learned ${created} new rule${created === 1 ? "" : "s"}, updated ${updated}, unchanged ${summary.unchangedRules}, skipped ${skippedTotal}${skipDetail}.`;
+}
+
+/**
+ * Mines existing stored transactions into `merchant_rules` and `sender_rules` (source='history'),
+ * and optionally seeds widget preset cash amounts & nudge activity hours.
+ * - Runs automatically once after upgrade (guarded by versioned AsyncStorage flag); manual re-run passes `force: true`.
+ * - Thresholds: >=3 occurrences AND >=70% recency-weighted dominant outcome (last 90d weighted 2x).
+ * - Safety: manual rules NEVER modified; deleted rules tombstoned; secret wallets excluded;
+ *   archived wallets teach categories but are NEVER proposed as target wallets.
+ * - Atomicity: all SQLite rule writes execute inside ONE BEGIN IMMEDIATE ... COMMIT transaction;
+ *   the completion flag is persisted ONLY after commit succeeds.
+ */
+export async function runHistoryLearningBackfill(options?: {
+  force?: boolean;
+  now?: Date;
+}): Promise<HistoryBackfillSummary> {
+  const force = Boolean(options?.force);
+  const now = options?.now ?? new Date();
+  const nowMs = now.getTime();
+
+  if (!force) {
+    try {
+      const flagRaw = await AsyncStorage.getItem(HISTORY_BACKFILL_FLAG_KEY);
+      if (flagRaw) {
+        const parsed = JSON.parse(flagRaw);
+        if (Number(parsed?.version ?? 0) >= HISTORY_BACKFILL_VERSION) {
+          return {
+            alreadyRan: true,
+            scannedTransactions: 0,
+            createdMerchantRules: 0,
+            updatedMerchantRules: 0,
+            createdSenderRules: 0,
+            updatedSenderRules: 0,
+            unchangedRules: 0,
+            skippedManual: 0,
+            skippedTombstoned: 0,
+            skippedLowEvidenceOrConflict: 0,
+            seededWidgetAmounts: null,
+            seededNudgeActivityCount: 0,
+          };
+        }
+      }
+    } catch {
+      // Proceed if flag is unreadable
+    }
+  }
+
+  await DatabaseManager.getInstance().init();
+  const database = DatabaseManager.getInstance().getDatabase();
+
+  const [txRows, walletRows, catRows, existingMerchantRows, existingSenderRows, tombstoneRows] =
+    await Promise.all([
+      database.getAllAsync<any>(
+        `SELECT id, amount, type, category_id, account_id, to_account_id, description, date, note
+         FROM transactions
+         WHERE COALESCE(deleted, 0) = 0
+           AND COALESCE(description, '') != 'Balance adjustment'
+           AND LOWER(COALESCE(description, '')) NOT LIKE '%balance adjustment%'
+           AND LOWER(COALESCE(description, '')) NOT LIKE '%reconcil%'`,
+      ),
+      database.getAllAsync<any>("SELECT id, type, is_secret, archived, deleted FROM wallets"),
+      database.getAllAsync<any>("SELECT id, name, deleted FROM categories"),
+      database.getAllAsync<any>("SELECT * FROM merchant_rules"),
+      database.getAllAsync<any>("SELECT * FROM sender_rules"),
+      database.getAllAsync<any>("SELECT rule_type, normalized_key FROM rule_tombstones"),
+    ]);
+
+  const secretWalletIds = new Set<string>();
+  const eligibleTargetWalletIds = new Set<string>();
+  const cashWalletIds = new Set<string>();
+  for (const w of walletRows) {
+    const isSec =
+      Number(w.is_secret) === 1 || String(w.type || "").trim().toLowerCase() === "secret";
+    if (isSec) {
+      secretWalletIds.add(w.id);
+      continue;
+    }
+    const isArch = Number(w.archived) === 1;
+    const isDel = Number(w.deleted) === 1;
+    if (!isArch && !isDel) {
+      eligibleTargetWalletIds.add(w.id);
+      if (String(w.type || "").trim().toLowerCase() === "cash") {
+        cashWalletIds.add(w.id);
+      }
+    }
+  }
+
+  const activeCategoryIds = new Set<string>();
+  const categoryNameNorms = new Set<string>();
+  for (const c of catRows) {
+    if (Number(c.deleted) === 1) continue;
+    activeCategoryIds.add(c.id);
+    const normCat = normalizeMerchantKeyword(c.name || "");
+    if (normCat) categoryNameNorms.add(normCat);
+  }
+
+  const merchantTombstones = new Set<string>();
+  const senderTombstones = new Set<string>();
+  for (const t of tombstoneRows) {
+    if (t.rule_type === "merchant") merchantTombstones.add(t.normalized_key);
+    else if (t.rule_type === "sender") senderTombstones.add(t.normalized_key);
+  }
+
+  const existingMerchantsByKey = new Map<string, any>();
+  for (const r of existingMerchantRows) existingMerchantsByKey.set(r.normalized_keyword, r);
+
+  const existingSendersByKey = new Map<string, any>();
+  for (const r of existingSenderRows) existingSendersByKey.set(r.normalized_sender, r);
+
+  type MerchantAgg = {
+    displayCounts: Map<string, number>;
+    totalCount: number;
+    totalWeight: number;
+    catBuckets: Map<string, { count: number; weight: number }>;
+    walletTotalCount: number;
+    walletTotalWeight: number;
+    walletBuckets: Map<string, { count: number; weight: number }>;
+  };
+
+  type SenderAgg = {
+    totalCount: number;
+    totalWeight: number;
+    walletTotalCount: number;
+    walletTotalWeight: number;
+    walletBuckets: Map<string, { count: number; weight: number }>;
+    catTotalCount: number;
+    catTotalWeight: number;
+    catBuckets: Map<string, { count: number; weight: number }>;
+  };
+
+  const merchantGroups = new Map<string, MerchantAgg>();
+  const senderGroups = new Map<string, SenderAgg>();
+  const cashAmountCounts = new Map<number, number>();
+  const historyTimestampsMs: number[] = [];
+
+  let scannedTransactions = 0;
+
+  for (const tx of txRows) {
+    const accountId = (tx.account_id || "default_cash").trim();
+    const toAccountId = (tx.to_account_id || "").trim();
+    // Strictly exclude ALL secret-wallet transactions (source or destination)
+    if (secretWalletIds.has(accountId) || (toAccountId && secretWalletIds.has(toAccountId))) {
+      continue;
+    }
+
+    scannedTransactions += 1;
+
+    const txTime = new Date(tx.date).getTime();
+    const validTs = Number.isFinite(txTime) ? txTime : nowMs;
+    const isRecent = nowMs - validTs <= RECENCY_WINDOW_MS;
+    const weight = isRecent ? RECENCY_WEIGHT : 1.0;
+
+    if (Number.isFinite(txTime) && txTime <= nowMs) {
+      historyTimestampsMs.push(txTime);
+    }
+
+    // Track frequent cash expense amounts for widget chip seeding
+    if (tx.type === "expense" && cashWalletIds.has(accountId)) {
+      const roundedAmt = Math.round(Number(tx.amount || 0));
+      if (roundedAmt >= 5 && roundedAmt <= 5000) {
+        cashAmountCounts.set(roundedAmt, (cashAmountCounts.get(roundedAmt) || 0) + 1);
+      }
+    }
+
+    const catId = tx.category_id && activeCategoryIds.has(tx.category_id) ? String(tx.category_id) : null;
+    const eligibleWallet = eligibleTargetWalletIds.has(accountId) ? accountId : null;
+
+    // 1. Merchant/description aggregation (income/expense with valid category)
+    if ((tx.type === "expense" || tx.type === "income") && catId && tx.description) {
+      const display = String(tx.description).trim();
+      const norm = normalizeMerchantKeyword(display);
+      if (norm.length >= 2 && !categoryNameNorms.has(norm)) {
+        let agg = merchantGroups.get(norm);
+        if (!agg) {
+          agg = {
+            displayCounts: new Map(),
+            totalCount: 0,
+            totalWeight: 0,
+            catBuckets: new Map(),
+            walletTotalCount: 0,
+            walletTotalWeight: 0,
+            walletBuckets: new Map(),
+          };
+          merchantGroups.set(norm, agg);
+        }
+        agg.displayCounts.set(display, (agg.displayCounts.get(display) || 0) + 1);
+        agg.totalCount += 1;
+        agg.totalWeight += weight;
+
+        const cStat = agg.catBuckets.get(catId) || { count: 0, weight: 0 };
+        cStat.count += 1;
+        cStat.weight += weight;
+        agg.catBuckets.set(catId, cStat);
+
+        if (eligibleWallet) {
+          agg.walletTotalCount += 1;
+          agg.walletTotalWeight += weight;
+          const wStat = agg.walletBuckets.get(eligibleWallet) || { count: 0, weight: 0 };
+          wStat.count += 1;
+          wStat.weight += weight;
+          agg.walletBuckets.set(eligibleWallet, wStat);
+        }
+      }
+    }
+
+    // 2. Sender/source aggregation (wherever sender metadata survives on stored transactions)
+    const senderKey = extractSenderFromStoredNote(tx.note);
+    if (senderKey) {
+      let sAgg = senderGroups.get(senderKey);
+      if (!sAgg) {
+        sAgg = {
+          totalCount: 0,
+          totalWeight: 0,
+          walletTotalCount: 0,
+          walletTotalWeight: 0,
+          walletBuckets: new Map(),
+          catTotalCount: 0,
+          catTotalWeight: 0,
+          catBuckets: new Map(),
+        };
+        senderGroups.set(senderKey, sAgg);
+      }
+      sAgg.totalCount += 1;
+      sAgg.totalWeight += weight;
+
+      if (eligibleWallet) {
+        sAgg.walletTotalCount += 1;
+        sAgg.walletTotalWeight += weight;
+        const wStat = sAgg.walletBuckets.get(eligibleWallet) || { count: 0, weight: 0 };
+        wStat.count += 1;
+        wStat.weight += weight;
+        sAgg.walletBuckets.set(eligibleWallet, wStat);
+      }
+      if (catId) {
+        sAgg.catTotalCount += 1;
+        sAgg.catTotalWeight += weight;
+        const cStat = sAgg.catBuckets.get(catId) || { count: 0, weight: 0 };
+        cStat.count += 1;
+        cStat.weight += weight;
+        sAgg.catBuckets.set(catId, cStat);
+      }
+    }
+  }
+
+  let createdMerchantRules = 0;
+  let updatedMerchantRules = 0;
+  let createdSenderRules = 0;
+  let updatedSenderRules = 0;
+  let unchangedRules = 0;
+  let skippedManual = 0;
+  let skippedTombstoned = 0;
+  let skippedLowEvidenceOrConflict = 0;
+
+  type MerchantWriteOp =
+    | { kind: "insert"; id: string; norm: string; display: string; categoryId: string; walletId: string | null; evidenceCount: number }
+    | { kind: "update"; id: string; display: string; categoryId: string; walletId: string | null; evidenceCount: number };
+  type SenderWriteOp =
+    | { kind: "insert"; id: string; normSender: string; walletId: string | null; categoryId: string | null; evidenceCount: number }
+    | { kind: "update"; id: string; walletId: string | null; categoryId: string | null; evidenceCount: number };
+
+  const merchantOps: MerchantWriteOp[] = [];
+  const senderOps: SenderWriteOp[] = [];
+
+  for (const [norm, agg] of merchantGroups.entries()) {
+    const domCat = pickDominantOutcome(agg.catBuckets, agg.totalCount, agg.totalWeight);
+    if (!domCat) {
+      skippedLowEvidenceOrConflict += 1;
+      continue;
+    }
+
+    if (merchantTombstones.has(norm)) {
+      skippedTombstoned += 1;
+      continue;
+    }
+
+    const existing = existingMerchantsByKey.get(norm);
+    if (existing && existing.source === "manual") {
+      skippedManual += 1;
+      continue;
+    }
+
+    const domWallet = pickDominantOutcome(agg.walletBuckets, agg.walletTotalCount, agg.walletTotalWeight);
+    const walletId = domWallet ? domWallet.value : null;
+
+    // Pick most common clean display string
+    let bestDisplay = norm;
+    let bestDisplayCount = -1;
+    for (const [disp, cnt] of agg.displayCounts.entries()) {
+      if (cnt > bestDisplayCount) {
+        bestDisplay = disp;
+        bestDisplayCount = cnt;
+      }
+    }
+
+    if (existing) {
+      if (
+        existing.source === "history" &&
+        existing.category_id === domCat.value &&
+        (existing.wallet_id || null) === walletId &&
+        Number(existing.evidence_count || 0) === agg.totalCount
+      ) {
+        unchangedRules += 1;
+        continue;
+      }
+      if (existing.source === "learned") {
+        // Keep learned rules intact if identical; update only if history evidence adds clarity
+        if (existing.category_id === domCat.value && (existing.wallet_id || null) === walletId) {
+          unchangedRules += 1;
+          continue;
+        }
+      }
+      merchantOps.push({
+        kind: "update",
+        id: existing.id,
+        display: existing.display_keyword || bestDisplay,
+        categoryId: domCat.value,
+        walletId,
+        evidenceCount: agg.totalCount,
+      });
+      updatedMerchantRules += 1;
+    } else {
+      merchantOps.push({
+        kind: "insert",
+        id: generateId(),
+        norm,
+        display: bestDisplay,
+        categoryId: domCat.value,
+        walletId,
+        evidenceCount: agg.totalCount,
+      });
+      createdMerchantRules += 1;
+    }
+  }
+
+  for (const [normSender, agg] of senderGroups.entries()) {
+    const domWallet = pickDominantOutcome(agg.walletBuckets, agg.walletTotalCount, agg.walletTotalWeight);
+    const domCat = pickDominantOutcome(agg.catBuckets, agg.catTotalCount, agg.catTotalWeight);
+    if (!domWallet && !domCat) {
+      skippedLowEvidenceOrConflict += 1;
+      continue;
+    }
+
+    if (senderTombstones.has(normSender)) {
+      skippedTombstoned += 1;
+      continue;
+    }
+
+    const existing = existingSendersByKey.get(normSender);
+    if (existing && existing.source === "manual") {
+      skippedManual += 1;
+      continue;
+    }
+
+    const walletId = domWallet ? domWallet.value : null;
+    const categoryId = domCat ? domCat.value : null;
+
+    if (existing) {
+      if (
+        existing.source === "history" &&
+        (existing.wallet_id || null) === walletId &&
+        (existing.default_category_id || null) === categoryId &&
+        Number(existing.evidence_count || 0) === agg.totalCount
+      ) {
+        unchangedRules += 1;
+        continue;
+      }
+      senderOps.push({
+        kind: "update",
+        id: existing.id,
+        walletId,
+        categoryId,
+        evidenceCount: agg.totalCount,
+      });
+      updatedSenderRules += 1;
+    } else {
+      senderOps.push({
+        kind: "insert",
+        id: generateId(),
+        normSender,
+        walletId,
+        categoryId,
+        evidenceCount: agg.totalCount,
+      });
+      createdSenderRules += 1;
+    }
+  }
+
+  // Execute ALL rule writes inside ONE atomic SQLite transaction (all-or-none on crash)
+  await database.execAsync("BEGIN IMMEDIATE;");
+  try {
+    for (const op of merchantOps) {
+      if (op.kind === "insert") {
+        await database.runAsync(
+          `INSERT INTO merchant_rules
+            (id, normalized_keyword, display_keyword, category_id, wallet_id, hit_count, evidence_count, last_used, source)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'history')`,
+          [op.id, op.norm, op.display, op.categoryId, op.walletId, op.evidenceCount, op.evidenceCount, nowMs],
+        );
+      } else {
+        await database.runAsync(
+          `UPDATE merchant_rules
+           SET display_keyword = ?, category_id = ?, wallet_id = ?, hit_count = ?, evidence_count = ?, last_used = ?, source = 'history'
+           WHERE id = ?`,
+          [op.display, op.categoryId, op.walletId, op.evidenceCount, op.evidenceCount, nowMs, op.id],
+        );
+      }
+    }
+
+    for (const op of senderOps) {
+      if (op.kind === "insert") {
+        await database.runAsync(
+          `INSERT INTO sender_rules
+            (id, normalized_sender, wallet_id, default_category_id, hit_count, evidence_count, source, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'history', ?)`,
+          [op.id, op.normSender, op.walletId, op.categoryId, op.evidenceCount, op.evidenceCount, nowMs],
+        );
+      } else {
+        await database.runAsync(
+          `UPDATE sender_rules
+           SET wallet_id = ?, default_category_id = ?, hit_count = ?, evidence_count = ?, source = 'history', updated_at = ?
+           WHERE id = ?`,
+          [op.walletId, op.categoryId, op.evidenceCount, op.evidenceCount, nowMs, op.id],
+        );
+      }
+    }
+
+    await database.execAsync("COMMIT;");
+  } catch (txErr) {
+    await database.execAsync("ROLLBACK;").catch(() => {});
+    throw txErr;
+  }
+
+  // Seed widget preset cash amounts (only when no real widget usage exists yet)
+  let seededWidgetAmounts: number[] | null = null;
+  try {
+    const widgetUsage = (await database.getFirstAsync(
+      "SELECT COUNT(*) AS cnt FROM capture_dedupe WHERE source = 'widget'",
+    )) as { cnt?: number } | null;
+    if (Number(widgetUsage?.cnt ?? 0) === 0 && cashAmountCounts.size >= 3) {
+      const topAmounts = Array.from(cashAmountCounts.entries())
+        .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+        .slice(0, 3)
+        .map(([amt]) => amt)
+        .sort((a, b) => a - b);
+      seededWidgetAmounts = topAmounts;
+      await AsyncStorage.setItem(WIDGET_SEEDED_AMOUNTS_KEY, JSON.stringify(topAmounts));
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // Seed nudge active-hour timestamps from transaction creation hours (only if sparse & no manual windows)
+  let seededNudgeActivityCount = 0;
+  try {
+    const [nudgeSettings, nudgeState] = await Promise.all([
+      loadSmartNudgeSettings(),
+      loadNudgeRuntimeState(),
+    ]);
+    const hasManualWindows = Array.isArray(nudgeSettings.customWindows) && nudgeSettings.customWindows.length > 0;
+    if (!hasManualWindows && nudgeState.activityTimestampsMs.length < 10 && historyTimestampsMs.length > 0) {
+      // Shift historical hours onto recent 28-day window timestamps while preserving hour-of-day distribution
+      const seededTs = historyTimestampsMs.slice(-100).map((ts, idx) => {
+        const d = new Date(ts);
+        const target = new Date(nowMs - ((idx % 20) + 1) * 86_400_000);
+        target.setHours(d.getHours(), d.getMinutes(), 0, 0);
+        return target.getTime();
+      });
+      nudgeState.activityTimestampsMs = [...nudgeState.activityTimestampsMs, ...seededTs].slice(-400);
+      await saveNudgeRuntimeState(nudgeState);
+      seededNudgeActivityCount = seededTs.length;
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // Set versioned completion flag ONLY AFTER SQLite transaction committed cleanly
+  await AsyncStorage.setItem(
+    HISTORY_BACKFILL_FLAG_KEY,
+    JSON.stringify({ version: HISTORY_BACKFILL_VERSION, completedAt: nowMs }),
+  );
+
+  return {
+    alreadyRan: false,
+    scannedTransactions,
+    createdMerchantRules,
+    updatedMerchantRules,
+    createdSenderRules,
+    updatedSenderRules,
+    unchangedRules,
+    skippedManual,
+    skippedTombstoned,
+    skippedLowEvidenceOrConflict,
+    seededWidgetAmounts,
+    seededNudgeActivityCount,
+  };
 }
 
 /**
