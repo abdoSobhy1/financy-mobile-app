@@ -250,22 +250,27 @@ export class BudgetRepository {
 
     const database = this.db.getDatabase();
 
-    // Calculate total spent in this budget for the specified period
+    // Calculate total spent in this budget for the specified period (integer minor units, secret & archived wallets excluded)
     const spentResult = (await database.getFirstAsync(
       `
-      SELECT COALESCE(SUM(amount), 0) as spent
+      SELECT COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) as spent_minor
       FROM transactions 
       WHERE COALESCE(deleted, 0) = 0
-        AND description != 'Balance adjustment'
+        AND COALESCE(description, '') != 'Balance adjustment'
+        AND LOWER(COALESCE(description, '')) NOT LIKE '%balance adjustment%'
+        AND LOWER(COALESCE(description, '')) NOT LIKE '%reconcil%'
+        AND COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') NOT IN (
+          SELECT id FROM wallets WHERE COALESCE(deleted, 0) = 0 AND (is_secret = 1 OR archived = 1)
+        )
         AND (budget_id = ? OR (? IS NOT NULL AND category_id = ?))
         AND type = 'expense'
         AND date >= ? AND date <= ?
     `,
       [id, budget.categoryId || null, budget.categoryId || null, startDate, endDate]
-    )) as { spent: number } | null;
+    )) as { spent_minor: number } | null;
 
-    const spent = spentResult?.spent || 0;
-    const remaining = Math.max(0, budget.amount - spent);
+    const spent = Number(`${Math.round(Number(spentResult?.spent_minor || 0))}e-2`);
+    const remaining = Math.max(0, Number(`${Math.round(budget.amount * 100 - Math.round(Number(spentResult?.spent_minor || 0)))}e-2`));
     const percentageUsed = budget.amount > 0 ? (spent / budget.amount) * 100 : 0;
 
     return {

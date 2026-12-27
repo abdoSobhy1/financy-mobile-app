@@ -10,7 +10,8 @@ import {
   sumMoney,
 } from "../../../shared/utils";
 import { walletService } from "../services/walletService";
-import { fetchTransactions } from "../../transactions/store/transactionsSlice";
+import { invalidateTransactions } from "../../transactions/store/transactionsSlice";
+import { db } from "../../../infrastructure/database/repositories";
 
 import { useToast } from "../../../shared/ui";
 import type { WalletEditorFormValues } from "../components/WalletEditorModal";
@@ -23,8 +24,8 @@ export function useWalletManagementScreen() {
   const dispatch = useDispatch<AppDispatch>();
   const { showSuccess, showError, showInfo } = useToast();
 
-  const transactions = useSelector(
-    (state: RootState) => state.transactions.items,
+  const dataVersion = useSelector(
+    (state: RootState) => state.transactions.dataVersion,
   );
 
   const [wallets, setWallets] = useState<WalletAccount[]>([]);
@@ -49,12 +50,10 @@ export function useWalletManagementScreen() {
   const loadWallets = useCallback(async () => {
     try {
       const list = await walletService.getWallets({ includeArchived: true });
-      const allTx = Object.values(transactions).filter((t) => !t.deleted);
+      const balances = await db.transactions.getWalletBalancesSql(list);
 
       setWallets(list);
-      setWalletBalances(
-        walletService.calculateWalletBalances(list, allTx),
-      );
+      setWalletBalances(balances);
       const activeList = list.filter((w) => !w.archived);
       if (activeList.length >= 2) {
         setFromWalletId((prev) => prev || activeList[0].id);
@@ -63,16 +62,15 @@ export function useWalletManagementScreen() {
     } catch (e) {
       console.warn("Failed to load wallets:", e);
     }
-  }, [transactions]);
+  }, []);
 
   useEffect(() => {
-    dispatch(fetchTransactions());
     loadWallets();
-  }, [dispatch, loadWallets]);
+  }, [loadWallets, dataVersion]);
 
   const totalNetWorth = useMemo(() => {
     return sumMoney(
-      wallets.filter((w) => !walletService.isSecretWallet(w)),
+      wallets.filter((w) => !walletService.isSecretWallet(w) && !w.archived),
       (w) => walletBalances[w.id] || 0,
     );
   }, [wallets, walletBalances]);
@@ -127,7 +125,7 @@ export function useWalletManagementScreen() {
             date: new Date().toISOString(),
             updatedAt: Date.now(),
           });
-          await dispatch(fetchTransactions());
+          dispatch(invalidateTransactions());
         }
 
         await walletService.updateWallet(editingWallet.id, {
@@ -150,7 +148,7 @@ export function useWalletManagementScreen() {
           initialBalance: initBal,
           isSecret: values.isSecret,
         });
-        await dispatch(fetchTransactions());
+        dispatch(invalidateTransactions());
         await loadWallets();
         setShowEditorModal(false);
         showSuccess(`Created "${values.name.trim()}"`);
@@ -257,7 +255,7 @@ export function useWalletManagementScreen() {
       );
       const { db } = require("../../../infrastructure/database/repositories");
       await db.wallets.hardDeleteWallet(walletToMove.id);
-      await dispatch(fetchTransactions());
+      dispatch(invalidateTransactions());
       await loadWallets();
       setShowMoveModal(false);
       showSuccess(

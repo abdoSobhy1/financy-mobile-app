@@ -6,26 +6,28 @@ import {
   subtractMoney,
   sumMoney,
 } from "../../../shared/utils";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { useDispatch, useSelector } from "react-redux";
 import { useNavigation, useRoute, RouteProp } from "@react-navigation/native";
 import { StackNavigationProp } from "@react-navigation/stack";
 import { RootState, AppDispatch } from "../../../app/store";
 import { startOfWeek, endOfWeek } from "date-fns";
-import { BudgetStackParamList } from "../../../shared/types";
+import { BudgetStackParamList, Transaction } from "../../../shared/types";
+import { db } from "../../../infrastructure/database/repositories";
 
 export function useBudgetDetailsScreen() {
-
   const route = useRoute<RouteProp<BudgetStackParamList, "BudgetDetails">>();
   const navigation = useNavigation<StackNavigationProp<BudgetStackParamList, "BudgetDetails">>();
   const dispatch = useDispatch<AppDispatch>();
 
   const { budgetId } = route.params;
   const budget = useSelector((state: RootState) => state.budgets.items[budgetId]);
-  const transactions = useSelector((state: RootState) => state.transactions.items);
+  const dataVersion = useSelector((state: RootState) => state.transactions.dataVersion);
   const categoriesMap = useSelector((state: RootState) => state.categories.items);
   const settingsData = useSelector((state: RootState) => state.settings.data);
+
+  const [budgetTransactions, setBudgetTransactions] = useState<Transaction[]>([]);
 
   const periodRange = useMemo(() => {
     if (budget?.period === "weekly") {
@@ -38,28 +40,41 @@ export function useBudgetDetailsScreen() {
     return getDateRangeForBillingPeriod(startDay);
   }, [budget?.period, settingsData?.billingPeriodStartDay]);
 
-  const budgetTransactions = useMemo(() => {
-    if (!budget) return [];
-    const startMs = periodRange.start.getTime();
-    const endMs = periodRange.end.getTime();
-    return Object.values(transactions)
-      .filter((tx) => {
-        if (tx.deleted || tx.type !== "expense") return false;
-        const txMs = new Date(tx.date).getTime();
-        if (txMs < startMs || txMs > endMs) return false;
-        if (tx.budgetId === budgetId) return true;
-        if (budget.categoryId && tx.categoryId === budget.categoryId) return true;
-        return false;
+  useEffect(() => {
+    let active = true;
+    if (!budget) {
+      setBudgetTransactions([]);
+      return;
+    }
+    db.transactions
+      .getTransactionsForBudgetPeriod(
+        budgetId,
+        budget.categoryId,
+        periodRange.start.toISOString(),
+        periodRange.end.toISOString(),
+      )
+      .then((rows) => {
+        if (active) setBudgetTransactions(rows);
       })
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [transactions, budget, budgetId, periodRange]);
+      .catch(() => {
+        if (active) setBudgetTransactions([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [budget, budgetId, periodRange, dataVersion]);
+
   const spent = sumMoney(budgetTransactions, (tx) => tx.amount);
   const remaining = subtractMoney(budget?.amount ?? 0, spent);
   const progressPercentage = percentage(spent, budget?.amount ?? 0);
   const isOver = spent > (budget?.amount ?? 0);
-  const daysLeft = Math.max(1, Math.ceil((periodRange.end.getTime() - Date.now()) / (1000 * 60 * 60 * 24)));
+  const daysLeft = Math.max(
+    1,
+    Math.ceil((periodRange.end.getTime() - Date.now()) / (1000 * 60 * 60 * 24)),
+  );
   const safeDaily = Math.max(0, remaining / daysLeft);
   const category = budget?.categoryId ? categoriesMap[budget.categoryId] : null;
+
   const handleDelete = () => {
     if (!budget) return;
     Alert.alert(
@@ -75,10 +90,26 @@ export function useBudgetDetailsScreen() {
             navigation.goBack();
           },
         },
-      ]
+      ],
     );
   };
-  return { navigation, budgetId, budget, categoriesMap, periodRange, budgetTransactions, spent, remaining, progressPercentage, isOver, daysLeft, safeDaily, category, handleDelete };
+
+  return {
+    navigation,
+    budgetId,
+    budget,
+    categoriesMap,
+    periodRange,
+    budgetTransactions,
+    spent,
+    remaining,
+    progressPercentage,
+    isOver,
+    daysLeft,
+    safeDaily,
+    category,
+    handleDelete,
+  };
 }
 
 export type BudgetDetailsScreenController = ReturnType<typeof useBudgetDetailsScreen>;

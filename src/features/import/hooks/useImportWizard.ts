@@ -5,7 +5,7 @@ import { useDispatch } from "react-redux";
 import { useNavigation } from "@react-navigation/native";
 import * as DocumentPicker from "expo-document-picker";
 import { AppDispatch } from "../../../app/store";
-import { fetchTransactions } from "../../transactions/store/transactionsSlice";
+import { invalidateTransactions } from "../../transactions/store/transactionsSlice";
 import { fetchCategories } from "../../categories/store/categoriesSlice";
 import { fetchBudgets } from "../../budgets/store/budgetsSlice";
 import { walletService } from "../../wallets/services/walletService";
@@ -62,9 +62,9 @@ export function useImportWizard({ visible, onClose, onSuccess, fullScreen = fals
     (result: ImportResult) => {
       setImportResult(result);
       setCurrentStep("results");
-      dispatch(fetchTransactions());
-      dispatch(fetchCategories());
-      dispatch(fetchBudgets());
+      dispatch(invalidateTransactions());
+      dispatch(fetchCategories({ force: true }));
+      dispatch(fetchBudgets({ force: true }));
       walletService.clearCache();
       walletService.refreshCache();
       onSuccess?.(result);

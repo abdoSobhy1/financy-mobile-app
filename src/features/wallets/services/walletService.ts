@@ -340,8 +340,11 @@ export const walletService = {
       minorBalances[w.id] = periodOnly ? 0 : toMinorUnits(w.initialBalance);
     }
 
-    // Default cash wallet fallback for missing or unknown account IDs
+    // Default cash wallet fallback ONLY for transactions with missing/empty accountId.
+    // Transactions explicitly pointing at archived or unknown wallet IDs must NEVER
+    // silently re-attribute to Cash.
     const cashWallet =
+      wallets.find((w) => w.type === "cash" && !this.isSecretWallet(w) && !w.archived) ||
       wallets.find((w) => w.type === "cash" && !this.isSecretWallet(w)) ||
       wallets.find((w) => w.type === "cash") ||
       wallets.find((w) => w.id === "default_cash") ||
@@ -352,11 +355,12 @@ export const walletService = {
       minorBalances[fallbackCashWalletId] = 0;
     }
 
-    const resolveWalletId = (accountId?: string, _txId?: string): string => {
-      if (accountId && minorBalances[accountId] !== undefined) {
-        return accountId;
+    const resolveWalletId = (accountId?: string): string => {
+      const trimmed = typeof accountId === "string" ? accountId.trim() : "";
+      if (!trimmed) {
+        return fallbackCashWalletId;
       }
-      return fallbackCashWalletId;
+      return trimmed;
     };
 
     for (const tx of transactions) {
@@ -364,32 +368,25 @@ export const walletService = {
       const amountMinor = toMinorUnits(tx.amount);
 
       if (tx.type === "transfer") {
-        const fromWalletId = resolveWalletId(tx.accountId, tx.id);
-        const toWalletId = resolveWalletId(tx.toAccountId, tx.id);
+        const fromWalletId = resolveWalletId(tx.accountId);
+        const toWalletId = resolveWalletId(tx.toAccountId);
 
-        if (minorBalances[fromWalletId] === undefined) {
-          minorBalances[fromWalletId] = 0;
+        if (minorBalances[fromWalletId] !== undefined) {
+          minorBalances[fromWalletId] -= amountMinor;
         }
-        minorBalances[fromWalletId] -= amountMinor;
-
-        if (minorBalances[toWalletId] === undefined) {
-          minorBalances[toWalletId] = 0;
+        if (minorBalances[toWalletId] !== undefined) {
+          minorBalances[toWalletId] += amountMinor;
         }
-        minorBalances[toWalletId] += amountMinor;
       } else if (tx.type === "income") {
-        const walletId = resolveWalletId(tx.accountId, tx.id);
-
-        if (minorBalances[walletId] === undefined) {
-          minorBalances[walletId] = 0;
+        const walletId = resolveWalletId(tx.accountId);
+        if (minorBalances[walletId] !== undefined) {
+          minorBalances[walletId] += amountMinor;
         }
-        minorBalances[walletId] += amountMinor;
       } else if (tx.type === "expense" || tx.type === "debt") {
-        const walletId = resolveWalletId(tx.accountId, tx.id);
-
-        if (minorBalances[walletId] === undefined) {
-          minorBalances[walletId] = 0;
+        const walletId = resolveWalletId(tx.accountId);
+        if (minorBalances[walletId] !== undefined) {
+          minorBalances[walletId] -= amountMinor;
         }
-        minorBalances[walletId] -= amountMinor;
       }
     }
 

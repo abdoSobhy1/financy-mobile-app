@@ -7,7 +7,7 @@ import { useNavigation, useRoute, RouteProp } from "@react-navigation/native";
 import { StackNavigationProp } from "@react-navigation/stack";
 
 import { RootState, AppDispatch } from "../../../app/store";
-import { addTransaction, fetchTransactions, updateTransaction } from "../store/transactionsSlice";
+import { addTransaction, invalidateTransactions, updateTransaction } from "../store/transactionsSlice";
 import { fetchCategories, addCategory } from "../../categories/store/categoriesSlice";
 import { fetchBudgets } from "../../budgets/store/budgetsSlice";
 import { TransactionFormData, TransactionStackParamList, TransactionType, WalletAccount } from "../../../shared/types";
@@ -404,7 +404,7 @@ export function useAddTransactionScreen() {
           note: note.trim() || undefined,
           date,
         });
-        await dispatch(fetchTransactions()).unwrap();
+        dispatch(invalidateTransactions());
         markAsSaved();
         showSuccess("Transfer recorded");
         navigation.goBack();

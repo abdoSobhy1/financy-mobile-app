@@ -31,7 +31,7 @@ import { useToast } from "../../../shared/ui";
 import {
   addTransaction,
   deleteTransaction,
-  fetchTransactions,
+  invalidateTransactions,
   updateTransaction,
 } from "../../transactions/store/transactionsSlice";
 import { walletService } from "../../wallets/services/walletService";
@@ -658,7 +658,7 @@ export const LiveVoiceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               date: parseLocalDateForTx(proposal.date, proposal.time),
             },
           );
-          await dispatch(fetchTransactions()).unwrap();
+          dispatch(invalidateTransactions());
           showSuccess("Transfer recorded");
         } else {
           const fallbackCategory = categories.find(

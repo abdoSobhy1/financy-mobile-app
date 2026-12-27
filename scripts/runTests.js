@@ -208,8 +208,10 @@ if (process.argv.includes("--login-sync-test")) {
   require("../tests/unit/cloudRestoreBatches.test.ts");
 } else if (process.argv.includes("--toast-lifecycle-test")) {
   require("../tests/unit/toastLifecycle.test.ts");
+} else if (process.argv.includes("--sqlite-perf-test")) {
+  require("../tests/unit/sqlitePerformanceAndPagination.test.ts");
 } else {
-for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test"]) {
+for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test"]) {
   const regression = require("node:child_process").spawnSync(
     process.execPath, [__filename, flag], { stdio: "inherit" },
   );
@@ -230,4 +232,5 @@ require("../tests/unit/toastHosts.test.ts");
 require("../tests/unit/importExportDataAlignment.test.ts");
 require("../tests/unit/budgetAlertsDailyGate.test.ts");
 require("../tests/unit/accentGlowTokens.test.ts");
+require("../tests/unit/transactionRowMemo.test.ts");
 }

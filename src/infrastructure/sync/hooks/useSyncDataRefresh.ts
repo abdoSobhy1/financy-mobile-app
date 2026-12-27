@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useDispatch } from "react-redux";
 import { AppDispatch } from "../../../app/store";
 import { fetchBudgets } from "../../../features/budgets/store/budgetsSlice";
-import { fetchTransactions } from "../../../features/transactions/store/transactionsSlice";
+import { invalidateTransactions } from "../../../features/transactions/store/transactionsSlice";
 import { fetchCategories } from "../../../features/categories/store/categoriesSlice";
 import { fetchDebts } from "../../../features/debts/store/debtsSlice";
 import { fetchSettings } from "../../../features/settings/store/settingsSlice";
@@ -25,20 +25,20 @@ export const useSyncDataRefresh = () => {
         // Refresh the appropriate Redux slice based on collection
         switch (collectionName) {
           case "budgets":
-            const budgets = await dispatch(fetchBudgets()).unwrap();
+            await dispatch(fetchBudgets({ force: true })).unwrap();
             break;
           case "transactions":
-            await dispatch(fetchTransactions()).unwrap();
+            dispatch(invalidateTransactions());
             break;
           case "categories":
-            await dispatch(fetchCategories()).unwrap();
+            await dispatch(fetchCategories({ force: true })).unwrap();
             break;
           // bills collection removed
           case "debts":
             await dispatch(fetchDebts()).unwrap();
             break;
           case "settings":
-            await dispatch(fetchSettings()).unwrap();
+            await dispatch(fetchSettings({ force: true })).unwrap();
             break;
           case "wallets": {
             const { walletService } = require("../../../features/wallets/services/walletService");

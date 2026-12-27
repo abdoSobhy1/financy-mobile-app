@@ -26,7 +26,7 @@ import { addCategory } from "../../categories/store/categoriesSlice";
 import {
   addTransaction,
   deleteTransaction,
-  fetchTransactions,
+  invalidateTransactions,
   updateTransaction,
 } from "../../transactions/store/transactionsSlice";
 import type { VoiceEntryEditData } from "../../voice/components/VoiceEntryEditorModal";
@@ -1526,7 +1526,7 @@ export function useAiChatScreen() {
         }
 
         if (didTransfer) {
-          await dispatch(fetchTransactions()).unwrap().catch(() => {});
+          dispatch(invalidateTransactions());
         }
         walletService
           .refreshCache()

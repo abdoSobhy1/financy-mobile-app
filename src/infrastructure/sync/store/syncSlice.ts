@@ -5,7 +5,7 @@ import {
   offlineFirstSync,
   syncConflictsOnly as syncConflictsOnlyService,
 } from "../OfflineFirstSync";
-import { fetchTransactions } from "../../../features/transactions/store/transactionsSlice";
+import { invalidateTransactions } from "../../../features/transactions/store/transactionsSlice";
 import { fetchBudgets } from "../../../features/budgets/store/budgetsSlice";
 import { fetchCategories } from "../../../features/categories/store/categoriesSlice";
 import { fetchDebts } from "../../../features/debts/store/debtsSlice";
@@ -32,12 +32,12 @@ export const syncWithFirebase = createAsyncThunk(
       const result = await offlineFirstSync.syncWithFirebase(true);
 
       // Refresh all Redux slices so the UI updates immediately with restored cloud data
+      dispatch(invalidateTransactions());
       await Promise.all([
-        dispatch(fetchCategories()),
-        dispatch(fetchBudgets()),
-        dispatch(fetchTransactions()),
+        dispatch(fetchCategories({ force: true })),
+        dispatch(fetchBudgets({ force: true })),
         dispatch(fetchDebts()),
-        dispatch(fetchSettings()),
+        dispatch(fetchSettings({ force: true })),
       ]);
 
       const now = Date.now();

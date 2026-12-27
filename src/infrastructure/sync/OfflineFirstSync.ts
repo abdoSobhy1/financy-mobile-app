@@ -382,6 +382,7 @@ class OfflineFirstSync {
     this.retryTimeout = setTimeout(() => {
       this.attemptSync();
     }, retryDelay);
+    (this.retryTimeout as any)?.unref?.();
   }
 
   /**

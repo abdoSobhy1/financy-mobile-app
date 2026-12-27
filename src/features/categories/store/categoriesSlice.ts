@@ -3,11 +3,29 @@ import { Category, CategoryFormData } from "../../../shared/types";
 import { db } from "../../../infrastructure/database/repositories";
 import { signIn, signUp, signInAsGuest, signOut } from "../../auth/store/authSlice";
 
+const CATEGORIES_STALE_MS = 30_000;
+
 // Async thunks for database operations
-export const fetchCategories = createAsyncThunk(
+export const fetchCategories = createAsyncThunk<Category[], { force?: boolean } | undefined>(
   "categories/fetchCategories",
   async () => {
     return await db.categories.getAllCategories();
+  },
+  {
+    condition: (arg, { getState }) => {
+      if (arg?.force) return true;
+      const state = (getState() as any)?.categories as CategoriesState | undefined;
+      if (!state) return true;
+      if (state.loading) return false;
+      if (
+        state.ids.length > 0 &&
+        state.lastFetchedAt !== null &&
+        Date.now() - state.lastFetchedAt < CATEGORIES_STALE_MS
+      ) {
+        return false;
+      }
+      return true;
+    },
   },
 );
 
@@ -114,6 +132,7 @@ interface CategoriesState {
   }>;
   loading: boolean;
   error: string | null;
+  lastFetchedAt: number | null;
 }
 
 const initialState: CategoriesState = {
@@ -125,6 +144,7 @@ const initialState: CategoriesState = {
   topSpendingCategories: [],
   loading: false,
   error: null,
+  lastFetchedAt: null,
 };
 
 const categoriesSlice = createSlice({
@@ -150,6 +170,7 @@ const categoriesSlice = createSlice({
       })
       .addCase(fetchCategories.fulfilled, (state, action) => {
         state.loading = false;
+        state.lastFetchedAt = Date.now();
         state.items = {};
         state.ids = [];
         state.incomeCategories = [];

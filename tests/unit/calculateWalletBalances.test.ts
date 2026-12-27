@@ -232,7 +232,7 @@ const wallets: WalletAccount[] = [
   console.log("✓ Test 7: Secret wallet transactions passed");
 }
 
-// Test 8: Unknown accountId falls back to cash wallet
+// Test 8: Unknown/archived accountId NEVER silently re-attributes to Cash; missing accountId defaults to Cash
 {
   const txs: Transaction[] = [
     {
@@ -245,12 +245,21 @@ const wallets: WalletAccount[] = [
       createdAt: "2025-01-15T00:00:00.000Z",
       updatedAt: 12345,
     },
+    {
+      id: "tx_11b",
+      amount: 15,
+      type: "expense",
+      description: "Legacy expense with empty accountId",
+      date: "2025-01-15T00:00:00.000Z",
+      createdAt: "2025-01-15T00:00:00.000Z",
+      updatedAt: 12346,
+    },
   ];
   const balances = walletService.calculateWalletBalances(wallets, txs);
-  // cash_1: 100 - 80 = 20 (cleanly falls back to cash wallet!)
-  assertStrictEqual(balances["cash_1"], 20);
+  // cash_1: 100 - 15 = 85 (tx_11 targeting non_existent_wallet does NOT corrupt cash_1!)
+  assertStrictEqual(balances["cash_1"], 85);
   assertStrictEqual(balances["unassigned"], undefined);
-  console.log("✓ Test 8: Unknown accountId falls back to cash wallet passed");
+  console.log("✓ Test 8: Unknown/archived accountId does not corrupt cash wallet passed");
 }
 
 // Test 9: Secret wallet helper functions (isSecretWallet, isSecretTransaction, isSecretTransactionExcluded, getVisibleWallets)

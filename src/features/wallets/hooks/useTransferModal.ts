@@ -6,7 +6,7 @@ import { WalletAccount } from "../../../shared/types";
 
 import { useToast } from "../../../shared/ui";
 import { AppDispatch } from "../../../app/store";
-import { fetchTransactions } from "../../transactions/store/transactionsSlice";
+import { invalidateTransactions } from "../../transactions/store/transactionsSlice";
 import { walletService } from "../services/walletService";
 import { parseMoneyInput } from "../../../shared/utils";
 import { useUnsavedChanges } from "../../../shared/hooks";
@@ -102,7 +102,7 @@ export function useTransferModal({
 
     try {
       await walletService.transferBetweenWallets(fromWalletId, toWalletId, amt);
-      await dispatch(fetchTransactions());
+      dispatch(invalidateTransactions());
 
       showSuccess("Transfer completed successfully");
       await onSuccess?.(fromWalletId, toWalletId, amt);

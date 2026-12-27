@@ -1,18 +1,169 @@
 import { DatabaseManager } from "../../../infrastructure/database";
-import { Transaction, TransactionFilters } from "../../../shared/types";
+import { Transaction, TransactionFilters, TransactionType, WalletAccount } from "../../../shared/types";
 import {
   TransactionTable,
   transformTransaction,
   toTransactionTable,
 } from "../../../infrastructure/database/models";
-import { generateId } from "../../../shared/utils";
-import { CategoryRepository } from "../../categories/repositories/categoriesRepository";
+import { fromMinorUnits, generateId, subtractMoney, toMinorUnits } from "../../../shared/utils";
 import { offlineFirstSync } from "../../../infrastructure/sync/OfflineFirstSync";
 import { SyncService } from "../../../infrastructure/sync/syncService";
 import {
   validateTransactionData,
   cleanTransactionData,
 } from "../../../shared/utils/validation";
+
+const SECRET_WALLET_SUBQUERY =
+  "SELECT id FROM wallets WHERE COALESCE(deleted, 0) = 0 AND is_secret = 1";
+const ARCHIVED_WALLET_SUBQUERY =
+  "SELECT id FROM wallets WHERE COALESCE(deleted, 0) = 0 AND archived = 1";
+const HIDDEN_PUBLIC_WALLET_SUBQUERY =
+  "SELECT id FROM wallets WHERE COALESCE(deleted, 0) = 0 AND (is_secret = 1 OR archived = 1)";
+
+const PUBLIC_TX_WALLET_CLAUSE = `
+  COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') NOT IN (${HIDDEN_PUBLIC_WALLET_SUBQUERY})
+  AND (to_account_id IS NULL OR TRIM(to_account_id) = '' OR to_account_id NOT IN (${SECRET_WALLET_SUBQUERY}))
+`;
+
+const NOT_ADJUSTMENT_CLAUSE = `
+  COALESCE(description, '') != 'Balance adjustment'
+  AND LOWER(COALESCE(description, '')) NOT LIKE '%balance adjustment%'
+  AND LOWER(COALESCE(description, '')) NOT LIKE '%reconcil%'
+`;
+
+export interface TransactionPageQuery {
+  limit?: number;
+  offset?: number;
+  cursor?: { date: string; id: string } | null;
+  dateRange?: { start: string; end: string };
+  type?: TransactionType;
+  categoryIds?: string[];
+  budgetIds?: string[];
+  walletIds?: string[];
+  searchQuery?: string;
+  excludeSecretWallets?: boolean;
+  excludeArchivedWallets?: boolean;
+  includeNetTotal?: boolean;
+}
+
+export interface TransactionPageResult {
+  items: Transaction[];
+  hasMore: boolean;
+  nextCursor: { date: string; id: string } | null;
+  totalCount?: number;
+  filteredNetTotal?: number;
+}
+
+export interface DashboardSqlAggregates {
+  todayExpenses: number;
+  totalIncome: number;
+  totalExpenses: number;
+  budgetedExpenses: number;
+  balance: number;
+  prevIncome: number;
+  prevExpenses: number;
+  previousBalance: number;
+  balanceChangePct: number;
+  walletBalances: Record<string, number>;
+  budgetSpentById: Record<string, number>;
+  balanceHistory: number[];
+  recentTransactions: Transaction[];
+  topCategoryIds: Array<{ categoryId: string; score: number; txCount: number }>;
+}
+
+export interface AnalysisSqlAggregates {
+  totalIncome: number;
+  totalExpenses: number;
+  balance: number;
+  transactionCount: number;
+  categoryTotals: Array<{
+    categoryId: string;
+    type: string;
+    amount: number;
+    count: number;
+  }>;
+  monthlyTrends: Array<{
+    ym: string;
+    income: number;
+    expenses: number;
+    balance: number;
+  }>;
+  budgetSpent: Record<string, number>;
+}
+
+function buildPageWhereClause(query: TransactionPageQuery): {
+  whereSql: string;
+  params: any[];
+} {
+  const clauses: string[] = ["COALESCE(deleted, 0) = 0"];
+  const params: any[] = [];
+
+  if (query.dateRange) {
+    clauses.push("date >= ? AND date <= ?");
+    params.push(query.dateRange.start, query.dateRange.end);
+  }
+
+  if (query.type) {
+    clauses.push("type = ?");
+    params.push(query.type);
+  }
+
+  if (query.categoryIds && query.categoryIds.length > 0) {
+    const placeholders = query.categoryIds.map(() => "?").join(", ");
+    clauses.push(`category_id IN (${placeholders})`);
+    params.push(...query.categoryIds);
+  }
+
+  if (query.budgetIds && query.budgetIds.length > 0) {
+    const wantsUnbudgeted = query.budgetIds.includes("unbudgeted");
+    const realIds = query.budgetIds.filter((id) => id !== "unbudgeted");
+    const budgetParts: string[] = [];
+    if (wantsUnbudgeted) {
+      budgetParts.push("(budget_id IS NULL OR TRIM(budget_id) = '')");
+    }
+    if (realIds.length > 0) {
+      const placeholders = realIds.map(() => "?").join(", ");
+      budgetParts.push(`budget_id IN (${placeholders})`);
+      params.push(...realIds);
+    }
+    if (budgetParts.length > 0) {
+      clauses.push(`(${budgetParts.join(" OR ")})`);
+    }
+  }
+
+  if (query.walletIds && query.walletIds.length > 0) {
+    const placeholders = query.walletIds.map(() => "?").join(", ");
+    clauses.push(
+      `(COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') IN (${placeholders}) OR to_account_id IN (${placeholders}))`,
+    );
+    params.push(...query.walletIds, ...query.walletIds);
+  } else {
+    if (query.excludeSecretWallets) {
+      clauses.push(
+        `COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') NOT IN (${SECRET_WALLET_SUBQUERY})`,
+      );
+      clauses.push(
+        `(to_account_id IS NULL OR TRIM(to_account_id) = '' OR to_account_id NOT IN (${SECRET_WALLET_SUBQUERY}))`,
+      );
+    }
+    if (query.excludeArchivedWallets) {
+      clauses.push(
+        `COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') NOT IN (${ARCHIVED_WALLET_SUBQUERY})`,
+      );
+    }
+  }
+
+  const trimmedSearch = (query.searchQuery || "").trim();
+  if (trimmedSearch.length > 0) {
+    const like = `%${trimmedSearch}%`;
+    clauses.push(
+      `(description LIKE ? OR COALESCE(note, '') LIKE ? OR category_id IN (SELECT id FROM categories WHERE name LIKE ?))`,
+    );
+    params.push(like, like, like);
+  }
+
+  return { whereSql: clauses.join(" AND "), params };
+}
 
 export class TransactionRepository {
   private db = DatabaseManager.getInstance();
@@ -53,8 +204,13 @@ export class TransactionRepository {
       ],
     );
 
-    // Debug: log budget assignment and transaction date to help diagnose period calculation issues
-    if (tableData.budget_id) {
+    if (tableData.category_id) {
+      await database
+        .runAsync(
+          "UPDATE categories SET entry_count = entry_count + 1 WHERE id = ?",
+          [tableData.category_id],
+        )
+        .catch(() => {});
     }
 
     const newTransaction = {
@@ -75,7 +231,6 @@ export class TransactionRepository {
     return newTransaction;
   }
 
-  // DEBUG helper: force push a single transaction to remote using SyncService
   static async pushTransactionNow(id: string): Promise<void> {
     const db = DatabaseManager.getInstance().getDatabase();
     const rows = (await db.getAllAsync(
@@ -87,18 +242,7 @@ export class TransactionRepository {
     }
 
     const row = rows[0];
-    // build a sync_log like operation and call SyncService to attempt immediate sync
-    const op = {
-      table_name: "transactions",
-      record_id: id,
-      operation: "insert",
-      payload: JSON.stringify(row),
-      created_at: Date.now(),
-      log_id: `debug-push-${id}-${Date.now()}`,
-    } as any;
-
     try {
-      // Call syncLocalChanges with explicit params: collectionName, operation, documentId, data
       await SyncService.getInstance().syncLocalChanges(
         "transactions",
         "create",
@@ -121,12 +265,572 @@ export class TransactionRepository {
     return result ? transformTransaction(result) : null;
   }
 
+  /**
+   * Paginated, indexed SQL query for TransactionListScreen & search.
+   * Uses keyset pagination `(date < ? OR (date = ? AND id < ?))` when `cursor` is provided
+   * so mid-scroll inserts never cause duplicate rows or skipped rows, with OFFSET fallback.
+   */
+  async getTransactionsPage(
+    query: TransactionPageQuery = {},
+  ): Promise<TransactionPageResult> {
+    const database = await this.db.getHealthyDatabase();
+    const limit = Math.max(1, Math.min(200, query.limit ?? 50));
+    const { whereSql, params } = buildPageWhereClause(query);
+
+    let cursorClause = "";
+    const pageParams = [...params];
+
+    if (query.cursor) {
+      cursorClause = " AND (date < ? OR (date = ? AND id < ?))";
+      pageParams.push(query.cursor.date, query.cursor.date, query.cursor.id);
+    }
+
+    const offsetSql = !query.cursor && query.offset ? " OFFSET ?" : "";
+    if (offsetSql) {
+      pageParams.push(limit + 1, Math.max(0, query.offset!));
+    } else {
+      pageParams.push(limit + 1);
+    }
+
+    const rows = (await database.getAllAsync(
+      `SELECT * FROM transactions
+       WHERE ${whereSql}${cursorClause}
+       ORDER BY date DESC, id DESC
+       LIMIT ?${offsetSql}`,
+      pageParams,
+    )) as TransactionTable[];
+
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const items = pageRows.map(transformTransaction);
+    const last = items.length > 0 ? items[items.length - 1] : null;
+    const nextCursor = hasMore && last ? { date: last.date, id: last.id } : null;
+
+    let filteredNetTotal: number | undefined;
+    let totalCount: number | undefined;
+    if (query.includeNetTotal) {
+      const agg = (await database.getFirstAsync(
+        `SELECT
+           COUNT(*) AS total_count,
+           COALESCE(SUM(
+             CASE
+               WHEN type = 'transfer' THEN 0
+               WHEN NOT (${NOT_ADJUSTMENT_CLAUSE}) THEN 0
+               WHEN NOT (${PUBLIC_TX_WALLET_CLAUSE}) THEN 0
+               WHEN type = 'income' THEN CAST(ROUND(amount * 100) AS INTEGER)
+               WHEN type = 'expense' THEN -CAST(ROUND(amount * 100) AS INTEGER)
+               ELSE 0
+             END
+           ), 0) AS net_minor
+         FROM transactions
+         WHERE ${whereSql}`,
+        params,
+      )) as { total_count: number; net_minor: number } | null;
+
+      totalCount = Number(agg?.total_count ?? 0);
+      filteredNetTotal = fromMinorUnits(Number(agg?.net_minor ?? 0));
+    }
+
+    return { items, hasMore, nextCursor, totalCount, filteredNetTotal };
+  }
+
+  /**
+   * Computes exact per-wallet balances in integer minor units directly via SQL GROUP BY.
+   * Transactions pointing at archived or unknown wallet IDs stay attributed to their own ID
+   * and NEVER silently re-attribute to Cash; only empty/NULL account_id defaults to default_cash.
+   */
+  async getWalletBalancesSql(
+    wallets: WalletAccount[],
+  ): Promise<Record<string, number>> {
+    const database = await this.db.getHealthyDatabase();
+
+    const minorBalances: Record<string, number> = {};
+    for (const w of wallets) {
+      minorBalances[w.id] = toMinorUnits(w.initialBalance);
+    }
+
+    const cashWallet =
+      wallets.find((w) => w.type === "cash" && !w.isSecret && !w.archived) ||
+      wallets.find((w) => w.type === "cash" && !w.isSecret) ||
+      wallets.find((w) => w.id === "default_cash") ||
+      wallets[0];
+    const defaultCashId = cashWallet?.id || "default_cash";
+
+    const [sourceDeltas, transferInDeltas] = await Promise.all([
+      database.getAllAsync<{ wallet_id: string; delta_minor: number }>(
+        `SELECT
+           COALESCE(NULLIF(TRIM(account_id), ''), ?) AS wallet_id,
+           COALESCE(SUM(
+             CASE
+               WHEN type = 'income' THEN CAST(ROUND(amount * 100) AS INTEGER)
+               WHEN type IN ('expense', 'debt', 'transfer') THEN -CAST(ROUND(amount * 100) AS INTEGER)
+               ELSE 0
+             END
+           ), 0) AS delta_minor
+         FROM transactions
+         WHERE COALESCE(deleted, 0) = 0
+         GROUP BY COALESCE(NULLIF(TRIM(account_id), ''), ?)`,
+        [defaultCashId, defaultCashId],
+      ),
+      database.getAllAsync<{ wallet_id: string; delta_minor: number }>(
+        `SELECT
+           TRIM(to_account_id) AS wallet_id,
+           COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) AS delta_minor
+         FROM transactions
+         WHERE COALESCE(deleted, 0) = 0
+           AND type = 'transfer'
+           AND to_account_id IS NOT NULL
+           AND TRIM(to_account_id) != ''
+         GROUP BY TRIM(to_account_id)`,
+      ),
+    ]);
+
+    for (const row of sourceDeltas) {
+      if (minorBalances[row.wallet_id] !== undefined) {
+        minorBalances[row.wallet_id] += Number(row.delta_minor || 0);
+      }
+    }
+    for (const row of transferInDeltas) {
+      if (minorBalances[row.wallet_id] !== undefined) {
+        minorBalances[row.wallet_id] += Number(row.delta_minor || 0);
+      }
+    }
+
+    const result: Record<string, number> = {};
+    for (const id of Object.keys(minorBalances)) {
+      result[id] = fromMinorUnits(minorBalances[id]);
+    }
+    return result;
+  }
+
+  /**
+   * Computes all Dashboard metrics directly via indexed SQL aggregates (zero full-table JS scans).
+   */
+  async getDashboardAggregates(params: {
+    startIso: string;
+    endIso: string;
+    prevStartIso: string;
+    prevEndIso: string;
+    todayStartIso: string;
+    todayEndIso: string;
+    wallets: WalletAccount[];
+    budgets: Array<{ id: string; categoryId?: string; deleted?: boolean }>;
+  }): Promise<DashboardSqlAggregates> {
+    const database = await this.db.getHealthyDatabase();
+    const {
+      startIso,
+      endIso,
+      prevStartIso,
+      prevEndIso,
+      todayStartIso,
+      todayEndIso,
+      wallets,
+      budgets,
+    } = params;
+
+    const sixtyDaysAgoIso = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
+
+    const [
+      currentTotals,
+      prevTotals,
+      walletBalances,
+      dailyNetRows,
+      recentRows,
+      topCategoryRows,
+      budgetDirectRows,
+      budgetCatRows,
+    ] = await Promise.all([
+      database.getFirstAsync<{
+        total_income_minor: number;
+        total_expenses_minor: number;
+        budgeted_expenses_minor: number;
+        today_expenses_minor: number;
+      }>(
+        `SELECT
+           COALESCE(SUM(CASE WHEN type = 'income' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS total_income_minor,
+           COALESCE(SUM(CASE WHEN type = 'expense' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS total_expenses_minor,
+           COALESCE(SUM(CASE WHEN type = 'expense' AND budget_id IS NOT NULL AND TRIM(budget_id) != '' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS budgeted_expenses_minor,
+           COALESCE(SUM(CASE WHEN type = 'expense' AND date >= ? AND date <= ? THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS today_expenses_minor
+         FROM transactions
+         WHERE COALESCE(deleted, 0) = 0
+           AND date >= ? AND date <= ?
+           AND ${NOT_ADJUSTMENT_CLAUSE}
+           AND ${PUBLIC_TX_WALLET_CLAUSE}`,
+        [todayStartIso, todayEndIso, startIso, endIso],
+      ),
+      database.getFirstAsync<{
+        prev_income_minor: number;
+        prev_expenses_minor: number;
+      }>(
+        `SELECT
+           COALESCE(SUM(CASE WHEN type = 'income' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS prev_income_minor,
+           COALESCE(SUM(CASE WHEN type = 'expense' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS prev_expenses_minor
+         FROM transactions
+         WHERE COALESCE(deleted, 0) = 0
+           AND date >= ? AND date <= ?
+           AND ${NOT_ADJUSTMENT_CLAUSE}
+           AND ${PUBLIC_TX_WALLET_CLAUSE}`,
+        [prevStartIso, prevEndIso],
+      ),
+      this.getWalletBalancesSql(wallets),
+      database.getAllAsync<{ day: string; net_minor: number }>(
+        `SELECT
+           substr(date, 1, 10) AS day,
+           COALESCE(SUM(
+             CASE
+               WHEN type = 'income' THEN CAST(ROUND(amount * 100) AS INTEGER)
+               WHEN type = 'expense' THEN -CAST(ROUND(amount * 100) AS INTEGER)
+               ELSE 0
+             END
+           ), 0) AS net_minor
+         FROM transactions
+         WHERE COALESCE(deleted, 0) = 0
+           AND type IN ('income', 'expense')
+           AND date >= ? AND date <= ?
+           AND ${NOT_ADJUSTMENT_CLAUSE}
+           AND ${PUBLIC_TX_WALLET_CLAUSE}
+         GROUP BY substr(date, 1, 10)
+         ORDER BY day ASC`,
+        [startIso, endIso],
+      ),
+      database.getAllAsync<TransactionTable>(
+        `SELECT * FROM transactions
+         WHERE COALESCE(deleted, 0) = 0
+           AND ${PUBLIC_TX_WALLET_CLAUSE}
+         ORDER BY date DESC, id DESC
+         LIMIT 5`,
+      ),
+      database.getAllAsync<{
+        category_id: string;
+        tx_count: number;
+        latest_date: string;
+      }>(
+        `SELECT
+           category_id,
+           COUNT(*) AS tx_count,
+           MAX(date) AS latest_date
+         FROM transactions
+         WHERE COALESCE(deleted, 0) = 0
+           AND type = 'expense'
+           AND category_id IS NOT NULL
+           AND date >= ?
+           AND ${PUBLIC_TX_WALLET_CLAUSE}
+         GROUP BY category_id
+         ORDER BY tx_count DESC, latest_date DESC
+         LIMIT 10`,
+        [sixtyDaysAgoIso],
+      ),
+      database.getAllAsync<{ budget_id: string; spent_minor: number }>(
+        `SELECT
+           budget_id,
+           COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) AS spent_minor
+         FROM transactions
+         WHERE COALESCE(deleted, 0) = 0
+           AND type = 'expense'
+           AND budget_id IS NOT NULL AND TRIM(budget_id) != ''
+           AND date >= ? AND date <= ?
+           AND ${NOT_ADJUSTMENT_CLAUSE}
+           AND ${PUBLIC_TX_WALLET_CLAUSE}
+         GROUP BY budget_id`,
+        [startIso, endIso],
+      ),
+      database.getAllAsync<{
+        category_id: string;
+        budget_id: string | null;
+        spent_minor: number;
+      }>(
+        `SELECT
+           category_id,
+           budget_id,
+           COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) AS spent_minor
+         FROM transactions
+         WHERE COALESCE(deleted, 0) = 0
+           AND type = 'expense'
+           AND category_id IS NOT NULL
+           AND date >= ? AND date <= ?
+           AND ${NOT_ADJUSTMENT_CLAUSE}
+           AND ${PUBLIC_TX_WALLET_CLAUSE}
+         GROUP BY category_id, budget_id`,
+        [startIso, endIso],
+      ),
+    ]);
+
+    const totalIncome = fromMinorUnits(Number(currentTotals?.total_income_minor ?? 0));
+    const totalExpenses = fromMinorUnits(Number(currentTotals?.total_expenses_minor ?? 0));
+    const budgetedExpenses = fromMinorUnits(Number(currentTotals?.budgeted_expenses_minor ?? 0));
+    const todayExpenses = fromMinorUnits(Number(currentTotals?.today_expenses_minor ?? 0));
+    const balance = subtractMoney(totalIncome, totalExpenses);
+
+    const prevIncome = fromMinorUnits(Number(prevTotals?.prev_income_minor ?? 0));
+    const prevExpenses = fromMinorUnits(Number(prevTotals?.prev_expenses_minor ?? 0));
+    const previousBalance = subtractMoney(prevIncome, prevExpenses);
+
+    let balanceChangePct = 0;
+    if (previousBalance !== 0) {
+      balanceChangePct = ((balance - previousBalance) / Math.abs(previousBalance)) * 100;
+    } else if (balance !== 0) {
+      balanceChangePct = 100;
+    }
+
+    // Build budget spent map matching `(t.budgetId === b.id || (b.categoryId && t.categoryId === b.categoryId))`
+    // without double-counting transactions that match BOTH budget_id and category_id.
+    const directMap = new Map<string, number>();
+    for (const row of budgetDirectRows) {
+      directMap.set(row.budget_id, Number(row.spent_minor || 0));
+    }
+
+    const budgetSpentById: Record<string, number> = {};
+    for (const b of budgets) {
+      if (b.deleted) continue;
+      let spentMinor = directMap.get(b.id) || 0;
+      if (b.categoryId) {
+        for (const row of budgetCatRows) {
+          if (row.category_id === b.categoryId && row.budget_id !== b.id) {
+            spentMinor += Number(row.spent_minor || 0);
+          }
+        }
+      }
+      budgetSpentById[b.id] = fromMinorUnits(spentMinor);
+    }
+
+    let runningMinor = 0;
+    const balanceHistory = [0];
+    for (const row of dailyNetRows) {
+      runningMinor += Number(row.net_minor || 0);
+      balanceHistory.push(fromMinorUnits(runningMinor));
+    }
+    if (balanceHistory.length < 2) {
+      balanceHistory.push(fromMinorUnits(runningMinor));
+    }
+
+    return {
+      todayExpenses,
+      totalIncome,
+      totalExpenses,
+      budgetedExpenses,
+      balance,
+      prevIncome,
+      prevExpenses,
+      previousBalance,
+      balanceChangePct,
+      walletBalances,
+      budgetSpentById,
+      balanceHistory,
+      recentTransactions: recentRows.map(transformTransaction),
+      topCategoryIds: topCategoryRows.map((r) => ({
+        categoryId: r.category_id,
+        score: Number(r.tx_count || 0),
+        txCount: Number(r.tx_count || 0),
+      })),
+    };
+  }
+
+  /**
+   * Computes Analysis screen summaries, category breakdown, 6-month trends, and budget usage
+   * purely via indexed SQL GROUP BY queries (no parseISO-per-row loops over the full table).
+   */
+  async getAnalysisAggregates(params: {
+    startIso: string;
+    endIso: string;
+    trendStartIso: string;
+    trendEndIso: string;
+    categoryIds?: string[];
+    walletIds?: string[];
+    transactionType?: "income" | "expense" | "both";
+  }): Promise<AnalysisSqlAggregates> {
+    const database = await this.db.getHealthyDatabase();
+    const {
+      startIso,
+      endIso,
+      trendStartIso,
+      trendEndIso,
+      categoryIds,
+      walletIds,
+      transactionType = "both",
+    } = params;
+
+    const buildCommonFilter = (
+      fromIso: string,
+      toIso: string,
+    ): { sql: string; args: any[] } => {
+      const parts: string[] = [
+        "COALESCE(deleted, 0) = 0",
+        "type IN ('income', 'expense')",
+        NOT_ADJUSTMENT_CLAUSE,
+        "date >= ? AND date <= ?",
+      ];
+      const args: any[] = [fromIso, toIso];
+
+      if (walletIds && walletIds.length > 0) {
+        const ph = walletIds.map(() => "?").join(", ");
+        parts.push(
+          `(COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') IN (${ph}) OR to_account_id IN (${ph}))`,
+        );
+        args.push(...walletIds, ...walletIds);
+      } else {
+        parts.push(PUBLIC_TX_WALLET_CLAUSE);
+      }
+
+      if (categoryIds && categoryIds.length > 0) {
+        const ph = categoryIds.map(() => "?").join(", ");
+        parts.push(`category_id IN (${ph})`);
+        args.push(...categoryIds);
+      }
+
+      if (transactionType !== "both") {
+        parts.push("type = ?");
+        args.push(transactionType);
+      }
+
+      return { sql: parts.join(" AND "), args };
+    };
+
+    const periodFilter = buildCommonFilter(startIso, endIso);
+    const trendFilter = buildCommonFilter(trendStartIso, trendEndIso);
+
+    const [summaryRow, categoryRows, monthlyRows, budgetRows] = await Promise.all([
+      database.getFirstAsync<{
+        total_income_minor: number;
+        total_expenses_minor: number;
+        tx_count: number;
+      }>(
+        `SELECT
+           COALESCE(SUM(CASE WHEN type = 'income' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS total_income_minor,
+           COALESCE(SUM(CASE WHEN type = 'expense' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS total_expenses_minor,
+           COUNT(*) AS tx_count
+         FROM transactions
+         WHERE ${periodFilter.sql}`,
+        periodFilter.args,
+      ),
+      database.getAllAsync<{
+        category_id: string;
+        type: string;
+        total_minor: number;
+        tx_count: number;
+      }>(
+        `SELECT
+           category_id,
+           type,
+           COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) AS total_minor,
+           COUNT(*) AS tx_count
+         FROM transactions
+         WHERE ${periodFilter.sql}
+           AND category_id IS NOT NULL
+         GROUP BY category_id, type
+         ORDER BY total_minor DESC`,
+        periodFilter.args,
+      ),
+      database.getAllAsync<{
+        ym: string;
+        income_minor: number;
+        expense_minor: number;
+      }>(
+        `SELECT
+           substr(date, 1, 7) AS ym,
+           COALESCE(SUM(CASE WHEN type = 'income' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS income_minor,
+           COALESCE(SUM(CASE WHEN type = 'expense' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS expense_minor
+         FROM transactions
+         WHERE ${trendFilter.sql}
+         GROUP BY substr(date, 1, 7)
+         ORDER BY ym ASC`,
+        trendFilter.args,
+      ),
+      database.getAllAsync<{ budget_id: string; spent_minor: number }>(
+        `SELECT
+           budget_id,
+           COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) AS spent_minor
+         FROM transactions
+         WHERE ${periodFilter.sql}
+           AND budget_id IS NOT NULL AND TRIM(budget_id) != ''
+         GROUP BY budget_id`,
+        periodFilter.args,
+      ),
+    ]);
+
+    const totalIncome = fromMinorUnits(Number(summaryRow?.total_income_minor ?? 0));
+    const totalExpenses = fromMinorUnits(Number(summaryRow?.total_expenses_minor ?? 0));
+    const budgetSpent: Record<string, number> = {};
+    for (const r of budgetRows) {
+      budgetSpent[r.budget_id] = fromMinorUnits(Number(r.spent_minor || 0));
+    }
+
+    return {
+      totalIncome,
+      totalExpenses,
+      balance: subtractMoney(totalIncome, totalExpenses),
+      transactionCount: Number(summaryRow?.tx_count ?? 0),
+      categoryTotals: categoryRows.map((r) => ({
+        categoryId: r.category_id,
+        type: r.type,
+        amount: fromMinorUnits(Number(r.total_minor || 0)),
+        count: Number(r.tx_count || 0),
+      })),
+      monthlyTrends: monthlyRows.map((r) => {
+        const inc = fromMinorUnits(Number(r.income_minor || 0));
+        const exp = fromMinorUnits(Number(r.expense_minor || 0));
+        return {
+          ym: r.ym,
+          income: inc,
+          expenses: exp,
+          balance: subtractMoney(inc, exp),
+        };
+      }),
+      budgetSpent,
+    };
+  }
+
+  /**
+   * Scoped SQL query for BudgetDetailsScreen (never loads full ledger).
+   */
+  async getTransactionsForBudgetPeriod(
+    budgetId: string,
+    categoryId: string | undefined,
+    startIso: string,
+    endIso: string,
+    limit: number = 200,
+  ): Promise<Transaction[]> {
+    const database = await this.db.getHealthyDatabase();
+    const rows = (await database.getAllAsync(
+      `SELECT * FROM transactions
+       WHERE COALESCE(deleted, 0) = 0
+         AND type = 'expense'
+         AND date >= ? AND date <= ?
+         AND ${NOT_ADJUSTMENT_CLAUSE}
+         AND ${PUBLIC_TX_WALLET_CLAUSE}
+         AND (budget_id = ? OR (? IS NOT NULL AND category_id = ?))
+       ORDER BY date DESC, id DESC
+       LIMIT ?`,
+      [startIso, endIso, budgetId, categoryId || null, categoryId || null, limit],
+    )) as TransactionTable[];
+    return rows.map(transformTransaction);
+  }
+
+  /**
+   * Bounded recent slice for voice/OCR history category matching (never loads full table).
+   */
+  async getRecentTransactions(limit: number = 200, includeSecret = false): Promise<Transaction[]> {
+    const database = await this.db.getHealthyDatabase();
+    const walletClause = includeSecret ? "1=1" : PUBLIC_TX_WALLET_CLAUSE;
+    const rows = (await database.getAllAsync(
+      `SELECT * FROM transactions
+       WHERE COALESCE(deleted, 0) = 0
+         AND ${walletClause}
+       ORDER BY date DESC, id DESC
+       LIMIT ?`,
+      [Math.max(1, Math.min(500, limit))],
+    )) as TransactionTable[];
+    return rows.map(transformTransaction);
+  }
+
+  /**
+   * Full export/backup reader ONLY. Never call during startup or tab switches.
+   */
   async getAllTransactions(
     filters?: TransactionFilters,
   ): Promise<Transaction[]> {
     try {
       const database = await this.db.getHealthyDatabase();
-      let query = "SELECT * FROM transactions WHERE 1=1";
+      let query = "SELECT * FROM transactions WHERE COALESCE(deleted, 0) = 0";
       const params: any[] = [];
 
       if (filters?.budgetId) {
@@ -149,7 +853,7 @@ export class TransactionRepository {
         params.push(filters.dateRange.start, filters.dateRange.end);
       }
 
-      query += " ORDER BY date DESC, created_at DESC";
+      query += " ORDER BY date DESC, id DESC";
 
       const result = (await database.getAllAsync(
         query,
@@ -245,6 +949,28 @@ export class TransactionRepository {
     const query = `UPDATE transactions SET ${updateFields.join(", ")} WHERE id = ?`;
     await database.runAsync(query, updateValues);
 
+    if (
+      updates.categoryId !== undefined &&
+      currentTransaction.categoryId !== cleanedUpdates.categoryId
+    ) {
+      if (currentTransaction.categoryId) {
+        await database
+          .runAsync(
+            "UPDATE categories SET entry_count = MAX(0, entry_count - 1) WHERE id = ?",
+            [currentTransaction.categoryId],
+          )
+          .catch(() => {});
+      }
+      if (cleanedUpdates.categoryId) {
+        await database
+          .runAsync(
+            "UPDATE categories SET entry_count = entry_count + 1 WHERE id = ?",
+            [cleanedUpdates.categoryId],
+          )
+          .catch(() => {});
+      }
+    }
+
     const mergedUpdates: Partial<Transaction> = {};
     if (updates.amount !== undefined) mergedUpdates.amount = cleanedUpdates.amount;
     if (updates.type !== undefined) mergedUpdates.type = cleanedUpdates.type;
@@ -286,7 +1012,6 @@ export class TransactionRepository {
       throw new Error("Transaction not found");
     }
 
-    // If this transaction is linked to a debt payment, delete the debt payment and restore balance
     if (transaction.linkedDebtPaymentId) {
       const debtPayment = (await database.getFirstAsync(
         "SELECT * FROM debt_payments WHERE id = ?",
@@ -295,7 +1020,6 @@ export class TransactionRepository {
 
       if (debtPayment) {
         const restoredAmount = debtPayment.amount || debtPayment.principal || 0;
-        // Restore debt balance clamped to total_amount
         await database.runAsync(
           "UPDATE debts SET current_balance = MIN(total_amount, ROUND(current_balance + ?, 2)), updated_at = ?, sync_updated_at = ? WHERE id = ?",
           [
@@ -306,7 +1030,6 @@ export class TransactionRepository {
           ],
         );
 
-        // Delete the debt payment
         await database.runAsync("DELETE FROM debt_payments WHERE id = ?", [
           transaction.linkedDebtPaymentId,
         ]);
@@ -335,12 +1058,20 @@ export class TransactionRepository {
 
     await database.runAsync("DELETE FROM transactions WHERE id = ?", [id]);
 
+    if (transaction.categoryId) {
+      await database
+        .runAsync(
+          "UPDATE categories SET entry_count = MAX(0, entry_count - 1) WHERE id = ?",
+          [transaction.categoryId],
+        )
+        .catch(() => {});
+    }
+
     if (!options?.skipSync) {
       await offlineFirstSync.logOperation("transactions", id, "delete", { id });
     }
   }
 
-  // Helper function to get transactions linked to debt payments
   async getTransactionsByDebtPaymentId(
     debtPaymentId: string,
   ): Promise<Transaction[]> {
@@ -348,7 +1079,7 @@ export class TransactionRepository {
     const database = this.db.getDatabase();
 
     const results = (await database.getAllAsync(
-      "SELECT * FROM transactions WHERE linked_debt_payment_id = ? ORDER BY date DESC",
+      "SELECT * FROM transactions WHERE linked_debt_payment_id = ? AND COALESCE(deleted, 0) = 0 ORDER BY date DESC",
       [debtPaymentId],
     )) as TransactionTable[];
 
@@ -366,6 +1097,8 @@ export class TransactionRepository {
       type: originalTransaction.type,
       categoryId: originalTransaction.categoryId,
       budgetId: originalTransaction.budgetId,
+      accountId: originalTransaction.accountId,
+      toAccountId: originalTransaction.toAccountId,
       description: originalTransaction.description,
       date: new Date().toISOString(),
       note: originalTransaction.note,
@@ -386,24 +1119,31 @@ export class TransactionRepository {
 
     const result = (await database.getFirstAsync(`
       SELECT 
-        COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) as totalExpenses,
-        COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) as totalIncome,
+        COALESCE(SUM(CASE WHEN type = 'expense' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) as totalExpensesMinor,
+        COALESCE(SUM(CASE WHEN type = 'income' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) as totalIncomeMinor,
         COUNT(*) as totalTransactions
       FROM transactions
+      WHERE COALESCE(deleted, 0) = 0
+        AND ${NOT_ADJUSTMENT_CLAUSE}
+        AND ${PUBLIC_TX_WALLET_CLAUSE}
     `)) as {
-      totalExpenses: number;
-      totalIncome: number;
+      totalExpensesMinor: number;
+      totalIncomeMinor: number;
       totalTransactions: number;
     };
 
-    return result;
+    return {
+      totalExpenses: fromMinorUnits(Number(result?.totalExpensesMinor ?? 0)),
+      totalIncome: fromMinorUnits(Number(result?.totalIncomeMinor ?? 0)),
+      totalTransactions: Number(result?.totalTransactions ?? 0),
+    };
   }
 
   async getLastTransaction(): Promise<Transaction | null> {
     await this.db.ensureInitialized();
     const database = this.db.getDatabase();
     const result = (await database.getFirstAsync(
-      "SELECT * FROM transactions ORDER BY created_at DESC LIMIT 1",
+      "SELECT * FROM transactions WHERE COALESCE(deleted, 0) = 0 ORDER BY date DESC, created_at DESC LIMIT 1",
     )) as TransactionTable | null;
     return result ? transformTransaction(result) : null;
   }

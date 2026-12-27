@@ -4,20 +4,25 @@ import { useNavigation, useFocusEffect } from "@react-navigation/native";
 import { StackNavigationProp } from "@react-navigation/stack";
 import { useSelector, useDispatch } from "react-redux";
 import { Dimensions } from "react-native";
-import { subDays } from "date-fns";
+import { endOfDay, startOfDay, subDays } from "date-fns";
 
 import { RootState, AppDispatch } from "../../../app/store";
-import { Transaction, WalletAccount, ParsedTransaction } from "../../../shared/types";
+import { WalletAccount, ParsedTransaction } from "../../../shared/types";
 import {
   formatCurrency,
   getDateRangeForBillingPeriod,
   parseMoneyInput,
+  subtractMoney,
+  sumMoney,
 } from "../../../shared/utils";
 import { useToast } from "../../../shared/ui";
 
 import type { WalletEditorFormValues } from "../../wallets/components/WalletEditorModal";
 import { addCategory, fetchCategories } from "../../categories/store/categoriesSlice";
-import { fetchTransactions } from "../../transactions/store/transactionsSlice";
+import {
+  fetchDashboardAggregates,
+  invalidateTransactions,
+} from "../../transactions/store/transactionsSlice";
 import { fetchBudgets } from "../../budgets/store/budgetsSlice";
 import { useTransactionActions } from "../../transactions/hooks/useTransactionActions";
 import { walletService } from "../../wallets/services/walletService";
@@ -31,7 +36,7 @@ import {
   DEFAULT_AI_VOICE_NAME,
   getSelectedVoiceName,
 } from "../../analysis/services/aiVoiceService";
-import { computeDashboardMetrics, QuickAddSlot } from "../model/dashboardMetrics";
+import { OverspentBudgetAlert, QuickAddSlot } from "../model/dashboardMetrics";
 
 type DashboardNavigationProp = StackNavigationProp<any, "Dashboard">;
 
@@ -40,6 +45,9 @@ interface BillingRangeState {
   end: Date;
   prevStart: Date;
   prevEnd: Date;
+  todayStart: Date;
+  todayEnd: Date;
+  rangeKey: string;
 }
 
 function getLocalDateKey(now: Date = new Date()): string {
@@ -53,11 +61,16 @@ function computeBillingRange(billingStartDay: number): BillingRangeState {
   const now = new Date();
   const current = getDateRangeForBillingPeriod(billingStartDay, now);
   const previous = getDateRangeForBillingPeriod(billingStartDay, subDays(current.start, 1));
+  const todayStart = startOfDay(now);
+  const todayEnd = endOfDay(now);
   return {
     start: current.start,
     end: current.end,
     prevStart: previous.start,
     prevEnd: previous.end,
+    todayStart,
+    todayEnd,
+    rangeKey: `${billingStartDay}:${getLocalDateKey(now)}`,
   };
 }
 
@@ -68,7 +81,12 @@ export function useDashboardScreen() {
   const { handleTransactionPress } = useTransactionActions();
   const { showSuccess, showError, showInfo } = useToast();
 
-  const transactionsMap = useSelector((state: RootState) => state.transactions.items);
+  const dashboardSnapshot = useSelector(
+    (state: RootState) => state.transactions.dashboardSnapshot,
+  );
+  const dataVersion = useSelector(
+    (state: RootState) => state.transactions.dataVersion,
+  );
   const categoriesMap = useSelector((state: RootState) => state.categories.items);
   const budgetsMap = useSelector((state: RootState) => state.budgets.items);
   const billingPeriodStartDay = useSelector(
@@ -148,20 +166,14 @@ export function useDashboardScreen() {
     }
   }, [liveVoice, navigation, showAiChat, showError, showInfo]);
 
-  // Reactive derived state from Redux + Wallets + Billing Period
-  const allTransactions = useMemo(
-    () => Object.values(transactionsMap).filter((t) => !t.deleted),
-    [transactionsMap],
-  );
-
   const visibleWallets = useMemo(
     () => getVisibleWallets(wallets.length > 0 ? wallets : walletService.getCachedWallets()),
     [wallets],
   );
 
   const walletBalances = useMemo(
-    () => walletService.calculateWalletBalances(wallets, allTransactions),
-    [wallets, allTransactions],
+    () => dashboardSnapshot?.walletBalances || {},
+    [dashboardSnapshot],
   );
 
   const daysLeftInPeriod = useMemo(
@@ -169,19 +181,70 @@ export function useDashboardScreen() {
     [billingRange.end],
   );
 
-  const metrics = useMemo(() => {
-    const secretWalletIds = walletService.getSecretWalletIds(wallets);
-    return computeDashboardMetrics({
-      allTransactions,
-      budgetsMap,
-      categoriesMap,
-      secretWalletIds,
-      start: billingRange.start,
-      end: billingRange.end,
-      prevStart: billingRange.prevStart,
-      prevEnd: billingRange.prevEnd,
-    });
-  }, [allTransactions, budgetsMap, categoriesMap, wallets, billingRange]);
+  const activeBudgets = useMemo(
+    () => Object.values(budgetsMap).filter((b) => b && !b.deleted),
+    [budgetsMap],
+  );
+
+  const totalBudget = useMemo(
+    () => sumMoney(activeBudgets, (b) => b.amount),
+    [activeBudgets],
+  );
+
+  const overspentBudgets = useMemo<OverspentBudgetAlert[]>(() => {
+    const spentMap = dashboardSnapshot?.budgetSpentById || {};
+    const alerts: OverspentBudgetAlert[] = [];
+    for (const b of activeBudgets) {
+      if (b.alertsEnabled !== false && b.amount > 0) {
+        const spent = spentMap[b.id] || 0;
+        if (spent > b.amount) {
+          alerts.push({
+            id: b.id,
+            name: b.name,
+            excess: subtractMoney(spent, b.amount),
+            spent,
+            amount: b.amount,
+          });
+        }
+      }
+    }
+    return alerts;
+  }, [activeBudgets, dashboardSnapshot?.budgetSpentById]);
+
+  const quickAddSlots = useMemo<QuickAddSlot[]>(() => {
+    const slots: QuickAddSlot[] = [];
+    const pickedIds = new Set<string>();
+    for (const row of dashboardSnapshot?.topCategoryIds || []) {
+      if (slots.length >= 10) break;
+      const cat = categoriesMap[row.categoryId];
+      if (cat && cat.type === "expense" && !cat.deleted) {
+        slots.push({
+          id: cat.id,
+          name: cat.name,
+          colorName: cat.color || "bluegrey",
+          isFallback: false,
+          iconName: cat.icon || "receipt-outline",
+        });
+        pickedIds.add(cat.id);
+      }
+    }
+    if (slots.length < 10) {
+      for (const cat of Object.values(categoriesMap)) {
+        if (slots.length >= 10) break;
+        if (cat && cat.type === "expense" && !cat.deleted && !pickedIds.has(cat.id)) {
+          slots.push({
+            id: cat.id,
+            name: cat.name,
+            colorName: cat.color || "bluegrey",
+            isFallback: false,
+            iconName: cat.icon || "cart",
+          });
+          pickedIds.add(cat.id);
+        }
+      }
+    }
+    return slots;
+  }, [dashboardSnapshot?.topCategoryIds, categoriesMap]);
 
   const syncDefaultTransferPair = useCallback((walletList: WalletAccount[]) => {
     const nextVisible = walletService.getVisibleWallets(walletList);
@@ -197,6 +260,42 @@ export function useDashboardScreen() {
       setToWalletId(nextVisible[0].id);
     }
   }, []);
+
+  const loadDashboardAggregates = useCallback(
+    async (force = false) => {
+      try {
+        dispatch(fetchCategories());
+        dispatch(fetchBudgets());
+        const loadedWallets = await walletService.getWallets();
+        setWallets(loadedWallets);
+        syncDefaultTransferPair(loadedWallets);
+
+        const budgetInputs = Object.values(budgetsMap).map((b) => ({
+          id: b.id,
+          categoryId: b.categoryId,
+          deleted: b.deleted,
+        }));
+
+        await dispatch(
+          fetchDashboardAggregates({
+            startIso: billingRange.start.toISOString(),
+            endIso: billingRange.end.toISOString(),
+            prevStartIso: billingRange.prevStart.toISOString(),
+            prevEndIso: billingRange.prevEnd.toISOString(),
+            todayStartIso: billingRange.todayStart.toISOString(),
+            todayEndIso: billingRange.todayEnd.toISOString(),
+            wallets: loadedWallets,
+            budgets: budgetInputs,
+            rangeKey: `${billingRange.rangeKey}:b${budgetInputs.length}:w${loadedWallets.length}`,
+            force,
+          }),
+        );
+      } catch (error) {
+        console.error("Failed to load dashboard aggregates:", error);
+      }
+    },
+    [dispatch, billingRange, budgetsMap, syncDefaultTransferPair],
+  );
 
   useEffect(() => {
     AsyncStorage.getItem("dashboardHideBalances")
@@ -232,13 +331,11 @@ export function useDashboardScreen() {
     prefetchOcrQuota();
   }, []);
 
-  // Once shown for the first time today, persist those overspent budget IDs
-  // so reopening the app later today does not show them again until tomorrow.
   useEffect(() => {
-    if (!alertsHydrated || metrics.overspentBudgets.length === 0) return;
+    if (!alertsHydrated || overspentBudgets.length === 0) return;
     const todayKey = getLocalDateKey();
     let changed = false;
-    for (const ob of metrics.overspentBudgets) {
+    for (const ob of overspentBudgets) {
       if (!persistedAlertIdsRef.current.has(ob.id)) {
         persistedAlertIdsRef.current.add(ob.id);
         changed = true;
@@ -253,33 +350,17 @@ export function useDashboardScreen() {
         }),
       ).catch(() => {});
     }
-  }, [alertsHydrated, metrics.overspentBudgets]);
+  }, [alertsHydrated, overspentBudgets]);
+
+  // Refresh when writes invalidate dataVersion or billing cycle changes (guarded by staleness check)
+  useEffect(() => {
+    loadDashboardAggregates(false);
+  }, [dataVersion, billingRange.rangeKey, activeBudgets.length]);
 
   useFocusEffect(
     useCallback(() => {
-      let isActive = true;
-
-      const refreshOnFocus = async () => {
-        try {
-          dispatch(fetchTransactions());
-          dispatch(fetchCategories());
-          dispatch(fetchBudgets());
-          const loadedWallets = await walletService.getWallets();
-
-          if (!isActive) return;
-          setWallets(loadedWallets);
-          syncDefaultTransferPair(loadedWallets);
-        } catch (error) {
-          console.error("Failed to load dashboard data:", error);
-        }
-      };
-
-      refreshOnFocus();
-
-      return () => {
-        isActive = false;
-      };
-    }, [dispatch, syncDefaultTransferPair]),
+      loadDashboardAggregates(false);
+    }, [loadDashboardAggregates]),
   );
 
   const toggleHideBalances = useCallback(async () => {
@@ -319,7 +400,7 @@ export function useDashboardScreen() {
 
   const handleDismissAllAlerts = useCallback(async () => {
     try {
-      const allIds = metrics.overspentBudgets.map((ob) => ob.id);
+      const allIds = overspentBudgets.map((ob) => ob.id);
       allIds.forEach((id) => persistedAlertIdsRef.current.add(id));
       setDismissedAlertIds((prev) => Array.from(new Set([...prev, ...allIds])));
       AsyncStorage.setItem(
@@ -332,7 +413,7 @@ export function useDashboardScreen() {
     } catch (e) {
       console.error(e);
     }
-  }, [metrics.overspentBudgets]);
+  }, [overspentBudgets]);
 
   const handleScanComplete = useCallback(
     (ocrResult: OcrReceiptResult, assetUri: string) => {
@@ -450,10 +531,11 @@ export function useDashboardScreen() {
           initialBalance: initBal,
           isSecret: values.isSecret,
         });
-        await dispatch(fetchTransactions());
+        dispatch(invalidateTransactions());
         setWallets(updatedWallets);
         syncDefaultTransferPair(updatedWallets);
         setShowAddWalletModal(false);
+        await loadDashboardAggregates(true);
         showSuccess(`Created "${trimmedName}"`);
       } catch (error) {
         console.error("[DashboardScreen] Failed to create account:", error);
@@ -462,7 +544,7 @@ export function useDashboardScreen() {
         isCreatingWalletRef.current = false;
       }
     },
-    [dispatch, showError, showSuccess, syncDefaultTransferPair],
+    [dispatch, showError, showSuccess, syncDefaultTransferPair, loadDashboardAggregates],
   );
 
   const handleOpenTransferModal = useCallback(
@@ -479,9 +561,9 @@ export function useDashboardScreen() {
   );
 
   const handleTransferSuccess = useCallback(async () => {
-    const freshWallets = await walletService.getWallets();
-    setWallets(freshWallets);
-  }, []);
+    dispatch(invalidateTransactions());
+    await loadDashboardAggregates(true);
+  }, [dispatch, loadDashboardAggregates]);
 
   const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
@@ -490,17 +572,18 @@ export function useDashboardScreen() {
     navigation,
     handleTransactionPress,
     categoriesMap,
-    totalIncome: metrics.totalIncome,
-    totalExpenses: metrics.totalExpenses,
-    budgetedExpenses: metrics.budgetedExpenses,
-    balance: metrics.balance,
-    balanceChangePct: metrics.balanceChangePct,
-    totalBudget: metrics.totalBudget,
+    todayExpenses: dashboardSnapshot?.todayExpenses ?? 0,
+    totalIncome: dashboardSnapshot?.totalIncome ?? 0,
+    totalExpenses: dashboardSnapshot?.totalExpenses ?? 0,
+    budgetedExpenses: dashboardSnapshot?.budgetedExpenses ?? 0,
+    balance: dashboardSnapshot?.balance ?? 0,
+    balanceChangePct: dashboardSnapshot?.balanceChangePct ?? 0,
+    totalBudget,
     daysLeftInPeriod,
-    balanceHistory: metrics.balanceHistory,
-    quickAddSlots: metrics.quickAddSlots,
-    recentTransactions: metrics.recentTransactions,
-    overspentBudgets: metrics.overspentBudgets,
+    balanceHistory: dashboardSnapshot?.balanceHistory ?? [0, 0],
+    quickAddSlots,
+    recentTransactions: dashboardSnapshot?.recentTransactions ?? [],
+    overspentBudgets,
     dismissedAlertIds,
     alertsHydrated,
     hideBalances,

@@ -18,7 +18,7 @@ import {
   sumMoney,
 } from "../../../shared/utils";
 import { fetchCategories } from "../../categories/store/categoriesSlice";
-import { fetchTransactions } from "../../transactions/store/transactionsSlice";
+import { walletService } from "../../wallets/services/walletService";
 import { syncWithFirebase } from "../../../infrastructure/sync/store/syncSlice";
 
 import { exportToExcel, exportToCSV, ExportData } from "../../import/utils/exportUtils";
@@ -39,7 +39,6 @@ export function useSettingsScreen() {
   const dispatch = useDispatch<AppDispatch>();
   const navigation = useNavigation<SettingsScreenNavigationProp>();
   const { items: categories } = useSelector((state: RootState) => state.categories);
-  const { items: transactions } = useSelector((state: RootState) => state.transactions);
   const { items: budgets } = useSelector((state: RootState) => state.budgets);
   const settings = useSelector((state: RootState) => state.settings);
   const syncState = useSelector((state: RootState) => state.sync);
@@ -87,7 +86,6 @@ export function useSettingsScreen() {
   useEffect(() => {
     dispatch(fetchCategories());
     dispatch(fetchSettings());
-    dispatch(fetchTransactions());
     if (Platform.OS === "android") {
       getSmsDetectionEnabled().then(setSmsEnabled);
     }
@@ -256,18 +254,14 @@ export function useSettingsScreen() {
 
   const doExport = async (period: string, format: "excel" | "csv") => {
     try {
-      const list = Object.values(transactions || {});
       const cats = categories || {};
       const buds = budgets || {};
       const now = new Date();
 
-      let filtered = list;
+      let dateRange: { start: string; end: string } | undefined;
       if (period === "month") {
         const { start, end } = getDateRangeForBillingPeriod(currentBillingDay, now);
-        filtered = list.filter((t) => {
-          const d = new Date(t.date);
-          return d >= start && d <= end;
-        });
+        dateRange = { start: start.toISOString(), end: end.toISOString() };
       } else if (period === "quarter") {
         const { start: currentStart, end: currentEnd } = getDateRangeForBillingPeriod(
           currentBillingDay,
@@ -275,20 +269,25 @@ export function useSettingsScreen() {
         );
         const quarterStart = new Date(currentStart);
         quarterStart.setMonth(quarterStart.getMonth() - 2);
-        filtered = list.filter((t) => {
-          const d = new Date(t.date);
-          return d >= quarterStart && d <= currentEnd;
-        });
+        dateRange = { start: quarterStart.toISOString(), end: currentEnd.toISOString() };
       }
 
-      // Fetch wallets, debts, and payments for comprehensive export
-      const [walletsList, debtsList, debtPaymentsList] = await Promise.all([
+      // Fetch scoped transactions, wallets, debts, and payments directly from SQLite.
+      // Secret wallets and their transactions are excluded from exports by default.
+      const [allTransactions, walletsList, debtsList, debtPaymentsList] = await Promise.all([
+        db.transactions.getAllTransactions(dateRange ? { dateRange } : undefined),
         db.wallets.getAllWallets({ includeArchived: true }).catch(() => []),
         db.debts.getAllDebts().catch(() => []),
         db.debts.getPaymentHistory().catch(() => []),
       ]);
 
-      const walletsMap = walletsList.reduce((acc, w) => {
+      const secretWalletIds = walletService.getSecretWalletIds(walletsList);
+      const filtered = allTransactions.filter(
+        (t) => !t.deleted && !walletService.isSecretTransactionExcluded(t, secretWalletIds),
+      );
+      const publicWallets = walletsList.filter((w) => !walletService.isSecretWallet(w));
+
+      const walletsMap = publicWallets.reduce((acc, w) => {
         acc[w.id] = w;
         return acc;
       }, {} as Record<string, any>);

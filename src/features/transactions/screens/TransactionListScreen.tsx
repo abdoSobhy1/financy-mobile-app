@@ -1,10 +1,24 @@
 import { TransactionListToolbar } from "../components/TransactionListToolbar";
 import { TransactionRowItem } from "../components/TransactionRowItem";
 import { createStyles } from "../components/TransactionListSection.styles";
-import { useTransactionListScreen } from "../hooks/useTransactionListScreen";
+import {
+  TransactionDaySection,
+  TransactionRowModel,
+  useTransactionListScreen,
+} from "../hooks/useTransactionListScreen";
 
-import React, { useMemo } from "react";
-import { View, Text, SectionList, TouchableOpacity, RefreshControl, StatusBar, Platform, UIManager } from "react-native";
+import React, { useCallback, useMemo } from "react";
+import {
+  View,
+  Text,
+  SectionList,
+  TouchableOpacity,
+  RefreshControl,
+  StatusBar,
+  Platform,
+  UIManager,
+  ActivityIndicator,
+} from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -13,18 +27,19 @@ if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental
 }
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { AmbientGlowBackground, useTabBarHeight, ToastOverlay } from "../../../shared/ui";
+import { AmbientGlowBackground, useTabBarHeight } from "../../../shared/ui";
 import { AppHeader } from "../../../shared/ui/AppHeader";
-
 import { formatCurrency } from "../../../shared/utils";
-
 import { CustomDateRangeModal, TransactionFilterModal } from "../components";
 
 export const TransactionListScreen: React.FC = () => {
   const {
     navigation,
-    handleTransactionPress,
+    handleRowPress,
     loading,
+    loadingMore,
+    hasMore,
+    handleLoadMore,
     categories,
     refreshing,
     searchQuery,
@@ -57,7 +72,6 @@ export const TransactionListScreen: React.FC = () => {
     tempCustomEndDate,
     setTempCustomEndDate,
     wallets,
-    secretWalletIds,
     walletsMap,
     handleRefresh,
     openFilterModal,
@@ -66,128 +80,208 @@ export const TransactionListScreen: React.FC = () => {
     toggleCategorySelection,
     toggleBudgetSelection,
     toggleWalletSelection,
-    isWalletReconciliation,
-    toggleSelectTx,
     filteredTransactions,
     handleSelectAll,
     handleLongPressTx,
     exitSelectionMode,
     handleMassDelete,
     groupedTransactions,
-    totalAmount
+    totalAmount,
   } = useTransactionListScreen();
-  const { colors, typography, spacing, radius, isDark } = useAppTheme();
+  const { colors, glow, isDark } = useAppTheme();
   const tabBarHeight = useTabBarHeight();
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
+  const surfaceBg = colors.surface;
+  const borderColor = colors.outlineVariant;
+
+  const keyExtractor = useCallback((item: TransactionRowModel) => item.tx.id, []);
+
+  const renderSectionHeader = useCallback(
+    ({ section }: { section: TransactionDaySection }) => (
+      <View style={styles.sectionHeader}>
+        <Text style={styles.sectionHeaderTitle}>{section.title}</Text>
+        <Text
+          style={[
+            styles.sectionHeaderTotal,
+            section.dailyTotal > 0 && { color: colors.tertiary },
+          ]}>
+          {section.dailyTotal >= 0 ? "+" : "-"}
+          {formatCurrency(Math.abs(section.dailyTotal))}
+        </Text>
+      </View>
+    ),
+    [styles, colors.tertiary],
+  );
+
+  const renderItem = useCallback(
+    ({ item }: { item: TransactionRowModel }) => {
+      const { tx, timeLabel, isAdjustment, isSecret } = item;
+      const cat = tx.categoryId ? categories[tx.categoryId] || null : null;
+      const fromWallet = tx.accountId ? walletsMap[tx.accountId] || null : null;
+      const toWallet = tx.toAccountId ? walletsMap[tx.toAccountId] || null : null;
+
+      return (
+        <TransactionRowItem
+          tx={tx}
+          cat={cat}
+          fromWallet={fromWallet}
+          toWallet={toWallet}
+          timeLabel={timeLabel}
+          isSecret={isSecret}
+          isAdjustment={isAdjustment}
+          isSelected={selectedTxIds.has(tx.id)}
+          isSelectionMode={isSelectionMode}
+          onPressItem={handleRowPress}
+          onLongPressItem={handleLongPressTx}
+          surfaceBg={surfaceBg}
+          borderColor={borderColor}
+          accentVibrant={glow.accentVibrant}
+          accentGlowSoft={glow.accentGlowSoft}
+          onAccentVibrant={glow.onAccentVibrant}
+          onSurfaceVariant={colors.onSurfaceVariant}
+          primaryColor={colors.primary}
+          iconBadgeStyle={styles.iconBadge}
+        />
+      );
+    },
+    [
+      categories,
+      walletsMap,
+      selectedTxIds,
+      isSelectionMode,
+      handleRowPress,
+      handleLongPressTx,
+      surfaceBg,
+      borderColor,
+      glow.accentVibrant,
+      glow.accentGlowSoft,
+      glow.onAccentVibrant,
+      colors.onSurfaceVariant,
+      colors.primary,
+      styles.iconBadge,
+    ],
+  );
+
+  const listHeader = useMemo(
+    () => (
+      <TransactionListToolbar
+        searchQuery={searchQuery}
+        setSearchQuery={setSearchQuery}
+        openFilterModal={openFilterModal}
+        selectedCategoryIds={selectedCategoryIds}
+        selectedBudgetIds={selectedBudgetIds}
+        selectedWalletIds={selectedWalletIds}
+        typeFilter={typeFilter}
+        isSelectionMode={isSelectionMode}
+        handleSelectAll={handleSelectAll}
+        selectedTxIds={selectedTxIds}
+        filteredTransactions={filteredTransactions}
+        handleMassDelete={handleMassDelete}
+        isDeletingBulk={isDeletingBulk}
+        setTypeFilter={setTypeFilter}
+        timeFilter={timeFilter}
+        setTimeFilter={setTimeFilter}
+        totalAmount={totalAmount}
+      />
+    ),
+    [
+      searchQuery,
+      setSearchQuery,
+      openFilterModal,
+      selectedCategoryIds,
+      selectedBudgetIds,
+      selectedWalletIds,
+      typeFilter,
+      isSelectionMode,
+      handleSelectAll,
+      selectedTxIds,
+      filteredTransactions,
+      handleMassDelete,
+      isDeletingBulk,
+      setTypeFilter,
+      timeFilter,
+      setTimeFilter,
+      totalAmount,
+    ],
+  );
+
+  const listFooter = useMemo(() => {
+    if (!loadingMore && !hasMore) return null;
+    if (loadingMore) {
+      return (
+        <View style={{ paddingVertical: 16, alignItems: "center" }}>
+          <ActivityIndicator size="small" color={colors.primary} />
+        </View>
+      );
+    }
+    return null;
+  }, [loadingMore, hasMore, colors.primary]);
+
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <AmbientGlowBackground variant="subtle" />
-      <StatusBar barStyle={isDark ? "light-content" : "dark-content"} backgroundColor="transparent" translucent />
+      <StatusBar
+        barStyle={isDark ? "light-content" : "dark-content"}
+        backgroundColor="transparent"
+        translucent
+      />
 
       <View style={{ flex: 1, paddingTop: insets.top }}>
         {isSelectionMode ? (
-        <AppHeader
-          title={`${selectedTxIds.size} Selected`}
-          showSettings={false}
-          rightAction={
-            <TouchableOpacity
-              onPress={exitSelectionMode}
-              style={{ paddingHorizontal: 12, paddingVertical: 6 }}
-              activeOpacity={0.7}>
-              <Text style={{ color: colors.primary, fontWeight: "700", fontSize: 16 }}>Done</Text>
-            </TouchableOpacity>
-          }
-        />
-      ) : (
-        <AppHeader title="Transactions" />
-      )}
-
-      {/* Transaction Groups List */}
-      <SectionList
-        sections={groupedTransactions}
-        keyExtractor={(item) => item.id}
-        maxToRenderPerBatch={8}
-        windowSize={7}
-        initialNumToRender={8}
-        ListHeaderComponent={
-          <TransactionListToolbar searchQuery={searchQuery} setSearchQuery={setSearchQuery} openFilterModal={openFilterModal} selectedCategoryIds={selectedCategoryIds} selectedBudgetIds={selectedBudgetIds} selectedWalletIds={selectedWalletIds} typeFilter={typeFilter} isSelectionMode={isSelectionMode} handleSelectAll={handleSelectAll} selectedTxIds={selectedTxIds} filteredTransactions={filteredTransactions} handleMassDelete={handleMassDelete} isDeletingBulk={isDeletingBulk} setTypeFilter={setTypeFilter} timeFilter={timeFilter} setTimeFilter={setTimeFilter} totalAmount={totalAmount} />
-        }
-        contentContainerStyle={{ paddingBottom: tabBarHeight + 20 }}
-        showsVerticalScrollIndicator={false}
-        renderSectionHeader={({ section }) => (
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionHeaderTitle}>{section.title}</Text>
-            <Text
-              style={[
-                styles.sectionHeaderTotal,
-                section.dailyTotal > 0 && { color: colors.tertiary },
-              ]}>
-              {section.dailyTotal >= 0 ? "+" : "-"}
-              {formatCurrency(Math.abs(section.dailyTotal))}
-            </Text>
-          </View>
-        )}
-        renderItem={({ item }) => (
-          <View style={{ paddingHorizontal: 16, gap: 10, marginBottom: 8 }}>
-            {item.items.map((tx, idx) => {
-              const cat = tx.categoryId ? categories[tx.categoryId] : null;
-              const isAdjustment = isWalletReconciliation(tx);
-              const isFirst = idx === 0;
-              const isLast = idx === item.items.length - 1;
-              const isOnlyOne = item.items.length === 1;
-              const isSelected = selectedTxIds.has(tx.id);
-
-              return (
-                <TransactionRowItem
-                  key={tx.id}
-                  tx={tx}
-                  cat={cat}
-                  walletsMap={walletsMap}
-                  secretWalletIds={secretWalletIds}
-                  isAdjustment={isAdjustment}
-                  isFirst={isFirst}
-                  isLast={isLast}
-                  isOnlyOne={isOnlyOne}
-                  isSelected={isSelected}
-                  isSelectionMode={isSelectionMode}
-                  onPress={() => {
-                    if (isSelectionMode) {
-                      toggleSelectTx(tx.id);
-                    } else {
-                      handleTransactionPress(tx);
-                    }
-                  }}
-                  onLongPress={() => handleLongPressTx(tx)}
-                  colors={colors}
-                  styles={styles}
-                />
-              );
-            })}
-          </View>
-        )}
-        ListEmptyComponent={
-          !loading ? (
-            <View style={styles.emptyContainer}>
-              <Text style={styles.emptyTitle}>No transactions yet</Text>
-              <Text style={styles.emptySubtitle}>
-                Add your first transaction to see your overview
-              </Text>
+          <AppHeader
+            title={`${selectedTxIds.size} Selected`}
+            showSettings={false}
+            rightAction={
               <TouchableOpacity
-                style={styles.emptyAddBtn}
-                onPress={() => navigation.navigate("AddTransaction" as any)}
-                activeOpacity={0.8}>
-                <Ionicons
-                  name="add"
-                  size={20}
-                  color={colors.onPrimaryContainer}
-                />
-                <Text style={styles.emptyAddText}>Add Transaction</Text>
+                onPress={exitSelectionMode}
+                style={{ paddingHorizontal: 12, paddingVertical: 6 }}
+                activeOpacity={0.7}>
+                <Text style={{ color: colors.primary, fontWeight: "700", fontSize: 16 }}>
+                  Done
+                </Text>
               </TouchableOpacity>
-            </View>
-          ) : null
-        }
+            }
+          />
+        ) : (
+          <AppHeader title="Transactions" />
+        )}
+
+        <SectionList<TransactionRowModel, TransactionDaySection>
+          sections={groupedTransactions}
+          keyExtractor={keyExtractor}
+          renderSectionHeader={renderSectionHeader}
+          renderItem={renderItem}
+          maxToRenderPerBatch={12}
+          updateCellsBatchingPeriod={40}
+          windowSize={7}
+          initialNumToRender={12}
+          removeClippedSubviews={Platform.OS === "android"}
+          onEndReached={handleLoadMore}
+          onEndReachedThreshold={0.4}
+          ListHeaderComponent={listHeader}
+          ListFooterComponent={listFooter}
+          contentContainerStyle={{ paddingBottom: tabBarHeight + 20 }}
+          showsVerticalScrollIndicator={false}
+          stickySectionHeadersEnabled={false}
+          ListEmptyComponent={
+            !loading ? (
+              <View style={styles.emptyContainer}>
+                <Text style={styles.emptyTitle}>No transactions yet</Text>
+                <Text style={styles.emptySubtitle}>
+                  Add your first transaction to see your overview
+                </Text>
+                <TouchableOpacity
+                  style={styles.emptyAddBtn}
+                  onPress={() => navigation.navigate("AddTransaction" as any)}
+                  activeOpacity={0.8}>
+                  <Ionicons name="add" size={20} color={colors.onPrimaryContainer} />
+                  <Text style={styles.emptyAddText}>Add Transaction</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null
+          }
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -198,7 +292,6 @@ export const TransactionListScreen: React.FC = () => {
         />
       </View>
 
-      {/* Filter Modal */}
       <TransactionFilterModal
         visible={showFilterModal}
         filterType={tempTypeFilter}
@@ -218,7 +311,6 @@ export const TransactionListScreen: React.FC = () => {
         onClose={() => setShowFilterModal(false)}
       />
 
-      {/* Custom Date Range Modal */}
       <CustomDateRangeModal
         visible={showCustomDateModal}
         startDate={tempCustomStartDate}

@@ -1,109 +1,120 @@
 import { TransactionSummary } from "./TransactionSummary";
-import React, { useEffect, useRef } from "react";
-import { View, TouchableOpacity, Animated } from "react-native";
+import React, { useCallback, useEffect, useRef } from "react";
+import { View, TouchableOpacity, Animated, StyleSheet } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
-import { Transaction } from "../../../shared/types";
-import { isSecretTransaction } from "../../wallets/model/walletVisibility";
-import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { Card, IconChip } from "../../../shared/ui";
+import { Category, Transaction, WalletAccount } from "../../../shared/types";
+import { IconChip } from "../../../shared/ui";
 
-import { format } from "date-fns";
-
-export const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
 export interface TransactionRowItemProps {
   tx: Transaction;
-  cat: any;
-  walletsMap: Record<string, any>;
-  secretWalletIds: Set<string>;
+  cat: Category | null;
+  fromWallet: WalletAccount | null;
+  toWallet: WalletAccount | null;
+  timeLabel: string;
+  isSecret: boolean;
   isAdjustment: boolean;
-  isFirst: boolean;
-  isLast: boolean;
-  isOnlyOne: boolean;
   isSelected: boolean;
   isSelectionMode: boolean;
-  onPress: () => void;
-  onLongPress: () => void;
-  colors: any;
-  styles: any;
+  onPressItem: (tx: Transaction) => void;
+  onLongPressItem: (tx: Transaction) => void;
+  surfaceBg: string;
+  borderColor: string;
+  accentVibrant: string;
+  accentGlowSoft: string;
+  onAccentVibrant: string;
+  onSurfaceVariant: string;
+  primaryColor: string;
+  iconBadgeStyle: any;
 }
+
+/**
+ * Memoized single-transaction row optimized for 60 FPS scrolling:
+ * - Opaque card surface + crisp border (no blur/glass views inside list rows)
+ * - Precomputed `timeLabel` (no `date-fns` formatting during render)
+ * - Native-driver-only animations (`useNativeDriver: true`)
+ * - Stable callbacks keyed by transaction object (no per-row inline closures)
+ */
 export const TransactionRowItem: React.FC<TransactionRowItemProps> = React.memo(
   ({
     tx,
     cat,
-    walletsMap,
-    secretWalletIds,
+    fromWallet,
+    toWallet,
+    timeLabel,
+    isSecret,
     isAdjustment,
     isSelected,
     isSelectionMode,
-    onPress,
-    onLongPress,
-    colors,
-    styles,
+    onPressItem,
+    onLongPressItem,
+    surfaceBg,
+    borderColor,
+    accentVibrant,
+    accentGlowSoft,
+    onAccentVibrant,
+    onSurfaceVariant,
+    primaryColor,
+    iconBadgeStyle,
   }) => {
-    const { glow } = useAppTheme();
-    const anim = useRef(
-      new Animated.Value(isSelectionMode && isSelected ? 1 : 0),
-    ).current;
+    const selectedActive = isSelectionMode && isSelected;
+    const anim = useRef(new Animated.Value(selectedActive ? 1 : 0)).current;
 
     useEffect(() => {
       Animated.timing(anim, {
-        toValue: isSelectionMode && isSelected ? 1 : 0,
-        duration: 180,
-        useNativeDriver: false,
+        toValue: selectedActive ? 1 : 0,
+        duration: 160,
+        useNativeDriver: true,
       }).start();
-    }, [isSelected, isSelectionMode]);
+    }, [anim, selectedActive]);
 
-    const animatedBg = anim.interpolate({
-      inputRange: [0, 1],
-      outputRange: ["transparent", glow.accentGlowSoft],
-    });
+    const handlePress = useCallback(() => {
+      onPressItem(tx);
+    }, [onPressItem, tx]);
+
+    const handleLongPress = useCallback(() => {
+      onLongPressItem(tx);
+    }, [onLongPressItem, tx]);
 
     const isTransfer = tx.type === "transfer";
-    const fromWallet = tx.accountId ? walletsMap[tx.accountId] : null;
-    const toWallet = tx.toAccountId ? walletsMap[tx.toAccountId] : null;
 
     return (
-      <Card
-        key={tx.id}
-        variant="glass"
-        padding="none"
-        borderRadius={20}
-        style={
-          isSelected
-            ? { borderColor: glow.accentVibrant, borderWidth: 1.5 }
-            : undefined
-        }>
-        <AnimatedTouchable
+      <View
+        style={[
+          rowStyles.card,
+          {
+            backgroundColor: surfaceBg,
+            borderColor: isSelected ? accentVibrant : borderColor,
+            borderWidth: isSelected ? 1.5 : 1,
+          },
+        ]}>
+        <Animated.View
+          pointerEvents="none"
           style={[
+            StyleSheet.absoluteFill,
             {
-              flexDirection: "row",
-              alignItems: "center",
-              paddingHorizontal: 14,
-              paddingVertical: 13,
-              backgroundColor: animatedBg,
+              backgroundColor: accentGlowSoft,
+              opacity: anim,
             },
           ]}
-          onPress={onPress}
-          onLongPress={onLongPress}
-          activeOpacity={0.75}>
+        />
+        <TouchableOpacity
+          style={rowStyles.touchable}
+          onPress={handlePress}
+          onLongPress={handleLongPress}
+          activeOpacity={0.75}
+          accessibilityRole="button"
+          accessibilityLabel={tx.description || cat?.name || "Transaction"}>
           <TransactionSummary
             transaction={tx}
             category={cat}
             fromWallet={fromWallet}
             toWallet={toWallet}
-            dateLabel={format(new Date(tx.date), "hh:mm a")}
-            secret={isSecretTransaction(tx, secretWalletIds)}
+            dateLabel={timeLabel}
+            secret={isSecret}
             adjustment={isAdjustment}
             leading={
-              <View
-                style={{
-                  width: 44,
-                  height: 44,
-                  marginRight: 14,
-                  justifyContent: "center",
-                  alignItems: "center",
-                }}>
+              <View style={rowStyles.leadingWrap}>
                 <Animated.View
                   style={{
                     position: "absolute",
@@ -118,14 +129,16 @@ export const TransactionRowItem: React.FC<TransactionRowItemProps> = React.memo(
                         ? "swap-horizontal-outline"
                         : isAdjustment
                           ? "wallet-outline"
-                          : cat?.icon || "receipt-outline") as React.ComponentProps<typeof Ionicons>["name"]
+                          : cat?.icon || "receipt-outline") as React.ComponentProps<
+                        typeof Ionicons
+                      >["name"]
                     }
                     color={
                       isTransfer
-                        ? colors.onSurfaceVariant
+                        ? onSurfaceVariant
                         : isAdjustment
                           ? "teal"
-                          : cat?.color || colors.primary
+                          : cat?.color || primaryColor
                     }
                     size="md"
                   />
@@ -133,11 +146,11 @@ export const TransactionRowItem: React.FC<TransactionRowItemProps> = React.memo(
 
                 <Animated.View
                   style={[
-                    styles.iconBadge,
+                    iconBadgeStyle,
                     {
                       position: "absolute",
                       marginRight: 0,
-                      backgroundColor: glow.accentVibrant,
+                      backgroundColor: accentVibrant,
                       opacity: anim,
                       transform: [
                         {
@@ -150,13 +163,36 @@ export const TransactionRowItem: React.FC<TransactionRowItemProps> = React.memo(
                     },
                   ]}
                   pointerEvents={isSelected ? "auto" : "none"}>
-                  <Ionicons name="checkmark" size={22} color={glow.onAccentVibrant} />
+                  <Ionicons name="checkmark" size={22} color={onAccentVibrant} />
                 </Animated.View>
               </View>
             }
           />
-        </AnimatedTouchable>
-      </Card>
+        </TouchableOpacity>
+      </View>
     );
   },
 );
+
+const rowStyles = StyleSheet.create({
+  card: {
+    marginHorizontal: 16,
+    marginBottom: 10,
+    borderRadius: 18,
+    overflow: "hidden",
+  },
+  touchable: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    minHeight: 68,
+  },
+  leadingWrap: {
+    width: 44,
+    height: 44,
+    marginRight: 14,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+});

@@ -2,6 +2,253 @@ import * as SQLite from "expo-sqlite";
 import { DATABASE } from "../../shared/constants";
 import { invalidateCloudRestore } from "../sync/cloudRestoreState";
 
+export const CURRENT_SCHEMA_VERSION = 2;
+
+export interface SqliteLikeDatabase {
+  execAsync(source: string): Promise<void>;
+  getFirstAsync<T = any>(source: string, ...params: any[]): Promise<T | null>;
+  getAllAsync<T = any>(source: string, ...params: any[]): Promise<T[]>;
+  runAsync(source: string, ...params: any[]): Promise<any>;
+}
+
+const BASE_SCHEMA_DDL = `
+  CREATE TABLE IF NOT EXISTS sms_settings (
+    id TEXT PRIMARY KEY,
+    config TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    sync_updated_at INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    sync_status TEXT NOT NULL DEFAULT 'pending'
+  );
+
+  CREATE TABLE IF NOT EXISTS categories (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL CHECK (type IN ('income', 'expense')),
+    color TEXT,
+    icon TEXT,
+    entry_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    sync_updated_at INTEGER DEFAULT 0,
+    deleted INTEGER DEFAULT 0 CHECK (deleted IN (0, 1)),
+    sync_status TEXT DEFAULT 'synced' CHECK (sync_status IN ('pending', 'synced', 'error'))
+  );
+
+  CREATE TABLE IF NOT EXISTS budgets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    amount REAL NOT NULL CHECK (amount >= 0),
+    current_balance REAL NOT NULL DEFAULT 0,
+    period_type TEXT NOT NULL DEFAULT 'monthly',
+    period_start INTEGER,
+    category_id TEXT,
+    alerts_enabled INTEGER DEFAULT 1,
+    reset_day INTEGER NOT NULL CHECK (reset_day >= 1 AND reset_day <= 31),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    sync_updated_at INTEGER DEFAULT 0,
+    deleted INTEGER DEFAULT 0 CHECK (deleted IN (0, 1)),
+    sync_status TEXT DEFAULT 'synced' CHECK (sync_status IN ('pending', 'synced', 'error')),
+    FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE SET NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS transactions (
+    id TEXT PRIMARY KEY,
+    amount REAL NOT NULL CHECK (amount > 0),
+    type TEXT NOT NULL CHECK (type IN ('income', 'expense', 'debt', 'transfer')),
+    category_id TEXT,
+    budget_id TEXT,
+    account_id TEXT DEFAULT 'default_cash',
+    to_account_id TEXT,
+    receipt_uri TEXT,
+    description TEXT NOT NULL,
+    date TEXT NOT NULL,
+    note TEXT,
+    linked_debt_payment_id TEXT,
+    recurring_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    duplicated_at TEXT,
+    sync_updated_at INTEGER DEFAULT 0,
+    deleted INTEGER DEFAULT 0 CHECK (deleted IN (0, 1)),
+    sync_status TEXT DEFAULT 'pending' CHECK (sync_status IN ('pending', 'synced', 'error')),
+    FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE RESTRICT,
+    FOREIGN KEY (budget_id) REFERENCES budgets (id) ON DELETE SET NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS settings (
+    id TEXT PRIMARY KEY,
+    billing_period_start_day INTEGER NOT NULL DEFAULT 1 CHECK (billing_period_start_day >= 1 AND billing_period_start_day <= 31),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    firebase_sync INTEGER NOT NULL DEFAULT 0 CHECK (firebase_sync IN (0, 1)),
+    theme TEXT NOT NULL DEFAULT 'dark' CHECK (theme IN ('dark', 'light')),
+    key TEXT,
+    value TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    sync_updated_at INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+    sync_status TEXT NOT NULL DEFAULT 'pending' CHECK (sync_status IN ('pending', 'synced', 'error'))
+  );
+
+  CREATE TABLE IF NOT EXISTS debts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    debt_type TEXT DEFAULT 'i_owe',
+    amount REAL NOT NULL CHECK (amount > 0),
+    total_amount REAL NOT NULL CHECK (total_amount > 0),
+    current_balance REAL NOT NULL CHECK (current_balance >= 0),
+    monthly_payment REAL CHECK (monthly_payment >= 0),
+    interest_rate REAL CHECK (interest_rate >= 0),
+    minimum_payment REAL CHECK (minimum_payment >= 0),
+    due_date TEXT,
+    creditor TEXT,
+    description TEXT,
+    category_id TEXT,
+    budget_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    sync_updated_at INTEGER DEFAULT 0,
+    deleted INTEGER DEFAULT 0 CHECK (deleted IN (0, 1)),
+    sync_status TEXT DEFAULT 'pending' CHECK (sync_status IN ('pending', 'synced', 'error')),
+    FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE SET NULL,
+    FOREIGN KEY (budget_id) REFERENCES budgets (id) ON DELETE SET NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS debt_payments (
+    id TEXT PRIMARY KEY,
+    debt_id TEXT NOT NULL,
+    amount REAL NOT NULL CHECK (amount > 0),
+    date TEXT NOT NULL,
+    payment_date TEXT NOT NULL,
+    principal REAL DEFAULT 0 CHECK (principal >= 0),
+    interest REAL NOT NULL DEFAULT 0 CHECK (interest >= 0),
+    note TEXT,
+    linked_transaction_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    sync_updated_at INTEGER DEFAULT 0,
+    deleted INTEGER DEFAULT 0 CHECK (deleted IN (0, 1)),
+    sync_status TEXT DEFAULT 'pending' CHECK (sync_status IN ('pending', 'synced', 'error')),
+    FOREIGN KEY (debt_id) REFERENCES debts (id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS wallets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    icon TEXT,
+    color TEXT,
+    initial_balance REAL NOT NULL DEFAULT 0,
+    is_secret INTEGER NOT NULL DEFAULT 0,
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    sync_updated_at INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+    sync_status TEXT NOT NULL DEFAULT 'pending' CHECK (sync_status IN ('pending', 'synced', 'error'))
+  );
+
+  CREATE TABLE IF NOT EXISTS sync_log (
+    log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    table_name TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    operation TEXT NOT NULL CHECK (operation IN ('insert', 'update', 'delete')),
+    payload TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    is_processed INTEGER DEFAULT 0 CHECK (is_processed IN (0, 1)),
+    retry_count INTEGER DEFAULT 0,
+    error_message TEXT
+  );
+`;
+
+const V2_INDEXES_DDL = `
+  CREATE INDEX IF NOT EXISTS idx_transactions_deleted_date_id ON transactions (deleted, date DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_transactions_account_id ON transactions (account_id);
+  CREATE INDEX IF NOT EXISTS idx_transactions_to_account_id ON transactions (to_account_id);
+  CREATE INDEX IF NOT EXISTS idx_transactions_category_id ON transactions (category_id);
+  CREATE INDEX IF NOT EXISTS idx_transactions_budget_id ON transactions (budget_id);
+  CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions (date);
+  CREATE INDEX IF NOT EXISTS idx_transactions_type ON transactions (type);
+  CREATE INDEX IF NOT EXISTS idx_transactions_sync_updated ON transactions (sync_updated_at);
+  CREATE INDEX IF NOT EXISTS idx_categories_sync_updated ON categories (sync_updated_at);
+  CREATE INDEX IF NOT EXISTS idx_budgets_sync_updated ON budgets (sync_updated_at);
+  CREATE INDEX IF NOT EXISTS idx_debts_due_date ON debts (due_date);
+  CREATE INDEX IF NOT EXISTS idx_debts_category ON debts (category_id);
+  CREATE INDEX IF NOT EXISTS idx_debts_sync_updated ON debts (sync_updated_at);
+  CREATE INDEX IF NOT EXISTS idx_debt_payments_debt_id ON debt_payments (debt_id);
+  CREATE INDEX IF NOT EXISTS idx_debt_payments_date ON debt_payments (payment_date);
+  CREATE INDEX IF NOT EXISTS idx_sync_log_processed ON sync_log (is_processed);
+  CREATE INDEX IF NOT EXISTS idx_sync_log_created ON sync_log (created_at);
+  CREATE INDEX IF NOT EXISTS idx_sync_log_table ON sync_log (table_name);
+  CREATE INDEX IF NOT EXISTS idx_wallets_updated_at ON wallets (updated_at);
+  CREATE INDEX IF NOT EXISTS idx_wallets_deleted ON wallets (deleted);
+  CREATE INDEX IF NOT EXISTS idx_wallets_archived ON wallets (archived);
+`;
+
+/**
+ * Runs idempotent, rollback-safe SQLite schema migrations gated by PRAGMA user_version.
+ * Existing user rows are never dropped or overwritten.
+ */
+export async function runDatabaseMigrations(database: SqliteLikeDatabase): Promise<{
+  fromVersion: number;
+  toVersion: number;
+  ranMigrations: boolean;
+}> {
+  await database.execAsync("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+
+  const versionRow = await database.getFirstAsync<{ user_version: number }>(
+    "PRAGMA user_version",
+  );
+  const currentVersion = Number(versionRow?.user_version ?? 0);
+
+  if (currentVersion >= CURRENT_SCHEMA_VERSION) {
+    return {
+      fromVersion: currentVersion,
+      toVersion: currentVersion,
+      ranMigrations: false,
+    };
+  }
+
+  let version = currentVersion;
+
+  if (version < 1) {
+    await database.execAsync("BEGIN IMMEDIATE;");
+    try {
+      await database.execAsync(BASE_SCHEMA_DDL);
+      await database.execAsync("PRAGMA user_version = 1;");
+      await database.execAsync("COMMIT;");
+      version = 1;
+    } catch (error) {
+      await database.execAsync("ROLLBACK;").catch(() => {});
+      throw error;
+    }
+  }
+
+  if (version < 2) {
+    await database.execAsync("BEGIN IMMEDIATE;");
+    try {
+      // Ensure base tables exist even if a pre-migration DB was created with user_version = 1
+      await database.execAsync(BASE_SCHEMA_DDL);
+      await database.execAsync(V2_INDEXES_DDL);
+      await database.execAsync("PRAGMA user_version = 2;");
+      await database.execAsync("COMMIT;");
+      version = 2;
+    } catch (error) {
+      await database.execAsync("ROLLBACK;").catch(() => {});
+      throw error;
+    }
+  }
+
+  return {
+    fromVersion: currentVersion,
+    toVersion: version,
+    ranMigrations: true,
+  };
+}
+
 export class DatabaseManager {
   private static instance: DatabaseManager;
   private db: SQLite.SQLiteDatabase | null = null;
@@ -34,9 +281,6 @@ export class DatabaseManager {
       await this.initPromise;
       this.isInitialized = true;
       this.isInitializing = false;
-
-      // Recalculate entry counts after database is fully initialized
-      await this.recalculateEntryCounts();
     } catch (error) {
       this.isInitializing = false;
       this.initPromise = null;
@@ -47,8 +291,10 @@ export class DatabaseManager {
 
   private async _performInit(): Promise<void> {
     this.db = await SQLite.openDatabaseAsync(DATABASE.NAME);
-    await this.createTables();
-    await this.insertDefaultData();
+    const { ranMigrations } = await runDatabaseMigrations(this.db);
+    if (ranMigrations) {
+      await this.insertDefaultData();
+    }
   }
 
   public getDatabase(): SQLite.SQLiteDatabase {
@@ -74,15 +320,16 @@ export class DatabaseManager {
     return this.getDatabase();
   }
 
+  /**
+   * Returns the initialized database handle without issuing a redundant SELECT 1 on every call.
+   * Reopens only if the handle is absent.
+   */
   public async getHealthyDatabase(): Promise<SQLite.SQLiteDatabase> {
-    await this.ensureInitialized();
-    const database = this.getDatabase();
-    try {
-      await database.getFirstAsync("SELECT 1");
-      return database;
-    } catch {
-      return await this.reopen();
+    if (this.isInitialized && this.db) {
+      return this.db;
     }
+    await this.ensureInitialized();
+    return this.getDatabase();
   }
 
   public async ensureInitialized(): Promise<void> {
@@ -97,182 +344,7 @@ export class DatabaseManager {
 
   private async createTables(): Promise<void> {
     if (!this.db) return;
-
-    await this.db.execAsync(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA foreign_keys = ON;
-
-      CREATE TABLE IF NOT EXISTS sms_settings (
-        id TEXT PRIMARY KEY,
-        config TEXT NOT NULL,
-        enabled INTEGER NOT NULL DEFAULT 1,
-        updated_at INTEGER NOT NULL DEFAULT 0,
-        sync_updated_at INTEGER NOT NULL DEFAULT 0,
-        deleted INTEGER NOT NULL DEFAULT 0,
-        sync_status TEXT NOT NULL DEFAULT 'pending'
-      );
-
-      CREATE TABLE IF NOT EXISTS categories (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        type TEXT NOT NULL CHECK (type IN ('income', 'expense')),
-        color TEXT,
-        icon TEXT,
-        entry_count INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-        sync_updated_at INTEGER DEFAULT 0,
-        deleted INTEGER DEFAULT 0 CHECK (deleted IN (0, 1)),
-        sync_status TEXT DEFAULT 'synced' CHECK (sync_status IN ('pending', 'synced', 'error'))
-      );
-
-      CREATE TABLE IF NOT EXISTS budgets (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        amount REAL NOT NULL CHECK (amount >= 0),
-        current_balance REAL NOT NULL DEFAULT 0,
-        period_type TEXT NOT NULL DEFAULT 'monthly',
-        period_start INTEGER,
-        category_id TEXT,
-        alerts_enabled INTEGER DEFAULT 1,
-        reset_day INTEGER NOT NULL CHECK (reset_day >= 1 AND reset_day <= 31),
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-        sync_updated_at INTEGER DEFAULT 0,
-        deleted INTEGER DEFAULT 0 CHECK (deleted IN (0, 1)),
-        sync_status TEXT DEFAULT 'synced' CHECK (sync_status IN ('pending', 'synced', 'error')),
-        FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE SET NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS transactions (
-        id TEXT PRIMARY KEY,
-        amount REAL NOT NULL CHECK (amount > 0),
-        type TEXT NOT NULL CHECK (type IN ('income', 'expense', 'debt', 'transfer')),
-        category_id TEXT,
-        budget_id TEXT,
-        account_id TEXT DEFAULT 'default_cash',
-        to_account_id TEXT,
-        receipt_uri TEXT,
-        description TEXT NOT NULL,
-        date TEXT NOT NULL,
-        note TEXT,
-        linked_debt_payment_id TEXT,
-        recurring_id TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-        duplicated_at TEXT,
-        sync_updated_at INTEGER DEFAULT 0,
-        deleted INTEGER DEFAULT 0 CHECK (deleted IN (0, 1)),
-        sync_status TEXT DEFAULT 'pending' CHECK (sync_status IN ('pending', 'synced', 'error')),
-        FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE RESTRICT,
-        FOREIGN KEY (budget_id) REFERENCES budgets (id) ON DELETE SET NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS settings (
-        id TEXT PRIMARY KEY,
-        billing_period_start_day INTEGER NOT NULL DEFAULT 1 CHECK (billing_period_start_day >= 1 AND billing_period_start_day <= 31),
-        currency TEXT NOT NULL DEFAULT 'USD',
-        firebase_sync INTEGER NOT NULL DEFAULT 0 CHECK (firebase_sync IN (0, 1)),
-        theme TEXT NOT NULL DEFAULT 'dark' CHECK (theme IN ('dark', 'light')),
-        key TEXT,
-        value TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-        sync_updated_at INTEGER NOT NULL DEFAULT 0,
-        deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
-        sync_status TEXT NOT NULL DEFAULT 'pending' CHECK (sync_status IN ('pending', 'synced', 'error'))
-      );
-
-      CREATE TABLE IF NOT EXISTS debts (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        debt_type TEXT DEFAULT 'i_owe',
-        amount REAL NOT NULL CHECK (amount > 0),
-        total_amount REAL NOT NULL CHECK (total_amount > 0),
-        current_balance REAL NOT NULL CHECK (current_balance >= 0),
-        monthly_payment REAL CHECK (monthly_payment >= 0),
-        interest_rate REAL CHECK (interest_rate >= 0),
-        minimum_payment REAL CHECK (minimum_payment >= 0),
-        due_date TEXT,
-        creditor TEXT,
-        description TEXT,
-        category_id TEXT,
-        budget_id TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-        sync_updated_at INTEGER DEFAULT 0,
-        deleted INTEGER DEFAULT 0 CHECK (deleted IN (0, 1)),
-        sync_status TEXT DEFAULT 'pending' CHECK (sync_status IN ('pending', 'synced', 'error')),
-        FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE SET NULL,
-        FOREIGN KEY (budget_id) REFERENCES budgets (id) ON DELETE SET NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS debt_payments (
-        id TEXT PRIMARY KEY,
-        debt_id TEXT NOT NULL,
-        amount REAL NOT NULL CHECK (amount > 0),
-        date TEXT NOT NULL,
-        payment_date TEXT NOT NULL,
-        principal REAL DEFAULT 0 CHECK (principal >= 0),
-        interest REAL NOT NULL DEFAULT 0 CHECK (interest >= 0),
-        note TEXT,
-        linked_transaction_id TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-        sync_updated_at INTEGER DEFAULT 0,
-        deleted INTEGER DEFAULT 0 CHECK (deleted IN (0, 1)),
-        sync_status TEXT DEFAULT 'pending' CHECK (sync_status IN ('pending', 'synced', 'error')),
-        FOREIGN KEY (debt_id) REFERENCES debts (id) ON DELETE CASCADE
-      );
-
-      CREATE TABLE IF NOT EXISTS wallets (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        type TEXT NOT NULL,
-        icon TEXT,
-        color TEXT,
-        initial_balance REAL NOT NULL DEFAULT 0,
-        is_secret INTEGER NOT NULL DEFAULT 0,
-        archived INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at INTEGER NOT NULL DEFAULT 0,
-        sync_updated_at INTEGER NOT NULL DEFAULT 0,
-        deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
-        sync_status TEXT NOT NULL DEFAULT 'pending' CHECK (sync_status IN ('pending', 'synced', 'error'))
-      );
-
-      CREATE TABLE IF NOT EXISTS sync_log (
-        log_id INTEGER PRIMARY KEY AUTOINCREMENT,
-        table_name TEXT NOT NULL,
-        record_id TEXT NOT NULL,
-        operation TEXT NOT NULL CHECK (operation IN ('insert', 'update', 'delete')),
-        payload TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        is_processed INTEGER DEFAULT 0 CHECK (is_processed IN (0, 1)),
-        retry_count INTEGER DEFAULT 0,
-        error_message TEXT
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions (date);
-      CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions (category_id);
-      CREATE INDEX IF NOT EXISTS idx_transactions_budget ON transactions (budget_id);
-      CREATE INDEX IF NOT EXISTS idx_transactions_type ON transactions (type);
-      CREATE INDEX IF NOT EXISTS idx_transactions_sync_updated ON transactions (sync_updated_at);
-      CREATE INDEX IF NOT EXISTS idx_transactions_to_account ON transactions (to_account_id);
-      CREATE INDEX IF NOT EXISTS idx_categories_sync_updated ON categories (sync_updated_at);
-      CREATE INDEX IF NOT EXISTS idx_budgets_sync_updated ON budgets (sync_updated_at);
-      CREATE INDEX IF NOT EXISTS idx_debts_due_date ON debts (due_date);
-      CREATE INDEX IF NOT EXISTS idx_debts_category ON debts (category_id);
-      CREATE INDEX IF NOT EXISTS idx_debts_sync_updated ON debts (sync_updated_at);
-      CREATE INDEX IF NOT EXISTS idx_debt_payments_debt_id ON debt_payments (debt_id);
-      CREATE INDEX IF NOT EXISTS idx_debt_payments_date ON debt_payments (payment_date);
-      CREATE INDEX IF NOT EXISTS idx_sync_log_processed ON sync_log (is_processed);
-      CREATE INDEX IF NOT EXISTS idx_sync_log_created ON sync_log (created_at);
-      CREATE INDEX IF NOT EXISTS idx_sync_log_table ON sync_log (table_name);
-      CREATE INDEX IF NOT EXISTS idx_wallets_updated_at ON wallets (updated_at);
-      CREATE INDEX IF NOT EXISTS idx_wallets_deleted ON wallets (deleted);
-      CREATE INDEX IF NOT EXISTS idx_wallets_archived ON wallets (archived);
-    `);
+    await runDatabaseMigrations(this.db);
   }
 
   private async insertDefaultData(): Promise<void> {
@@ -304,9 +376,10 @@ export class DatabaseManager {
       DROP TABLE IF EXISTS settings;
       DROP TABLE IF EXISTS sync_log;
       DROP TABLE IF EXISTS sms_settings;
+      PRAGMA user_version = 0;
     `);
 
-    await this.createTables();
+    await runDatabaseMigrations(this.db);
     await this.insertDefaultData();
 
     try {
@@ -355,6 +428,7 @@ export class DatabaseManager {
           SELECT COUNT(*) 
           FROM transactions 
           WHERE transactions.category_id = categories.id
+            AND COALESCE(transactions.deleted, 0) = 0
         )
       `);
     } catch (error) {

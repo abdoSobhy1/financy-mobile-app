@@ -1,7 +1,7 @@
 import { createSlice, createAsyncThunk, PayloadAction } from "@reduxjs/toolkit";
 import { Debt, DebtPayment, DebtFormData, DebtPaymentFormData } from "../../../shared/types";
 import { db } from "../../../infrastructure/database/repositories";
-import { fetchTransactions } from "../../transactions/store/transactionsSlice";
+import { invalidateTransactions } from "../../transactions/store/transactionsSlice";
 import { fetchBudgets } from "../../budgets/store/budgetsSlice";
 
 // Async thunks for database operations
@@ -120,8 +120,8 @@ export const makeDebtPayment = createAsyncThunk(
 
       // Return both payment and updated debt, and revalidate transactions/budgets
       const updatedDebt = await db.debts.getDebtById(debtId);
-      dispatch(fetchTransactions());
-      dispatch(fetchBudgets());
+      dispatch(invalidateTransactions());
+      dispatch(fetchBudgets({ force: true }));
       return { payment: createdPayment, debt: updatedDebt };
     } catch (error) {
       console.error("Redux makeDebtPayment: Error for debt", debtId, ":", error);
@@ -158,8 +158,8 @@ export const updatePayment = createAsyncThunk(
     await db.debts.updatePaymentAndTransaction(id, paymentUpdates);
     const updatedPayment = await db.debts.getPaymentById(id);
     const updatedDebt = updatedPayment ? await db.debts.getDebtById(updatedPayment.debtId) : null;
-    dispatch(fetchTransactions());
-    dispatch(fetchBudgets());
+    dispatch(invalidateTransactions());
+    dispatch(fetchBudgets({ force: true }));
     return { payment: updatedPayment, debt: updatedDebt };
   }
 );
@@ -169,8 +169,8 @@ export const deletePayment = createAsyncThunk("debts/deletePayment", async (id: 
   const debtId = existingPayment?.debtId;
   await db.debts.deletePayment(id);
   const updatedDebt = debtId ? await db.debts.getDebtById(debtId) : null;
-  dispatch(fetchTransactions());
-  dispatch(fetchBudgets());
+  dispatch(invalidateTransactions());
+  dispatch(fetchBudgets({ force: true }));
   return { id, debt: updatedDebt };
 });
 

@@ -3,10 +3,30 @@ import { Budget, BudgetFormData } from "../../../shared/types";
 import { addMoney, parseMoneyInput, subtractMoney } from "../../../shared/utils";
 import { db } from "../../../infrastructure/database/repositories";
 
+const BUDGETS_STALE_MS = 30_000;
+
 // Async thunks for database operations
-export const fetchBudgets = createAsyncThunk("budgets/fetchBudgets", async () => {
-  return await db.budgets.getAllBudgets();
-});
+export const fetchBudgets = createAsyncThunk<Budget[], { force?: boolean } | undefined>(
+  "budgets/fetchBudgets",
+  async () => {
+    return await db.budgets.getAllBudgets();
+  },
+  {
+    condition: (arg, { getState }) => {
+      if (arg?.force) return true;
+      const state = (getState() as any)?.budgets as BudgetsState | undefined;
+      if (!state) return true;
+      if (state.loading) return false;
+      if (
+        state.lastFetchedAt !== null &&
+        Date.now() - state.lastFetchedAt < BUDGETS_STALE_MS
+      ) {
+        return false;
+      }
+      return true;
+    },
+  },
+);
 
 export const fetchBudgetProgress = createAsyncThunk("budgets/fetchBudgetProgress", async () => {
   return await db.budgets.getAllBudgetProgress();
@@ -94,6 +114,7 @@ interface BudgetsState {
   >;
   loading: boolean;
   error: string | null;
+  lastFetchedAt: number | null;
 }
 
 const initialState: BudgetsState = {
@@ -103,6 +124,7 @@ const initialState: BudgetsState = {
   spendingByCategory: {},
   loading: false,
   error: null,
+  lastFetchedAt: null,
 };
 
 const budgetsSlice = createSlice({
@@ -147,6 +169,7 @@ const budgetsSlice = createSlice({
       })
       .addCase(fetchBudgets.fulfilled, (state, action) => {
         state.loading = false;
+        state.lastFetchedAt = Date.now();
         state.items = {};
         state.ids = [];
         action.payload.forEach((budget) => {

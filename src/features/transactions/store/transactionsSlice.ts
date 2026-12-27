@@ -3,14 +3,22 @@ import {
   Transaction,
   TransactionFilters,
   TransactionFormData,
+  WalletAccount,
 } from "../../../shared/types";
 import { db } from "../../../infrastructure/database/repositories";
+import type {
+  DashboardSqlAggregates,
+  TransactionPageQuery,
+  TransactionPageResult,
+} from "../repositories/transactionsRepository";
 import {
   formatCurrency,
   getDateRangeForBillingPeriod,
   parseMoneyInput,
 } from "../../../shared/utils";
 import { startOfWeek, endOfWeek } from "date-fns";
+
+const STALE_TTL_MS = 30_000;
 
 async function checkAndTriggerBudgetAlert(tx: Transaction, state: any) {
   try {
@@ -22,11 +30,12 @@ async function checkAndTriggerBudgetAlert(tx: Transaction, state: any) {
       (b) =>
         !b.deleted &&
         b.alertsEnabled !== false &&
-        (b.id === tx.budgetId || (b.categoryId && b.categoryId === tx.categoryId))
+        (b.id === tx.budgetId || (b.categoryId && b.categoryId === tx.categoryId)),
     );
     if (matchingBudgets.length === 0) return;
 
-    const NotificationService = require("../../../infrastructure/notifications/notificationService").default;
+    const NotificationService =
+      require("../../../infrastructure/notifications/notificationService").default;
     const notifService = NotificationService.getInstance();
 
     for (const budget of matchingBudgets) {
@@ -41,7 +50,7 @@ async function checkAndTriggerBudgetAlert(tx: Transaction, state: any) {
       const progress = await db.budgets.getBudgetProgressForPeriod(
         budget.id,
         range.start.toISOString(),
-        range.end.toISOString()
+        range.end.toISOString(),
       );
       if (progress && progress.percentageUsed >= 80) {
         await notifService.sendBudgetAlertNotification(
@@ -49,7 +58,7 @@ async function checkAndTriggerBudgetAlert(tx: Transaction, state: any) {
           formatCurrency(progress.spent),
           formatCurrency(budget.amount),
           progress.percentageUsed,
-          budget.id
+          budget.id,
         );
       }
     }
@@ -58,11 +67,126 @@ async function checkAndTriggerBudgetAlert(tx: Transaction, state: any) {
   }
 }
 
-// Async thunks for database operations
-export const fetchTransactions = createAsyncThunk(
+export interface FetchTransactionsPageArgs extends TransactionPageQuery {
+  append?: boolean;
+  queryKey?: string;
+  force?: boolean;
+}
+
+export const fetchTransactionsPage = createAsyncThunk<
+  TransactionPageResult & { append: boolean; queryKey: string },
+  FetchTransactionsPageArgs | undefined
+>(
+  "transactions/fetchTransactionsPage",
+  async (args) => {
+    const query = args || {};
+    const append = Boolean(query.append);
+    const queryKey = query.queryKey || "default";
+    const result = await db.transactions.getTransactionsPage({
+      ...query,
+      limit: query.limit ?? 50,
+      includeNetTotal: !append,
+    });
+    return { ...result, append, queryKey };
+  },
+  {
+    condition: (args, { getState }) => {
+      if (args?.force || args?.append) return true;
+      const state = (getState() as any)?.transactions as TransactionsState | undefined;
+      if (!state) return true;
+      if (state.loading) return false;
+      const queryKey = args?.queryKey || "default";
+      if (
+        state.lastQueryKey === queryKey &&
+        state.lastFetchedVersion === state.dataVersion &&
+        state.lastFetchedAt !== null &&
+        Date.now() - state.lastFetchedAt < STALE_TTL_MS
+      ) {
+        return false;
+      }
+      return true;
+    },
+  },
+);
+
+/**
+ * Bounded paginated refresh (LIMIT 50) kept for legacy callers.
+ * Never performs a full-table scan.
+ */
+export const fetchTransactions = createAsyncThunk<
+  Transaction[],
+  (TransactionFilters & { force?: boolean; limit?: number }) | undefined
+>(
   "transactions/fetchTransactions",
-  async (filters?: TransactionFilters) => {
-    return await db.transactions.getAllTransactions(filters);
+  async (filters) => {
+    const page = await db.transactions.getTransactionsPage({
+      dateRange: filters?.dateRange,
+      type: filters?.type,
+      categoryIds: filters?.categoryId ? [filters.categoryId] : undefined,
+      budgetIds: filters?.budgetId ? [filters.budgetId] : undefined,
+      limit: filters?.limit ?? 50,
+      includeNetTotal: false,
+    });
+    return page.items;
+  },
+  {
+    condition: (filters, { getState }) => {
+      if (filters?.force) return true;
+      const state = (getState() as any)?.transactions as TransactionsState | undefined;
+      if (!state) return true;
+      if (state.loading) return false;
+      if (
+        state.ids.length > 0 &&
+        state.lastFetchedVersion === state.dataVersion &&
+        state.lastFetchedAt !== null &&
+        Date.now() - state.lastFetchedAt < STALE_TTL_MS
+      ) {
+        return false;
+      }
+      return true;
+    },
+  },
+);
+
+export interface FetchDashboardAggregatesArgs {
+  startIso: string;
+  endIso: string;
+  prevStartIso: string;
+  prevEndIso: string;
+  todayStartIso: string;
+  todayEndIso: string;
+  wallets: WalletAccount[];
+  budgets: Array<{ id: string; categoryId?: string; deleted?: boolean }>;
+  rangeKey: string;
+  force?: boolean;
+}
+
+export const fetchDashboardAggregates = createAsyncThunk<
+  { data: DashboardSqlAggregates; rangeKey: string },
+  FetchDashboardAggregatesArgs
+>(
+  "transactions/fetchDashboardAggregates",
+  async (args) => {
+    const data = await db.transactions.getDashboardAggregates(args);
+    return { data, rangeKey: args.rangeKey };
+  },
+  {
+    condition: (args, { getState }) => {
+      if (args.force) return true;
+      const state = (getState() as any)?.transactions as TransactionsState | undefined;
+      if (!state) return true;
+      if (state.dashboardLoading) return false;
+      if (
+        state.dashboardSnapshot &&
+        state.dashboardRangeKey === args.rangeKey &&
+        state.dashboardVersion === state.dataVersion &&
+        state.dashboardFetchedAt !== null &&
+        Date.now() - state.dashboardFetchedAt < STALE_TTL_MS
+      ) {
+        return false;
+      }
+      return true;
+    },
   },
 );
 
@@ -97,10 +221,9 @@ export const updateTransaction = createAsyncThunk(
       id: string;
       updates: Partial<TransactionFormData>;
     },
-    { getState }
+    { getState },
   ) => {
-    const transactionUpdates: Partial<Omit<Transaction, "id" | "createdAt">> =
-      {};
+    const transactionUpdates: Partial<Omit<Transaction, "id" | "createdAt">> = {};
 
     if (updates.amount !== undefined) {
       transactionUpdates.amount = parseMoneyInput(updates.amount);
@@ -171,13 +294,26 @@ export const fetchTransactionStats = createAsyncThunk(
   },
 );
 
-// State interface
-interface TransactionsState {
+export interface TransactionsState {
   items: Record<string, Transaction>;
   ids: string[];
   loading: boolean;
+  loadingMore: boolean;
+  hasMore: boolean;
+  nextCursor: { date: string; id: string } | null;
+  totalCount: number;
+  filteredNetTotal: number;
   error: string | null;
   filters: TransactionFilters;
+  lastFetchedAt: number | null;
+  lastFetchedVersion: number;
+  lastQueryKey: string | null;
+  dataVersion: number;
+  dashboardSnapshot: DashboardSqlAggregates | null;
+  dashboardLoading: boolean;
+  dashboardFetchedAt: number | null;
+  dashboardVersion: number;
+  dashboardRangeKey: string | null;
   stats: {
     totalIncome: number;
     totalExpenses: number;
@@ -189,8 +325,22 @@ const initialState: TransactionsState = {
   items: {},
   ids: [],
   loading: false,
+  loadingMore: false,
+  hasMore: false,
+  nextCursor: null,
+  totalCount: 0,
+  filteredNetTotal: 0,
   error: null,
   filters: {},
+  lastFetchedAt: null,
+  lastFetchedVersion: -1,
+  lastQueryKey: null,
+  dataVersion: 0,
+  dashboardSnapshot: null,
+  dashboardLoading: false,
+  dashboardFetchedAt: null,
+  dashboardVersion: -1,
+  dashboardRangeKey: null,
   stats: null,
 };
 
@@ -207,6 +357,10 @@ const transactionsSlice = createSlice({
     clearError: (state) => {
       state.error = null;
     },
+    /** Marks transaction caches stale after out-of-band SQLite writes (widget, SMS, sync, debt payment, transfer). */
+    invalidateTransactions: (state) => {
+      state.dataVersion += 1;
+    },
     /** Update in-memory syncStatus after a successful push to Firebase */
     markSynced: (state, action: PayloadAction<string>) => {
       if (state.items[action.payload]) {
@@ -215,7 +369,53 @@ const transactionsSlice = createSlice({
     },
   },
   extraReducers: (builder) => {
-    // Fetch transactions
+    // Paginated fetch
+    builder
+      .addCase(fetchTransactionsPage.pending, (state, action) => {
+        if (action.meta.arg?.append) {
+          state.loadingMore = true;
+        } else {
+          state.loading = true;
+        }
+        state.error = null;
+      })
+      .addCase(fetchTransactionsPage.fulfilled, (state, action) => {
+        const { items, hasMore, nextCursor, append, queryKey, totalCount, filteredNetTotal } =
+          action.payload;
+        if (append) {
+          state.loadingMore = false;
+          const existing = new Set(state.ids);
+          for (const tx of items) {
+            state.items[tx.id] = tx;
+            if (!existing.has(tx.id)) {
+              state.ids.push(tx.id);
+              existing.add(tx.id);
+            }
+          }
+        } else {
+          state.loading = false;
+          state.items = {};
+          state.ids = [];
+          for (const tx of items) {
+            state.items[tx.id] = tx;
+            state.ids.push(tx.id);
+          }
+          if (totalCount !== undefined) state.totalCount = totalCount;
+          if (filteredNetTotal !== undefined) state.filteredNetTotal = filteredNetTotal;
+        }
+        state.hasMore = hasMore;
+        state.nextCursor = nextCursor;
+        state.lastQueryKey = queryKey;
+        state.lastFetchedAt = Date.now();
+        state.lastFetchedVersion = state.dataVersion;
+      })
+      .addCase(fetchTransactionsPage.rejected, (state, action) => {
+        state.loading = false;
+        state.loadingMore = false;
+        state.error = action.error.message || "Failed to fetch transactions";
+      });
+
+    // Legacy bounded fetchTransactions (LIMIT 50)
     builder
       .addCase(fetchTransactions.pending, (state) => {
         state.loading = true;
@@ -229,10 +429,28 @@ const transactionsSlice = createSlice({
           state.items[transaction.id] = transaction;
           state.ids.push(transaction.id);
         });
+        state.lastFetchedAt = Date.now();
+        state.lastFetchedVersion = state.dataVersion;
       })
       .addCase(fetchTransactions.rejected, (state, action) => {
         state.loading = false;
         state.error = action.error.message || "Failed to fetch transactions";
+      });
+
+    // Dashboard SQL aggregates
+    builder
+      .addCase(fetchDashboardAggregates.pending, (state) => {
+        state.dashboardLoading = true;
+      })
+      .addCase(fetchDashboardAggregates.fulfilled, (state, action) => {
+        state.dashboardLoading = false;
+        state.dashboardSnapshot = action.payload.data;
+        state.dashboardRangeKey = action.payload.rangeKey;
+        state.dashboardFetchedAt = Date.now();
+        state.dashboardVersion = state.dataVersion;
+      })
+      .addCase(fetchDashboardAggregates.rejected, (state) => {
+        state.dashboardLoading = false;
       });
 
     // Add transaction
@@ -245,7 +463,10 @@ const transactionsSlice = createSlice({
         state.loading = false;
         const transaction = action.payload;
         state.items[transaction.id] = transaction;
-        state.ids.unshift(transaction.id); // Add to beginning for latest first
+        if (!state.ids.includes(transaction.id)) {
+          state.ids.unshift(transaction.id);
+        }
+        state.dataVersion += 1;
       })
       .addCase(addTransaction.rejected, (state, action) => {
         state.loading = false;
@@ -263,6 +484,7 @@ const transactionsSlice = createSlice({
         if (action.payload) {
           state.items[action.payload.id] = action.payload;
         }
+        state.dataVersion += 1;
       })
       .addCase(updateTransaction.rejected, (state, action) => {
         state.loading = false;
@@ -280,6 +502,7 @@ const transactionsSlice = createSlice({
         const id = action.payload;
         delete state.items[id];
         state.ids = state.ids.filter((transactionId) => transactionId !== id);
+        state.dataVersion += 1;
       })
       .addCase(deleteTransaction.rejected, (state, action) => {
         state.loading = false;
@@ -297,6 +520,7 @@ const transactionsSlice = createSlice({
           delete state.items[id];
         });
         state.ids = state.ids.filter((transactionId) => !idSet.has(transactionId));
+        state.dataVersion += 1;
       })
       .addCase(deleteMultipleTransactions.rejected, (state, action) => {
         state.loading = false;
@@ -313,7 +537,10 @@ const transactionsSlice = createSlice({
         state.loading = false;
         const transaction = action.payload;
         state.items[transaction.id] = transaction;
-        state.ids.unshift(transaction.id); // Add to beginning for latest first
+        if (!state.ids.includes(transaction.id)) {
+          state.ids.unshift(transaction.id);
+        }
+        state.dataVersion += 1;
       })
       .addCase(duplicateTransaction.rejected, (state, action) => {
         state.loading = false;
@@ -330,6 +557,11 @@ const transactionsSlice = createSlice({
   },
 });
 
-export const { setFilters, clearFilters, clearError, markSynced } =
-  transactionsSlice.actions;
+export const {
+  setFilters,
+  clearFilters,
+  clearError,
+  invalidateTransactions,
+  markSynced,
+} = transactionsSlice.actions;
 export default transactionsSlice.reducer;

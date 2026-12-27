@@ -3,10 +3,31 @@ import { Settings } from "../../../shared/types";
 import { db } from "../../../infrastructure/database/repositories";
 import { setActiveCurrency } from "../../../shared/utils";
 
+const SETTINGS_STALE_MS = 30_000;
+
 // Async thunks for database operations
-export const fetchSettings = createAsyncThunk("settings/fetchSettings", async () => {
-  return await db.settings.getSettings();
-});
+export const fetchSettings = createAsyncThunk<Settings | null, { force?: boolean } | undefined>(
+  "settings/fetchSettings",
+  async () => {
+    return await db.settings.getSettings();
+  },
+  {
+    condition: (arg, { getState }) => {
+      if (arg?.force) return true;
+      const state = (getState() as any)?.settings as SettingsState | undefined;
+      if (!state) return true;
+      if (state.loading) return false;
+      if (
+        state.data !== null &&
+        state.lastFetchedAt !== null &&
+        Date.now() - state.lastFetchedAt < SETTINGS_STALE_MS
+      ) {
+        return false;
+      }
+      return true;
+    },
+  },
+);
 
 export const updateSettings = createAsyncThunk(
   "settings/updateSettings",
@@ -67,6 +88,7 @@ interface SettingsState {
   daysUntilNextBillingPeriod: number | null;
   loading: boolean;
   error: string | null;
+  lastFetchedAt: number | null;
 }
 
 const initialState: SettingsState = {
@@ -79,6 +101,7 @@ const initialState: SettingsState = {
   daysUntilNextBillingPeriod: null,
   loading: false,
   error: null,
+  lastFetchedAt: null,
 };
 
 const settingsSlice = createSlice({
@@ -98,6 +121,7 @@ const settingsSlice = createSlice({
       })
       .addCase(fetchSettings.fulfilled, (state, action) => {
         state.loading = false;
+        state.lastFetchedAt = Date.now();
         state.data = action.payload;
         if (action.payload?.currency) setActiveCurrency(action.payload.currency);
       })
