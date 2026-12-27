@@ -28,6 +28,7 @@ export function useBudgetDetailsScreen() {
   const settingsData = useSelector((state: RootState) => state.settings.data);
 
   const [budgetTransactions, setBudgetTransactions] = useState<Transaction[]>([]);
+  const [sqlSpent, setSqlSpent] = useState<number>(0);
 
   const periodRange = useMemo(() => {
     if (budget?.period === "weekly") {
@@ -44,27 +45,37 @@ export function useBudgetDetailsScreen() {
     let active = true;
     if (!budget) {
       setBudgetTransactions([]);
+      setSqlSpent(0);
       return;
     }
-    db.transactions
-      .getTransactionsForBudgetPeriod(
+    const startIso = periodRange.start.toISOString();
+    const endIso = periodRange.end.toISOString();
+    Promise.all([
+      db.budgets.getBudgetProgressForPeriod(budgetId, startIso, endIso),
+      db.transactions.getTransactionsForBudgetPeriod(
         budgetId,
         budget.categoryId,
-        periodRange.start.toISOString(),
-        periodRange.end.toISOString(),
-      )
-      .then((rows) => {
-        if (active) setBudgetTransactions(rows);
+        startIso,
+        endIso,
+      ),
+    ])
+      .then(([progress, rows]) => {
+        if (!active) return;
+        setBudgetTransactions(rows);
+        setSqlSpent(progress?.spent ?? sumMoney(rows, (tx) => tx.amount));
       })
       .catch(() => {
-        if (active) setBudgetTransactions([]);
+        if (!active) return;
+        setBudgetTransactions([]);
+        setSqlSpent(0);
       });
     return () => {
       active = false;
     };
   }, [budget, budgetId, periodRange, dataVersion]);
 
-  const spent = sumMoney(budgetTransactions, (tx) => tx.amount);
+  // Exact SQL aggregate across ALL matching expenses in the period (never capped at 200 rows)
+  const spent = sqlSpent;
   const remaining = subtractMoney(budget?.amount ?? 0, spent);
   const progressPercentage = percentage(spent, budget?.amount ?? 0);
   const isOver = spent > (budget?.amount ?? 0);

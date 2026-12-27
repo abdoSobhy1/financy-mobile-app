@@ -261,7 +261,8 @@ export class BudgetRepository {
       claimsUnassignedCategory = !primaryForCat || primaryForCat.id === id;
     }
 
-    // Calculate total spent in this budget for the specified period (integer minor units, secret & archived wallets excluded)
+    // Calculate total spent in this budget for the specified period (integer minor units, secret wallets excluded).
+    // Archived non-secret wallets preserve historical spending; deleted secret wallets remain excluded.
     // An expense explicitly assigned to a different budget_id NEVER counts here.
     const spentResult = (await database.getFirstAsync(
       `
@@ -272,7 +273,12 @@ export class BudgetRepository {
         AND LOWER(COALESCE(description, '')) NOT LIKE '%balance adjustment%'
         AND LOWER(COALESCE(description, '')) NOT LIKE '%reconcil%'
         AND COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') NOT IN (
-          SELECT id FROM wallets WHERE COALESCE(deleted, 0) = 0 AND (is_secret = 1 OR archived = 1)
+          SELECT id FROM wallets WHERE is_secret = 1 OR LOWER(COALESCE(type, '')) = 'secret'
+        )
+        AND (
+          to_account_id IS NULL OR TRIM(to_account_id) = '' OR to_account_id NOT IN (
+            SELECT id FROM wallets WHERE is_secret = 1 OR LOWER(COALESCE(type, '')) = 'secret'
+          )
         )
         AND (
           budget_id = ?

@@ -96,9 +96,9 @@ function getEligibleTransactions(
   dataset: FinancialQueryDataset,
   includeTransfers = false,
 ): Transaction[] {
-  const activeWallets = dataset.wallets.filter((w) => !w.deleted && !w.archived);
+  // Include ALL secret wallets (even archived/deleted) so secret rows never leak.
   const secretWalletIds = new Set(
-    activeWallets.filter((w) => isSecretWallet(w)).map((w) => w.id),
+    dataset.wallets.filter((w) => isSecretWallet(w)).map((w) => w.id),
   );
 
   return dataset.transactions.filter((tx) => {

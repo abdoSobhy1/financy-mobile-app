@@ -450,3 +450,23 @@ export async function consumeOcrQuota(): Promise<OcrQuotaStatus> {
 
   return nextStatus;
 }
+
+/**
+ * Clears all in-memory and persisted OCR owner/quota caches on sign-out or user switch
+ * so one account's owner status or daily quota never leaks into the next account.
+ */
+export async function clearOcrQuotaCache(): Promise<void> {
+  memoryOwnerCache = null;
+  ownerHydrationPromise = null;
+  memoryQuotaCache = null;
+  backgroundSyncPromise = null;
+  backgroundSyncUid = null;
+  try {
+    await AsyncStorage.multiRemove([
+      OWNER_STATUS_STORAGE_KEY,
+      LOCAL_USAGE_STORAGE_KEY,
+    ]);
+  } catch {
+    // Ignore storage removal errors
+  }
+}

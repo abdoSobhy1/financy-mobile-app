@@ -319,7 +319,28 @@ export class WalletRepository {
     await this.ensureInitialized();
     const database = this.db.getDatabase();
 
-    await database.runAsync(`DELETE FROM wallets WHERE id = ?`, [id]);
+    // Check if the wallet is a Secret Vault. Deleting a secret wallet MUST keep a
+    // soft-deleted secret tombstone row so its historical transactions NEVER leak
+    // into public aggregates or lists.
+    const existing = (await database.getFirstAsync(
+      "SELECT is_secret, type FROM wallets WHERE id = ?",
+      [id],
+    )) as { is_secret?: number; type?: string } | null;
+    const isSecret =
+      Boolean(existing?.is_secret === 1) ||
+      String(existing?.type || "").trim().toLowerCase() === "secret";
+
+    if (isSecret) {
+      const now = Date.now();
+      await database.runAsync(
+        `UPDATE wallets
+         SET deleted = 1, is_secret = 1, updated_at = ?, sync_updated_at = ?, sync_status = ?
+         WHERE id = ?`,
+        [now, now, options?.skipSync ? "synced" : "pending", id],
+      );
+    } else {
+      await database.runAsync(`DELETE FROM wallets WHERE id = ?`, [id]);
+    }
 
     try {
       await markSessionSeeded("wallets", options?.userId);

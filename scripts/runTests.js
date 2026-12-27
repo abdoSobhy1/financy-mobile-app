@@ -23,6 +23,11 @@ const mockAsyncStorage = {
     getItem: (key) => Promise.resolve(storageMap.has(key) ? storageMap.get(key) : null),
     setItem: (key, val) => { storageMap.set(key, String(val)); return Promise.resolve(); },
     removeItem: (key) => { storageMap.delete(key); return Promise.resolve(); },
+    multiRemove: (keys) => {
+      for (const k of keys || []) storageMap.delete(k);
+      return Promise.resolve();
+    },
+    getAllKeys: () => Promise.resolve(Array.from(storageMap.keys())),
     clear: () => { storageMap.clear(); return Promise.resolve(); },
   },
 };
@@ -40,6 +45,8 @@ const mockSecureStore = {
 };
 const mockNotifications = {
   DEFAULT_ACTION_IDENTIFIER: "expo.modules.notifications.actions.DEFAULT",
+  AndroidImportance: { DEFAULT: 3, HIGH: 4, LOW: 2, MAX: 5, MIN: 1, NONE: 0 },
+  AndroidNotificationVisibility: { UNKNOWN: 0, PUBLIC: 1, PRIVATE: 2, SECRET: 3 },
   SchedulableTriggerInputTypes: { DATE: "date", TIME_INTERVAL: "timeInterval", DAILY: "daily" },
   scheduleNotificationAsync: (opts) => Promise.resolve(opts.identifier || "mock_notif_id"),
   cancelScheduledNotificationAsync: () => Promise.resolve(),
@@ -47,6 +54,10 @@ const mockNotifications = {
   getAllScheduledNotificationsAsync: () => Promise.resolve([]),
   dismissNotificationAsync: () => Promise.resolve(),
   setNotificationCategoryAsync: () => Promise.resolve(),
+  setNotificationChannelAsync: () => Promise.resolve(null),
+  registerTaskAsync: () => Promise.resolve(),
+  clearLastNotificationResponseAsync: () => Promise.resolve(),
+  getLastNotificationResponseAsync: () => Promise.resolve(null),
   setNotificationHandler: () => {},
   getPermissionsAsync: () => Promise.resolve({ status: "granted", granted: true }),
   requestPermissionsAsync: () => Promise.resolve({ status: "granted", granted: true }),
@@ -227,8 +238,10 @@ if (process.argv.includes("--login-sync-test")) {
   require("../tests/unit/group0Regressions.test.ts").runGroup0RegressionTests();
 } else if (process.argv.includes("--groupA-test")) {
   require("../tests/unit/groupASecurity.test.ts").runGroupASecurityTests();
+} else if (process.argv.includes("--groupB-test")) {
+  require("../tests/unit/groupBMoney.test.ts").runGroupBMoneyTests();
 } else {
-for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test"]) {
+for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test"]) {
   const regression = require("node:child_process").spawnSync(
     process.execPath, [__filename, flag], { stdio: "inherit" },
   );

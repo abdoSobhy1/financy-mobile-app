@@ -274,7 +274,7 @@ export function useDashboardScreen() {
       try {
         dispatch(fetchCategories());
         dispatch(fetchBudgets());
-        const loadedWallets = await walletService.getWallets();
+        const loadedWallets = await walletService.getWallets({ includeArchived: true });
         setWallets(loadedWallets);
         syncDefaultTransferPair(loadedWallets);
 

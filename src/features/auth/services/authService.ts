@@ -35,7 +35,7 @@ export class AuthService {
   private static readonly GUEST_DATA_PENDING_KEY = AUTH_GUEST_DATA_PENDING_KEY;
   // True while signOut() is running, so the auth listener can't resurrect the stored session
   private signingOut = false;
-  // Per-user leftovers that used to survive sign-out
+  // Per-user leftovers that must NEVER survive sign-out or user switches
   private static readonly USER_SCOPED_KEYS = [
     "financy_user_profile_v1",
     "lastUsedCategoryId",
@@ -44,13 +44,86 @@ export class AuthService {
     "@financy/last_used_category",
     "@financy/last_used_budget",
     "overspendingAlertDismissed",
+    "dashboardHideBalances",
     "@financy_sync_tracking",
     "@financy_ai_config",
+    "@financy_ai_analysis_cache_v3",
+    "@financy_ai_analysis_prefs_v1",
     "@financy_ai_chat_sessions_v2",
     "@financy_ai_chat_history_v1",
+    "@financy_ai_chat_model_pref_v1",
     "@financy_ai_memories_v1",
+    "@financy_ai_voice_reply_v1",
+    "@financy_ai_voice_name_v1",
+    "@financy_ai_voice_reply_cache_v1",
     "@financy_last_proactive_insight_date",
+    "@financy_owner_status_v1",
+    "@financy_ocr_daily_usage_v1",
+    "@financy_sms_detector_config_v1",
+    "sms_detection_enabled",
+    "@financy_smart_nudges_runtime_v1",
+    "@financy_smart_nudges_settings_v1",
+    "@financy_pending_cloud_restore_v1",
+    "financy_categories_seeded_v1_guest",
+    "financy_wallets_seeded_v1_guest",
   ];
+
+  private static readonly USER_SCOPED_KEY_PREFIXES = [
+    "sms_tx_",
+    "financy_categories_seeded_v1_",
+    "financy_wallets_seeded_v1_",
+    "financy_last_sync_attempt_v1_",
+  ];
+
+  /**
+   * Completely wipes all user-scoped local caches, AsyncStorage remnants (including
+   * dynamic sms_tx_* keys, analysis cache, OCR owner/quota cache, guest flags), and
+   * in-memory singletons so zero data survives into the next account.
+   */
+  public async wipeUserScopedLocalState(): Promise<void> {
+    try {
+      const { clearCustomAIConfig } = require("../../../infrastructure/ai/aiConfigService");
+      await clearCustomAIConfig().catch(() => {});
+    } catch {}
+
+    try {
+      const { clearOcrQuotaCache } = require("../../receipts/services/ocrRateLimitService");
+      await clearOcrQuotaCache().catch(() => {});
+    } catch {}
+
+    try {
+      const { clearAiAnalysisCache } = require("../../analysis/services/aiAnalysisService");
+      await clearAiAnalysisCache().catch(() => {});
+    } catch {}
+
+    try {
+      const { clearUserPreferences } = require("../../settings/utils/userPreferences");
+      await clearUserPreferences().catch(() => {});
+    } catch {}
+
+    try {
+      const { clearSmsConfigCache } = require("../../sms/services/smsConfigService");
+      clearSmsConfigCache?.();
+    } catch {}
+
+    try {
+      const { walletService } = require("../../wallets/services/walletService");
+      walletService.clearCache();
+    } catch {}
+
+    try {
+      const keysToRemove = new Set<string>(AuthService.USER_SCOPED_KEYS);
+      const allKeys = (await AsyncStorage.getAllKeys().catch(() => [])) || [];
+      for (const key of allKeys) {
+        if (AuthService.USER_SCOPED_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+          keysToRemove.add(key);
+        }
+      }
+      await AsyncStorage.multiRemove(Array.from(keysToRemove));
+    } catch (err) {
+      console.warn("Failed to remove user-scoped AsyncStorage keys:", err);
+    }
+  }
 
   // Stop polling/queues that belong to the outgoing user
   private async stopBackgroundSync(): Promise<void> {
@@ -138,16 +211,10 @@ export class AuthService {
         if (switchingUsers && !preserveGuestData) {
           try {
             await this.stopBackgroundSync();
-            const { clearCustomAIConfig } = require("../../../infrastructure/ai/aiConfigService");
-            await clearCustomAIConfig().catch(() => {});
-            await AsyncStorage.multiRemove(AuthService.USER_SCOPED_KEYS).catch(() => {});
+            await this.wipeUserScopedLocalState();
             const dbManager = DatabaseManager.getInstance();
             await dbManager.ensureInitialized();
             await dbManager.resetDatabase();
-            if (user.isGuest || user.uid === "guest") {
-              await AsyncStorage.removeItem("financy_categories_seeded_v1_guest");
-              await AsyncStorage.removeItem("financy_wallets_seeded_v1_guest");
-            }
           } catch (dbError) {
             console.error("❌ Failed to reset database on user switch:", dbError);
           }
@@ -430,57 +497,40 @@ export class AuthService {
   public async signOut(): Promise<void> {
     this.signingOut = true;
     try {
-      const firebaseUser = this.getAuth().currentUser;
-      const storedUser = await this.getStoredUser();
-      const isGuestSession = Boolean(
-        firebaseUser?.isAnonymous || storedUser?.isGuest || storedUser?.uid === "guest",
-      );
-
       // 1. Stop the outgoing user's background work before anything else
       await this.stopBackgroundSync();
 
-      // 2. Drop the persisted session FIRST. Firebase's listener fires as soon as signOut()
-      //    runs, and it falls back to the stored session - which used to re-emit the old user.
+      // 2. Drop the persisted session & guest markers FIRST so Firebase's auth listener
+      //    cannot resurrect the old user and guest leftovers cannot bleed into the next account.
       await this.clearStoredSession();
-      if (isGuestSession) {
-        await AsyncStorage.setItem(AuthService.LAST_USER_KEY, "guest");
-        await AsyncStorage.setItem(AuthService.GUEST_DATA_PENDING_KEY, "true");
-      } else {
-        await AsyncStorage.removeItem(AuthService.LAST_USER_KEY);
-      }
+      await AsyncStorage.multiRemove([
+        AuthService.LAST_USER_KEY,
+        AuthService.GUEST_DATA_PENDING_KEY,
+      ]).catch(() => {});
 
       // 3. Sign out of Firebase
-      if (this.getAuth().currentUser) {
-        await signOut(this.getAuth());
-      }
-
-      // 4. Keep guest data on-device so it can be adopted by a later account.
-      if (!isGuestSession) {
-        try {
-          const dbManager = DatabaseManager.getInstance();
-          await dbManager.ensureInitialized();
-          await dbManager.resetDatabase();
-        } catch (dbResetErr) {
-          console.warn("Failed to reset local database on sign out:", dbResetErr);
+      try {
+        if (this.getAuth().currentUser) {
+          await signOut(this.getAuth());
         }
+      } catch (fbErr) {
+        console.warn("Firebase signOut failed (continuing local wipe):", fbErr);
       }
 
-      // 5. Clear everything else that was scoped to this user (including SecureStore AI keys, chat history, memories)
-      if (!isGuestSession) {
-        try {
-          const { clearCustomAIConfig } = require("../../../infrastructure/ai/aiConfigService");
-          await clearCustomAIConfig().catch(() => {});
-          await AsyncStorage.multiRemove(AuthService.USER_SCOPED_KEYS);
-          const { clearUserPreferences } =
-            require("../../settings/utils/userPreferences");
-          await clearUserPreferences();
-          const { walletService } = require("../../wallets/services/walletService");
-          walletService.clearCache();
-        } catch (prefError) {
-          console.warn("Failed to clear user-scoped data on sign out:", prefError);
-        }
+      // 4. ALWAYS reset local SQLite on explicit sign-out (including guest sessions)
+      //    so zero financial data survives into the next account.
+      //    (In-place guest adoption happens via signUp()/linkWithCredential without signing out.)
+      try {
+        const dbManager = DatabaseManager.getInstance();
+        await dbManager.ensureInitialized();
+        await dbManager.resetDatabase();
+      } catch (dbResetErr) {
+        console.warn("Failed to reset local database on sign out:", dbResetErr);
       }
 
+      // 5. Wipe all user-scoped AsyncStorage caches (analysis cache, OCR owner/quota cache,
+      //    SMS config & sms_tx_* remnants, AI keys/chats/memories, nudges, preferences).
+      await this.wipeUserScopedLocalState();
     } catch (error) {
       console.error("Sign out error:", error);
       throw new Error("Failed to sign out");

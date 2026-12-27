@@ -69,10 +69,7 @@ export function useWalletManagementScreen() {
   }, [loadWallets, dataVersion]);
 
   const totalNetWorth = useMemo(() => {
-    return sumMoney(
-      wallets.filter((w) => !walletService.isSecretWallet(w) && !w.archived),
-      (w) => walletBalances[w.id] || 0,
-    );
+    return walletService.calculateTotalNetWorth(wallets, walletBalances);
   }, [wallets, walletBalances]);
 
   const filteredWallets = useMemo(() => {

@@ -433,6 +433,34 @@ export function inferBudgetFromMemories<T extends MemoryRuleBudgetCandidate>(
   return bestBudget;
 }
 
+export function filterMemoriesForPrivacy<
+  T extends { name: string; isSecret?: boolean; type?: string },
+>(
+  memories: AiMemoryItem[],
+  wallets: T[],
+  includeSecretVaults: boolean,
+): AiMemoryItem[] {
+  if (includeSecretVaults || memories.length === 0) return memories;
+  const secretWalletNames = wallets
+    .filter(
+      (w) =>
+        Boolean(w?.isSecret) ||
+        String(w?.type || "").trim().toLowerCase() === "secret",
+    )
+    .map((w) => w.name)
+    .filter((name) => typeof name === "string" && name.trim().length >= 2);
+  if (secretWalletNames.length === 0) return memories;
+
+  return memories.filter((mem) => {
+    if (!mem?.content) return false;
+    const normMem = normalizeKey(mem.content);
+    const memTokens = new Set(tokenizeNormalized(mem.content));
+    return !secretWalletNames.some((secretName) =>
+      textMentionsName(normMem, memTokens, secretName),
+    );
+  });
+}
+
 /**
  * Deterministically infers the preferred wallet from saved AI Memories when the AI model
  * omits `walletName` on a transaction proposal.

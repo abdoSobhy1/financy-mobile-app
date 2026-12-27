@@ -163,8 +163,8 @@ export async function computeDailyProactiveInsight(
          AND COALESCE(t.description, '') NOT LIKE 'Balance adjustment%'
          AND NOT EXISTS (
            SELECT 1 FROM wallets w
-           WHERE w.id = COALESCE(NULLIF(t.account_id, ''), 'default_cash')
-             AND (w.is_secret = 1 OR w.archived = 1 OR w.deleted = 1)
+           WHERE w.id = COALESCE(NULLIF(TRIM(t.account_id), ''), 'default_cash')
+             AND (w.is_secret = 1 OR LOWER(COALESCE(w.type, '')) = 'secret')
          )`,
       [baselineStart, yesterdayEnd],
     )) as { total_minor: number; active_days: number } | null;

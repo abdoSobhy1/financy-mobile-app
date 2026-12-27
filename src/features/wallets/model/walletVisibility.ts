@@ -2,7 +2,10 @@ import type { Transaction, WalletAccount } from "../../../shared/types";
 
 export function isSecretWallet(wallet?: WalletAccount | null): boolean {
   if (!wallet) return false;
-  return Boolean(wallet.isSecret || (wallet as any).type === "secret");
+  return Boolean(
+    wallet.isSecret ||
+      String((wallet as any).type || "").trim().toLowerCase() === "secret",
+  );
 }
 
 export function getVisibleWallets(wallets: WalletAccount[]): WalletAccount[] {

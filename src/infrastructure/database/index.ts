@@ -260,14 +260,136 @@ const V3_LEARNING_AND_PRIVACY_DDL = `
   CREATE INDEX IF NOT EXISTS idx_pending_proposals_status ON pending_proposals (status, created_at DESC);
 `;
 
+const REQUIRED_TABLES = [
+  "sms_settings",
+  "categories",
+  "budgets",
+  "transactions",
+  "settings",
+  "debts",
+  "debt_payments",
+  "wallets",
+  "sync_log",
+  "merchant_rules",
+  "sender_rules",
+  "capture_patterns",
+  "capture_dedupe",
+  "pending_proposals",
+  "dismissed_insights",
+] as const;
+
+const REQUIRED_COLUMNS: Record<string, Array<{ name: string; definition: string }>> = {
+  categories: [
+    { name: "entry_count", definition: "INTEGER NOT NULL DEFAULT 0" },
+    { name: "sync_updated_at", definition: "INTEGER DEFAULT 0" },
+    { name: "deleted", definition: "INTEGER DEFAULT 0" },
+    { name: "sync_status", definition: "TEXT DEFAULT 'synced'" },
+  ],
+  budgets: [
+    { name: "current_balance", definition: "REAL NOT NULL DEFAULT 0" },
+    { name: "period_type", definition: "TEXT NOT NULL DEFAULT 'monthly'" },
+    { name: "period_start", definition: "INTEGER" },
+    { name: "category_id", definition: "TEXT" },
+    { name: "alerts_enabled", definition: "INTEGER DEFAULT 1" },
+    { name: "sync_updated_at", definition: "INTEGER DEFAULT 0" },
+    { name: "deleted", definition: "INTEGER DEFAULT 0" },
+    { name: "sync_status", definition: "TEXT DEFAULT 'synced'" },
+  ],
+  transactions: [
+    { name: "category_id", definition: "TEXT" },
+    { name: "budget_id", definition: "TEXT" },
+    { name: "account_id", definition: "TEXT DEFAULT 'default_cash'" },
+    { name: "to_account_id", definition: "TEXT" },
+    { name: "receipt_uri", definition: "TEXT" },
+    { name: "note", definition: "TEXT" },
+    { name: "linked_debt_payment_id", definition: "TEXT" },
+    { name: "recurring_id", definition: "TEXT" },
+    { name: "duplicated_at", definition: "TEXT" },
+    { name: "sync_updated_at", definition: "INTEGER DEFAULT 0" },
+    { name: "deleted", definition: "INTEGER DEFAULT 0" },
+    { name: "sync_status", definition: "TEXT DEFAULT 'pending'" },
+  ],
+  settings: [
+    { name: "key", definition: "TEXT" },
+    { name: "value", definition: "TEXT" },
+    { name: "sync_updated_at", definition: "INTEGER NOT NULL DEFAULT 0" },
+    { name: "deleted", definition: "INTEGER NOT NULL DEFAULT 0" },
+    { name: "sync_status", definition: "TEXT NOT NULL DEFAULT 'pending'" },
+  ],
+  debts: [
+    { name: "debt_type", definition: "TEXT DEFAULT 'i_owe'" },
+    { name: "category_id", definition: "TEXT" },
+    { name: "budget_id", definition: "TEXT" },
+    { name: "sync_updated_at", definition: "INTEGER DEFAULT 0" },
+    { name: "deleted", definition: "INTEGER DEFAULT 0" },
+    { name: "sync_status", definition: "TEXT DEFAULT 'synced'" },
+  ],
+  debt_payments: [
+    { name: "linked_transaction_id", definition: "TEXT" },
+    { name: "sync_updated_at", definition: "INTEGER DEFAULT 0" },
+    { name: "deleted", definition: "INTEGER DEFAULT 0" },
+    { name: "sync_status", definition: "TEXT DEFAULT 'synced'" },
+  ],
+  wallets: [
+    { name: "initial_balance", definition: "REAL NOT NULL DEFAULT 0" },
+    { name: "is_secret", definition: "INTEGER NOT NULL DEFAULT 0" },
+    { name: "archived", definition: "INTEGER NOT NULL DEFAULT 0" },
+    { name: "sync_updated_at", definition: "INTEGER NOT NULL DEFAULT 0" },
+    { name: "deleted", definition: "INTEGER NOT NULL DEFAULT 0" },
+    { name: "sync_status", definition: "TEXT NOT NULL DEFAULT 'pending'" },
+  ],
+  pending_proposals: [
+    { name: "foreign_currency", definition: "TEXT" },
+    { name: "to_account_id", definition: "TEXT" },
+    { name: "possible_duplicate", definition: "INTEGER NOT NULL DEFAULT 0" },
+  ],
+};
+
+async function inspectSchemaGaps(database: SqliteLikeDatabase): Promise<{
+  missingTables: string[];
+  missingColumns: Array<{ table: string; name: string; definition: string }>;
+}> {
+  const tableRows = await database.getAllAsync<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table'",
+  );
+  const existingTables = new Set(tableRows.map((r) => r.name));
+  const missingTables = REQUIRED_TABLES.filter((t) => !existingTables.has(t));
+
+  const missingColumns: Array<{ table: string; name: string; definition: string }> = [];
+  for (const [table, cols] of Object.entries(REQUIRED_COLUMNS)) {
+    if (!existingTables.has(table)) continue;
+    const info = await database.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`);
+    const existingCols = new Set(info.map((c) => c.name));
+    for (const col of cols) {
+      if (!existingCols.has(col.name)) {
+        missingColumns.push({ table, name: col.name, definition: col.definition });
+      }
+    }
+  }
+
+  return { missingTables, missingColumns };
+}
+
+async function repairMissingColumns(database: SqliteLikeDatabase): Promise<number> {
+  const { missingColumns } = await inspectSchemaGaps(database);
+  for (const col of missingColumns) {
+    await database.execAsync(
+      `ALTER TABLE ${col.table} ADD COLUMN ${col.name} ${col.definition};`,
+    );
+  }
+  return missingColumns.length;
+}
+
 /**
- * Runs idempotent, rollback-safe SQLite schema migrations gated by PRAGMA user_version.
- * Existing user rows are never dropped or overwritten.
+ * Runs idempotent, rollback-safe SQLite schema migrations with structural verification.
+ * Never trusts PRAGMA user_version blindly: detects and repairs missing tables or columns
+ * (legacy master DBs, missing columns, or interrupted resets) while skipping DDL when clean.
  */
 export async function runDatabaseMigrations(database: SqliteLikeDatabase): Promise<{
   fromVersion: number;
   toVersion: number;
   ranMigrations: boolean;
+  repaired?: boolean;
 }> {
   await database.execAsync(
     "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
@@ -279,10 +401,35 @@ export async function runDatabaseMigrations(database: SqliteLikeDatabase): Promi
   const currentVersion = Number(versionRow?.user_version ?? 0);
 
   if (currentVersion >= CURRENT_SCHEMA_VERSION) {
+    const gaps = await inspectSchemaGaps(database);
+    if (gaps.missingTables.length === 0 && gaps.missingColumns.length === 0) {
+      return {
+        fromVersion: currentVersion,
+        toVersion: currentVersion,
+        ranMigrations: false,
+        repaired: false,
+      };
+    }
+
+    // Self-repair missing tables / columns atomically without losing existing data
+    await database.execAsync("BEGIN IMMEDIATE;");
+    try {
+      await database.execAsync(BASE_SCHEMA_DDL);
+      await database.execAsync(V3_LEARNING_AND_PRIVACY_DDL);
+      await repairMissingColumns(database);
+      await database.execAsync(V2_INDEXES_DDL);
+      await database.execAsync(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
+      await database.execAsync("COMMIT;");
+    } catch (error) {
+      await database.execAsync("ROLLBACK;").catch(() => {});
+      throw error;
+    }
+
     return {
       fromVersion: currentVersion,
-      toVersion: currentVersion,
-      ranMigrations: false,
+      toVersion: CURRENT_SCHEMA_VERSION,
+      ranMigrations: true,
+      repaired: true,
     };
   }
 
@@ -292,6 +439,7 @@ export async function runDatabaseMigrations(database: SqliteLikeDatabase): Promi
     await database.execAsync("BEGIN IMMEDIATE;");
     try {
       await database.execAsync(BASE_SCHEMA_DDL);
+      await repairMissingColumns(database);
       await database.execAsync("PRAGMA user_version = 1;");
       await database.execAsync("COMMIT;");
       version = 1;
@@ -304,8 +452,9 @@ export async function runDatabaseMigrations(database: SqliteLikeDatabase): Promi
   if (version < 2) {
     await database.execAsync("BEGIN IMMEDIATE;");
     try {
-      // Ensure base tables exist even if a pre-migration DB was created with user_version = 1
+      // Ensure base tables & columns exist before creating indexes (handles legacy master DBs)
       await database.execAsync(BASE_SCHEMA_DDL);
+      await repairMissingColumns(database);
       await database.execAsync(V2_INDEXES_DDL);
       await database.execAsync("PRAGMA user_version = 2;");
       await database.execAsync("COMMIT;");
@@ -320,6 +469,7 @@ export async function runDatabaseMigrations(database: SqliteLikeDatabase): Promi
     await database.execAsync("BEGIN IMMEDIATE;");
     try {
       await database.execAsync(V3_LEARNING_AND_PRIVACY_DDL);
+      await repairMissingColumns(database);
       await database.execAsync("PRAGMA user_version = 3;");
       await database.execAsync("COMMIT;");
       version = 3;
@@ -333,6 +483,7 @@ export async function runDatabaseMigrations(database: SqliteLikeDatabase): Promi
     fromVersion: currentVersion,
     toVersion: version,
     ranMigrations: true,
+    repaired: false,
   };
 }
 
@@ -451,27 +602,40 @@ export class DatabaseManager {
     if (!this.db) return;
     await invalidateCloudRestore();
 
-    await this.db.execAsync(`
-      DROP TABLE IF EXISTS debt_payments;
-      DROP TABLE IF EXISTS debts;
-      DROP TABLE IF EXISTS wallets;
-      DROP TABLE IF EXISTS transactions;
-      DROP TABLE IF EXISTS budgets;
-      DROP TABLE IF EXISTS categories;
-      DROP TABLE IF EXISTS settings;
-      DROP TABLE IF EXISTS sync_log;
-      DROP TABLE IF EXISTS sms_settings;
-      DROP TABLE IF EXISTS merchant_rules;
-      DROP TABLE IF EXISTS sender_rules;
-      DROP TABLE IF EXISTS capture_patterns;
-      DROP TABLE IF EXISTS capture_dedupe;
-      DROP TABLE IF EXISTS pending_proposals;
-      DROP TABLE IF EXISTS dismissed_insights;
-      PRAGMA user_version = 0;
-    `);
-
-    await runDatabaseMigrations(this.db);
-    await this.insertDefaultData();
+    // Atomic DROP + recreate + index + seed inside a single SQLite transaction so an
+    // interrupted reset can NEVER leave a half-dropped schema.
+    await this.db.execAsync("BEGIN IMMEDIATE;");
+    try {
+      await this.db.execAsync(`
+        DROP TABLE IF EXISTS debt_payments;
+        DROP TABLE IF EXISTS debts;
+        DROP TABLE IF EXISTS wallets;
+        DROP TABLE IF EXISTS transactions;
+        DROP TABLE IF EXISTS budgets;
+        DROP TABLE IF EXISTS categories;
+        DROP TABLE IF EXISTS settings;
+        DROP TABLE IF EXISTS sync_log;
+        DROP TABLE IF EXISTS sms_settings;
+        DROP TABLE IF EXISTS merchant_rules;
+        DROP TABLE IF EXISTS sender_rules;
+        DROP TABLE IF EXISTS capture_patterns;
+        DROP TABLE IF EXISTS capture_dedupe;
+        DROP TABLE IF EXISTS pending_proposals;
+        DROP TABLE IF EXISTS dismissed_insights;
+      `);
+      await this.db.execAsync(BASE_SCHEMA_DDL);
+      await this.db.execAsync(V2_INDEXES_DDL);
+      await this.db.execAsync(V3_LEARNING_AND_PRIVACY_DDL);
+      await this.db.runAsync(`
+        INSERT INTO settings (id, billing_period_start_day, currency, firebase_sync, theme, created_at, updated_at, sync_updated_at, sync_status)
+        VALUES ('default', 1, 'USD', 0, 'dark', '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z', 0, 'synced')
+      `);
+      await this.db.execAsync(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
+      await this.db.execAsync("COMMIT;");
+    } catch (error) {
+      await this.db.execAsync("ROLLBACK;").catch(() => {});
+      throw error;
+    }
 
     try {
       const AsyncStorage = require("@react-native-async-storage/async-storage").default;
@@ -479,8 +643,8 @@ export class DatabaseManager {
       await AsyncStorage.removeItem("financy_wallets_seeded_v1_guest");
       await AsyncStorage.removeItem("@financy_sms_detector_config_v1");
       await AsyncStorage.removeItem("sms_detection_enabled");
-      const { getSmsConfig } = require("../../features/sms/services/smsConfigService");
-      await getSmsConfig();
+      const { clearSmsConfigCache } = require("../../features/sms/services/smsConfigService");
+      clearSmsConfigCache?.();
       const { walletService } = require("../../features/wallets/services/walletService");
       walletService.clearCache();
     } catch (e) {

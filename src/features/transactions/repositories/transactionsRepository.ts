@@ -40,15 +40,18 @@ import {
   cleanTransactionData,
 } from "../../../shared/utils/validation";
 
+// Secret wallet clause: matches BOTH is_secret = 1 and legacy type = 'secret',
+// and intentionally omits `deleted = 0` so deleting a secret wallet NEVER turns
+// its historical transactions public.
 const SECRET_WALLET_SUBQUERY =
-  "SELECT id FROM wallets WHERE COALESCE(deleted, 0) = 0 AND is_secret = 1";
+  "SELECT id FROM wallets WHERE is_secret = 1 OR LOWER(COALESCE(type, '')) = 'secret'";
 const ARCHIVED_WALLET_SUBQUERY =
   "SELECT id FROM wallets WHERE COALESCE(deleted, 0) = 0 AND archived = 1";
-const HIDDEN_PUBLIC_WALLET_SUBQUERY =
-  "SELECT id FROM wallets WHERE COALESCE(deleted, 0) = 0 AND (is_secret = 1 OR archived = 1)";
 
+// Public transaction visibility excludes ONLY Secret Vaults (either source or destination).
+// Archived wallets are hidden from active pickers, NOT erased from historical period totals.
 const PUBLIC_TX_WALLET_CLAUSE = `
-  COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') NOT IN (${HIDDEN_PUBLIC_WALLET_SUBQUERY})
+  COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') NOT IN (${SECRET_WALLET_SUBQUERY})
   AND (to_account_id IS NULL OR TRIM(to_account_id) = '' OR to_account_id NOT IN (${SECRET_WALLET_SUBQUERY}))
 `;
 
@@ -164,20 +167,19 @@ function buildPageWhereClause(query: TransactionPageQuery): {
       `(COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') IN (${placeholders}) OR to_account_id IN (${placeholders}))`,
     );
     params.push(...query.walletIds, ...query.walletIds);
-  } else {
-    if (query.excludeSecretWallets) {
-      clauses.push(
-        `COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') NOT IN (${SECRET_WALLET_SUBQUERY})`,
-      );
-      clauses.push(
-        `(to_account_id IS NULL OR TRIM(to_account_id) = '' OR to_account_id NOT IN (${SECRET_WALLET_SUBQUERY}))`,
-      );
-    }
-    if (query.excludeArchivedWallets) {
-      clauses.push(
-        `COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') NOT IN (${ARCHIVED_WALLET_SUBQUERY})`,
-      );
-    }
+  }
+  if (query.excludeSecretWallets) {
+    clauses.push(
+      `COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') NOT IN (${SECRET_WALLET_SUBQUERY})`,
+    );
+    clauses.push(
+      `(to_account_id IS NULL OR TRIM(to_account_id) = '' OR to_account_id NOT IN (${SECRET_WALLET_SUBQUERY}))`,
+    );
+  }
+  if (query.excludeArchivedWallets) {
+    clauses.push(
+      `COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') NOT IN (${ARCHIVED_WALLET_SUBQUERY})`,
+    );
   }
 
   const trimmedSearch = (query.searchQuery || "").trim();
@@ -206,55 +208,69 @@ export class TransactionRepository {
     const database = await this.db.getHealthyDatabase();
     const id = options?.useProvidedId || generateId();
     const createdAt = new Date().toISOString();
+    const updatedAt = Date.now();
     const tableData = toTransactionTable(cleanedTransaction);
 
-    await database.runAsync(
-      `INSERT INTO transactions (
-        id, amount, type, category_id, budget_id, account_id, to_account_id, receipt_uri, description, 
-        date, note, linked_debt_payment_id, created_at, duplicated_at, sync_updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        id,
-        tableData.amount,
-        tableData.type,
-        tableData.category_id || null,
-        tableData.budget_id || null,
-        tableData.account_id || "default_cash",
-        tableData.to_account_id || null,
-        tableData.receipt_uri || null,
-        tableData.description,
-        tableData.date,
-        tableData.note || null,
-        tableData.linked_debt_payment_id || null,
-        createdAt,
-        tableData.duplicated_at || null,
-        Date.now(),
-      ],
-    );
-
-    if (tableData.category_id) {
-      await database
-        .runAsync(
-          "UPDATE categories SET entry_count = entry_count + 1 WHERE id = ?",
-          [tableData.category_id],
-        )
-        .catch(() => {});
-    }
-
-    const newTransaction = {
+    const newTransaction: Transaction = {
       ...cleanedTransaction,
       id,
       createdAt,
-      updatedAt: Date.now(),
+      updatedAt,
     };
 
-    if (!options?.skipSync) {
-      await offlineFirstSync.logOperation(
-        "transactions",
-        id,
-        "insert",
-        newTransaction,
+    // Single atomic SQLite transaction: INSERT + category entry_count + sync_log outbox.
+    // If any step fails, ROLLBACK leaves zero partial state.
+    await database.execAsync("BEGIN IMMEDIATE;");
+    try {
+      await database.runAsync(
+        `INSERT INTO transactions (
+          id, amount, type, category_id, budget_id, account_id, to_account_id, receipt_uri, description, 
+          date, note, linked_debt_payment_id, created_at, duplicated_at, sync_updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          tableData.amount,
+          tableData.type,
+          tableData.category_id || null,
+          tableData.budget_id || null,
+          tableData.account_id || "default_cash",
+          tableData.to_account_id || null,
+          tableData.receipt_uri || null,
+          tableData.description,
+          tableData.date,
+          tableData.note || null,
+          tableData.linked_debt_payment_id || null,
+          createdAt,
+          tableData.duplicated_at || null,
+          updatedAt,
+        ],
       );
+
+      if (tableData.category_id) {
+        await database.runAsync(
+          "UPDATE categories SET entry_count = entry_count + 1 WHERE id = ?",
+          [tableData.category_id],
+        );
+      }
+
+      if (!options?.skipSync) {
+        await offlineFirstSync.writeSyncLogInTransaction(
+          database,
+          "transactions",
+          id,
+          "insert",
+          newTransaction,
+        );
+      }
+
+      await database.execAsync("COMMIT;");
+    } catch (err) {
+      await database.execAsync("ROLLBACK;").catch(() => {});
+      throw err;
+    }
+
+    if (!options?.skipSync) {
+      offlineFirstSync.triggerBackgroundSync();
     }
     emitTransactionWrite({ action: "create", id, transaction: newTransaction });
     return newTransaction;
@@ -338,6 +354,8 @@ export class TransactionRepository {
     let filteredNetTotal: number | undefined;
     let totalCount: number | undefined;
     if (query.includeNetTotal) {
+      // Filtered net total MUST match the exact visible rows governed by `whereSql`
+      // (excluding only transfers and balance adjustments).
       const agg = (await database.getFirstAsync(
         `SELECT
            COUNT(*) AS total_count,
@@ -345,7 +363,6 @@ export class TransactionRepository {
              CASE
                WHEN type = 'transfer' THEN 0
                WHEN NOT (${NOT_ADJUSTMENT_CLAUSE}) THEN 0
-               WHEN NOT (${PUBLIC_TX_WALLET_CLAUSE}) THEN 0
                WHEN type = 'income' THEN CAST(ROUND(amount * 100) AS INTEGER)
                WHEN type = 'expense' THEN -CAST(ROUND(amount * 100) AS INTEGER)
                ELSE 0
@@ -415,14 +432,10 @@ export class TransactionRepository {
     ]);
 
     for (const row of sourceDeltas) {
-      if (minorBalances[row.wallet_id] !== undefined) {
-        minorBalances[row.wallet_id] += Number(row.delta_minor || 0);
-      }
+      minorBalances[row.wallet_id] = (minorBalances[row.wallet_id] ?? 0) + Number(row.delta_minor || 0);
     }
     for (const row of transferInDeltas) {
-      if (minorBalances[row.wallet_id] !== undefined) {
-        minorBalances[row.wallet_id] += Number(row.delta_minor || 0);
-      }
+      minorBalances[row.wallet_id] = (minorBalances[row.wallet_id] ?? 0) + Number(row.delta_minor || 0);
     }
 
     const result: Record<string, number> = {};
@@ -670,6 +683,7 @@ export class TransactionRepository {
     trendEndIso: string;
     categoryIds?: string[];
     walletIds?: string[];
+    includeSecretWallets?: boolean;
     transactionType?: "income" | "expense" | "both";
   }): Promise<AnalysisSqlAggregates> {
     const database = await this.db.getHealthyDatabase();
@@ -680,6 +694,7 @@ export class TransactionRepository {
       trendEndIso,
       categoryIds,
       walletIds,
+      includeSecretWallets = false,
       transactionType = "both",
     } = params;
 
@@ -701,7 +716,8 @@ export class TransactionRepository {
           `(COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') IN (${ph}) OR to_account_id IN (${ph}))`,
         );
         args.push(...walletIds, ...walletIds);
-      } else {
+      }
+      if (!includeSecretWallets) {
         parts.push(PUBLIC_TX_WALLET_CLAUSE);
       }
 
@@ -862,6 +878,15 @@ export class TransactionRepository {
     limit: number = 200,
   ): Promise<Transaction[]> {
     const database = await this.db.getHealthyDatabase();
+    let claimsUnassignedCategory = false;
+    if (categoryId) {
+      const primaryForCat = (await database.getFirstAsync(
+        `SELECT id FROM budgets WHERE COALESCE(deleted, 0) = 0 AND category_id = ? ORDER BY created_at ASC, id ASC LIMIT 1`,
+        [categoryId],
+      )) as { id: string } | null;
+      claimsUnassignedCategory = !primaryForCat || primaryForCat.id === budgetId;
+    }
+
     const rows = (await database.getAllAsync(
       `SELECT * FROM transactions
        WHERE COALESCE(deleted, 0) = 0
@@ -869,10 +894,21 @@ export class TransactionRepository {
          AND date >= ? AND date <= ?
          AND ${NOT_ADJUSTMENT_CLAUSE}
          AND ${PUBLIC_TX_WALLET_CLAUSE}
-         AND (budget_id = ? OR (? IS NOT NULL AND category_id = ?))
+         AND (
+           budget_id = ?
+           OR (? = 1 AND ? IS NOT NULL AND category_id = ? AND (budget_id IS NULL OR TRIM(budget_id) = ''))
+         )
        ORDER BY date DESC, id DESC
        LIMIT ?`,
-      [startIso, endIso, budgetId, categoryId || null, categoryId || null, limit],
+      [
+        startIso,
+        endIso,
+        budgetId,
+        claimsUnassignedCategory ? 1 : 0,
+        categoryId || null,
+        categoryId || null,
+        limit,
+      ],
     )) as TransactionTable[];
     return rows.map(transformTransaction);
   }

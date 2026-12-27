@@ -282,9 +282,12 @@ export function buildFinancialContext(
     referenceDate = new Date(),
   } = input;
 
-  const activeWallets = wallets.filter((w) => !w.deleted && !w.archived);
+  const nonDeletedWallets = wallets.filter((w) => !w.deleted);
+  const activeWallets = nonDeletedWallets.filter((w) => !w.archived);
+  // Secret wallet set includes ALL secret wallets (including deleted/archived) so their
+  // historical transactions can NEVER leak into public analytics.
   const secretWalletIds = new Set(
-    activeWallets.filter((w) => isSecretWallet(w)).map((w) => w.id),
+    wallets.filter((w) => isSecretWallet(w)).map((w) => w.id),
   );
   const categoryMap = new Map(
     categories.filter((c) => !c.deleted).map((c) => [c.id, c]),

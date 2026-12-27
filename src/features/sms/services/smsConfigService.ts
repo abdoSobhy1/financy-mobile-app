@@ -229,6 +229,25 @@ export async function saveSmsConfig(config: SmsDetectorConfig, options?: { skipS
 }
 
 /**
+ * Resets in-memory SMS config cache to defaults without writing to storage or DB.
+ * Used during sign-out / account isolation wipes.
+ */
+export function clearSmsConfigCache(): void {
+  cachedConfig = {
+    bankSenders: [...DEFAULT_SMS_CONFIG.bankSenders],
+    incomeKeywords: [...DEFAULT_SMS_CONFIG.incomeKeywords],
+    expenseKeywords: [...DEFAULT_SMS_CONFIG.expenseKeywords],
+    atmKeywords: [...DEFAULT_SMS_CONFIG.atmKeywords],
+    currencyKeywords: [...DEFAULT_SMS_CONFIG.currencyKeywords],
+    ignoreAtmWithdrawals: DEFAULT_SMS_CONFIG.ignoreAtmWithdrawals,
+    aiAnalysisEnabled: DEFAULT_SMS_CONFIG.aiAnalysisEnabled,
+    proposeAtmTransfers: DEFAULT_SMS_CONFIG.proposeAtmTransfers,
+    appNotificationDetectionEnabled: DEFAULT_SMS_CONFIG.appNotificationDetectionEnabled,
+  };
+  isInitialized = false;
+}
+
+/**
  * Resets configuration to the hardcoded application defaults.
  */
 export async function resetSmsConfigToDefaults(): Promise<SmsDetectorConfig> {

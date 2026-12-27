@@ -207,12 +207,12 @@ export async function runCrossSurfaceParityTests(): Promise<void> {
     const insight = await computeDailyProactiveInsight(now, { ignoreDailyCap: true });
 
     // Assert exact parity across all 5 surfaces!
-    // Expected public numbers:
-    // todaySpent = 120.5 + 45 = 165.5
-    // cycleExpenses = 1500 + 120.5 + 45 = 1665.5
+    // Secret wallet (9999) is strictly excluded; archived wallet historical spend (3333) is preserved.
+    // todaySpent = 120.5 + 45 + 3333 = 3498.5
+    // cycleExpenses = 1500 + 120.5 + 45 + 3333 = 4998.5
     // cashBalance = 1200 - 165.5 = 1034.5
-    assert.equal(dashAgg.todayExpenses, 165.5);
-    assert.equal(dashAgg.totalExpenses, 1665.5);
+    assert.equal(dashAgg.todayExpenses, 3498.5);
+    assert.equal(dashAgg.totalExpenses, 4998.5);
     assert.equal(dashAgg.walletBalances["default_cash"], 1034.5);
 
     // Widget === Dashboard
@@ -231,12 +231,12 @@ export async function runCrossSurfaceParityTests(): Promise<void> {
     assert.equal(analysisAgg.totalIncome, dashAgg.totalIncome, "Analysis totalIncome must match Dashboard");
     assert.equal(analysisAgg.balance, dashAgg.balance, "Analysis net balance must match Dashboard");
 
-    // Proactive Insights excludes secret/archived data & matches cycle numbers
-    assert.ok(insight, "Proactive insight should fire on 81% / fast burn rate");
-    assert.ok(!insight!.messageAr.includes("9999") && !insight!.messageAr.includes("3333"));
+    // Proactive Insights excludes secret data & matches cycle numbers
+    assert.ok(insight, "Proactive insight should fire on high burn rate");
+    assert.ok(!insight!.messageAr.includes("9999"));
 
     console.log(
-      `PASS: 5-surface parity verified (today=${dashAgg.todayExpenses}, safe/day=${dashSafe.dailySafeToSpend}, cycle=${dashAgg.totalExpenses}, cash=${dashAgg.walletBalances["default_cash"]}, secret/archived=excluded)`,
+      `PASS: 5-surface parity verified (today=${dashAgg.todayExpenses}, safe/day=${dashSafe.dailySafeToSpend}, cycle=${dashAgg.totalExpenses}, cash=${dashAgg.walletBalances["default_cash"]}, secret=excluded, archived=preserved)`,
     );
   } finally {
     rawDb.close();

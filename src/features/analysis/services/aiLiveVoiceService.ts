@@ -19,12 +19,17 @@ import {
 import type { AiProposedTransactionAction } from "./aiChatService";
 import {
   addAiMemory,
+  filterMemoriesForPrivacy,
   inferBudgetFromMemories,
   inferWalletFromMemories,
   isSafeMemoryContent,
   sanitizeMemoryCategory,
   type AiMemoryItem,
 } from "./aiMemoryService";
+import {
+  isSecretTransaction,
+  isSecretWallet,
+} from "../../wallets/model/walletVisibility";
 import {
   executeSafeAnalyticsSql,
   FINANCY_SQL_SCHEMA_GUIDE,
@@ -271,7 +276,12 @@ export function buildLiveSystemInstruction(
     .map((b) => `${b.name}: spent ${b.used}/${b.limit} (remaining ${b.remaining})`)
     .join(", ");
 
-  const memoryBlock = memories
+  const visibleMemories = filterMemoriesForPrivacy(
+    memories,
+    dataset.wallets,
+    Boolean(dataset.includeSecretVaults),
+  );
+  const memoryBlock = visibleMemories
     .slice(0, 15)
     .map((m) => `- [${m.category}] ${m.content}`)
     .join("\n");
@@ -280,11 +290,11 @@ export function buildLiveSystemInstruction(
     dataset.categories.filter((c) => c && !c.deleted).map((c) => [c.id, c.name]),
   );
   const secretWalletIds = new Set(
-    dataset.wallets.filter((w) => w && w.isSecret).map((w) => w.id),
+    dataset.wallets.filter((w) => isSecretWallet(w)).map((w) => w.id),
   );
   const walletNameById = new Map(
     dataset.wallets
-      .filter((w) => w && !w.deleted && !w.isSecret)
+      .filter((w) => w && !w.deleted && (dataset.includeSecretVaults || !isSecretWallet(w)))
       .map((w) => [w.id, w.name]),
   );
   const allActiveTx = dataset.transactions
@@ -292,8 +302,9 @@ export function buildLiveSystemInstruction(
       (t) =>
         t &&
         !t.deleted &&
-        (!t.accountId || !secretWalletIds.has(t.accountId)) &&
-        (!t.toAccountId || !secretWalletIds.has(t.toAccountId)),
+        (dataset.includeSecretVaults ||
+          ((!t.accountId || !secretWalletIds.has(t.accountId)) &&
+            (!t.toAccountId || !secretWalletIds.has(t.toAccountId)))),
     )
     .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
 
@@ -363,16 +374,31 @@ function normalizeLookup(value: unknown): string {
     : "";
 }
 
-function resolveLiveProposal(
+export function resolveLiveProposal(
   toolName: "proposeAddTransaction" | "proposeUpdateTransaction" | "proposeDeleteTransaction",
   args: Record<string, unknown>,
   dataset: FinancialQueryDataset,
   memories: AiMemoryItem[] = [],
 ): { proposal?: AiProposedTransactionAction; error?: string } {
-  const activeWallets = dataset.wallets.filter((w) => w && !w.deleted && !w.archived);
+  // Secret vaults are STRICTLY forbidden as targets for Live Voice transaction proposals.
+  const secretWallets = dataset.wallets.filter((w) => isSecretWallet(w));
+  const secretWalletIds = new Set(secretWallets.map((w) => w.id));
+  const activeWallets = dataset.wallets.filter(
+    (w) => w && !w.deleted && !w.archived && !isSecretWallet(w),
+  );
+  const safeMemories = filterMemoriesForPrivacy(memories, dataset.wallets, false);
   const activeCategories = dataset.categories.filter((c) => c && !c.deleted);
   const activeBudgets = dataset.budgets.filter((b) => b && !b.deleted);
   const todayStr = format(dataset.referenceDate || new Date(), "yyyy-MM-dd");
+
+  const mentionsSecretWallet = (name?: unknown): boolean => {
+    const q = normalizeLookup(name);
+    if (!q) return false;
+    return secretWallets.some((w) => {
+      const n = normalizeLookup(w.name);
+      return Boolean(n) && (n === q || n.includes(q) || q.includes(n));
+    });
+  };
 
   const findWallet = (name?: unknown) => {
     const q = normalizeLookup(name);
@@ -384,7 +410,7 @@ function resolveLiveProposal(
   };
 
   const defaultWallet =
-    activeWallets.find((w) => w.type === "cash" && !w.isSecret) ||
+    activeWallets.find((w) => w.type === "cash" && !isSecretWallet(w)) ||
     activeWallets.find((w) => w.id === "default_cash") ||
     activeWallets[0] || { id: "default_cash", name: "Cash" };
 
@@ -466,15 +492,22 @@ function resolveLiveProposal(
       note: noteText,
     };
 
+    if (mentionsSecretWallet(args.walletName) || mentionsSecretWallet(args.toWalletName)) {
+      return { error: "Secret Vault wallets cannot be targeted via Live Voice proposals." };
+    }
+
     const wallet =
       findWallet(args.walletName) ||
       (txType !== "transfer"
-        ? inferWalletFromMemories(memories, activeWallets, activeCategories, txMatchInfo)
+        ? inferWalletFromMemories(safeMemories, activeWallets, activeCategories, txMatchInfo)
         : undefined) ||
       defaultWallet;
     const toWallet = txType === "transfer" ? findWallet(args.toWalletName) : undefined;
     if (txType === "transfer" && (!toWallet || toWallet.id === wallet.id)) {
       return { error: "Please specify two different wallets for a transfer." };
+    }
+    if (secretWalletIds.has(wallet.id) || (toWallet && secretWalletIds.has(toWallet.id))) {
+      return { error: "Secret Vault wallets cannot be targeted via Live Voice proposals." };
     }
 
     const budget =
@@ -510,6 +543,12 @@ function resolveLiveProposal(
     return {
       error: "Transaction not found. Call searchTransactions first to get the exact transactionId.",
     };
+  }
+  if (isSecretTransaction(existing, secretWalletIds)) {
+    return { error: "Secret Vault transactions cannot be modified via Live Voice." };
+  }
+  if (args.walletName !== undefined && mentionsSecretWallet(args.walletName)) {
+    return { error: "Secret Vault wallets cannot be targeted via Live Voice proposals." };
   }
 
   const existingWallet =

@@ -175,9 +175,9 @@ export function buildSandboxedAnalyticsSql(
         "debt_payments AS (SELECT id, debt_id, amount, date, payment_date, principal, interest, note, linked_transaction_id FROM main.debt_payments WHERE deleted = 0)",
       ]
     : [
-        "_financy_secret_wallets AS (SELECT id FROM main.wallets WHERE deleted = 0 AND is_secret = 1)",
-        "wallets AS (SELECT id, name, type, initial_balance, is_secret, archived, created_at FROM main.wallets WHERE deleted = 0 AND is_secret = 0)",
-        "transactions AS (SELECT id, amount, type, category_id, budget_id, account_id, to_account_id, description, date, note, linked_debt_payment_id, recurring_id, created_at FROM main.transactions WHERE deleted = 0 AND COALESCE(account_id, 'default_cash') NOT IN (SELECT id FROM _financy_secret_wallets) AND (to_account_id IS NULL OR to_account_id NOT IN (SELECT id FROM _financy_secret_wallets)))",
+        "_financy_secret_wallets AS (SELECT id FROM main.wallets WHERE is_secret = 1 OR LOWER(COALESCE(type, '')) = 'secret')",
+        "wallets AS (SELECT id, name, type, initial_balance, is_secret, archived, created_at FROM main.wallets WHERE deleted = 0 AND is_secret = 0 AND LOWER(COALESCE(type, '')) != 'secret')",
+        "transactions AS (SELECT id, amount, type, category_id, budget_id, account_id, to_account_id, description, date, note, linked_debt_payment_id, recurring_id, created_at FROM main.transactions WHERE deleted = 0 AND COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') NOT IN (SELECT id FROM _financy_secret_wallets) AND (to_account_id IS NULL OR TRIM(to_account_id) = '' OR to_account_id NOT IN (SELECT id FROM _financy_secret_wallets)))",
         "categories AS (SELECT id, name, type, color, icon, entry_count FROM main.categories WHERE deleted = 0)",
         "budgets AS (SELECT id, name, amount, current_balance, period_type, period_start, category_id, reset_day FROM main.budgets WHERE deleted = 0)",
         "debts AS (SELECT id, name, debt_type, amount, total_amount, current_balance, monthly_payment, interest_rate, minimum_payment, due_date, creditor, description, category_id, budget_id FROM main.debts WHERE deleted = 0)",

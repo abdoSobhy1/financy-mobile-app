@@ -236,12 +236,14 @@ async function run() {
       });
 
       // Independent brute-force JS reference calculation
+      // Under B1/B2 semantics: Secret wallets are excluded from public totals;
+      // archived non-secret wallets preserve historical spending in period totals.
       const allTxs = await repo.getAllTransactions();
-      const hiddenIds = new Set(["secret_vault", "archived_wallet"]);
+      const secretIds = new Set(["secret_vault"]);
       const isPublic = (t: Transaction) =>
         !t.deleted &&
-        !hiddenIds.has(t.accountId || "default_cash") &&
-        !(t.toAccountId && t.toAccountId === "secret_vault");
+        !secretIds.has(t.accountId || "default_cash") &&
+        !(t.toAccountId && secretIds.has(t.toAccountId));
       const isAdj = (t: Transaction) => t.description === "Balance adjustment";
       const inCycle = allTxs.filter(
         (t) => isPublic(t) && !isAdj(t) && t.date >= "2026-12-01T00:00:00.000Z" && t.date <= "2026-12-31T23:59:59.999Z",
@@ -266,12 +268,13 @@ async function run() {
       assertStrictEqual(sqlAgg.totalExpenses, jsExpenses, "Cycle expenses match JS brute force");
       assertStrictEqual(sqlAgg.balance, subtractMoney(jsIncome, jsExpenses), "Cycle balance matches JS brute force");
       assertStrictEqual(sqlAgg.todayExpenses, jsTodayExp, "Today expenses match JS brute force");
-      assertStrictEqual(sqlAgg.budgetSpentById["bud_food"], jsBudgetSpent, "Budget spent matches JS brute force without double counting and excludes secret/archived/deleted");
-      assertStrictEqual(sqlAgg.budgetSpentById["bud_food"], 902.75, "Secret (999), archived (333), and deleted (500) excluded from budget spent");
+      assertStrictEqual(sqlAgg.budgetSpentById["bud_food"], jsBudgetSpent, "Budget spent matches JS brute force without double counting and excludes secret/deleted");
+      assertStrictEqual(sqlAgg.budgetSpentById["bud_food"], 1235.75, "Secret (999) and deleted (500) excluded; archived (333) preserved in historical spend");
       // Cash balance: 1000 (init) + 1500 (transfer in) + 200 (adjustment) - 85.5 - 40.25 - 2000 (prev) = 574.25
       assertStrictEqual(sqlAgg.walletBalances["default_cash"], jsWalletBalances["default_cash"], "SQL cash balance matches JS wallet engine");
       assertStrictEqual(sqlAgg.walletBalances["default_cash"], 574.25, "Archived & unknown wallet expenses did NOT corrupt Cash balance");
       assertStrictEqual(sqlAgg.walletBalances["archived_wallet"], 67, "Archived wallet tracks its own balance (400 - 333)");
+      assertStrictEqual(sqlAgg.walletBalances["deleted_ghost_wallet"], -777, "Unknown wallet delta preserved instead of dropped");
       assertStrictEqual(sqlAgg.walletBalances["default_bank"], jsWalletBalances["default_bank"], "SQL bank balance matches JS");
       console.log("✓ Test 3: Dashboard SQL aggregates match brute-force JS 100% and preserve wallet isolation");
     }

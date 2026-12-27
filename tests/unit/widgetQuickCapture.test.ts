@@ -113,9 +113,10 @@ export async function runWidgetQuickCaptureTests(): Promise<void> {
     });
 
     // 1. Parity test: Widget snapshot matches Dashboard SQL aggregates & safe-to-spend
+    // Secret wallet (777) MUST be excluded; archived wallet historical spend (555) IS preserved.
     const initialSnap = await computeWidgetSnapshot(now);
     assert.equal(initialSnap.hasCashWallet, true);
-    assert.equal(initialSnap.todaySpent, 0, "Secret & archived expenses must not count in todaySpent");
+    assert.equal(initialSnap.todaySpent, 555, "Secret expense (777) excluded; archived historical expense (555) preserved");
     assert.equal(initialSnap.cashBalance, 1000);
 
     const allWallets = await db.wallets.getAllWallets();
@@ -152,7 +153,7 @@ export async function runWidgetQuickCaptureTests(): Promise<void> {
     });
     assert.equal(logRes.ok, true);
     assert.ok(logRes.transactionId);
-    assert.equal(logRes.snapshot?.todaySpent, 50);
+    assert.equal(logRes.snapshot?.todaySpent, 605);
     assert.equal(logRes.snapshot?.cashBalance, 950);
 
     const outboxRow = rawDb
@@ -171,13 +172,13 @@ export async function runWidgetQuickCaptureTests(): Promise<void> {
     assert.equal(dupRes.ok, true);
     assert.equal(dupRes.debounced, true);
     assert.equal(dupRes.transactionId, logRes.transactionId);
-    assert.equal(dupRes.snapshot?.todaySpent, 50);
+    assert.equal(dupRes.snapshot?.todaySpent, 605);
     assert.equal(dupRes.snapshot?.cashBalance, 950);
 
     // 4. Undo: deletes transaction and restores exact numbers
     const undoRes = await handleWidgetUndo(logRes.transactionId!, now);
     assert.equal(undoRes.ok, true);
-    assert.equal(undoRes.snapshot.todaySpent, 0);
+    assert.equal(undoRes.snapshot.todaySpent, 555);
     assert.equal(undoRes.snapshot.cashBalance, 1000);
     const deletedTx = await db.transactions.getTransactionById(logRes.transactionId!);
     assert.equal(deletedTx, null);

@@ -208,9 +208,10 @@ function useLiveVoiceControllerState() {
   const autoReconnectTimestampsRef = useRef<number[]>([]);
   const sessionSeqRef = useRef<number>(0);
 
+  const [includeSecretVaults, setIncludeSecretVaults] = useState(false);
+
   const currency = settingsData?.currency || getActiveCurrency();
   const billingPeriodStartDay = settingsData?.billingPeriodStartDay || 1;
-  const includeSecretVaults = lastParamsRef.current?.includeSecretVaults ?? false;
 
   const touchActivity = useCallback(() => {
     lastActivityAtRef.current = Date.now();
@@ -291,6 +292,7 @@ function useLiveVoiceControllerState() {
       if (sessionSeqRef.current !== mySeq) return;
 
       lastParamsRef.current = params;
+      setIncludeSecretVaults(Boolean(params.includeSecretVaults));
       touchActivity();
       setVoiceName(params.voiceName || "Kore");
       setActiveChatSessionId(params.chatSessionId || null);

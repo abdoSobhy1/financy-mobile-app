@@ -371,22 +371,14 @@ export const walletService = {
         const fromWalletId = resolveWalletId(tx.accountId);
         const toWalletId = resolveWalletId(tx.toAccountId);
 
-        if (minorBalances[fromWalletId] !== undefined) {
-          minorBalances[fromWalletId] -= amountMinor;
-        }
-        if (minorBalances[toWalletId] !== undefined) {
-          minorBalances[toWalletId] += amountMinor;
-        }
+        minorBalances[fromWalletId] = (minorBalances[fromWalletId] ?? 0) - amountMinor;
+        minorBalances[toWalletId] = (minorBalances[toWalletId] ?? 0) + amountMinor;
       } else if (tx.type === "income") {
         const walletId = resolveWalletId(tx.accountId);
-        if (minorBalances[walletId] !== undefined) {
-          minorBalances[walletId] += amountMinor;
-        }
+        minorBalances[walletId] = (minorBalances[walletId] ?? 0) + amountMinor;
       } else if (tx.type === "expense" || tx.type === "debt") {
         const walletId = resolveWalletId(tx.accountId);
-        if (minorBalances[walletId] !== undefined) {
-          minorBalances[walletId] -= amountMinor;
-        }
+        minorBalances[walletId] = (minorBalances[walletId] ?? 0) - amountMinor;
       }
     }
 
@@ -396,5 +388,44 @@ export const walletService = {
     }
 
     return balances;
+  },
+
+  /**
+   * Computes total non-secret net worth across ALL non-deleted wallets (both active
+   * and archived) plus any unmapped/unknown non-secret wallet deltas so archiving a
+   * wallet never removes money from totals and transfers to/from archived wallets
+   * neither create nor destroy money.
+   */
+  calculateTotalNetWorth(
+    wallets: WalletAccount[],
+    walletBalances: Record<string, number>,
+    options?: { includeSecret?: boolean },
+  ): number {
+    const includeSecret = Boolean(options?.includeSecret);
+    const secretIds = new Set<string>();
+    const deletedIds = new Set<string>();
+    for (const w of wallets) {
+      if (this.isSecretWallet(w)) secretIds.add(w.id);
+      if (w.deleted) deletedIds.add(w.id);
+    }
+
+    const seen = new Set<string>();
+    let totalMinor = 0;
+
+    for (const w of wallets) {
+      if (w.deleted) continue;
+      if (!includeSecret && this.isSecretWallet(w)) continue;
+      seen.add(w.id);
+      totalMinor += toMinorUnits(walletBalances[w.id] ?? w.initialBalance ?? 0);
+    }
+
+    // Preserve deltas for unknown/unregistered wallet IDs (excluding known secret/deleted wallets)
+    for (const [id, bal] of Object.entries(walletBalances)) {
+      if (seen.has(id) || deletedIds.has(id)) continue;
+      if (!includeSecret && secretIds.has(id)) continue;
+      totalMinor += toMinorUnits(bal);
+    }
+
+    return fromMinorUnits(totalMinor);
   },
 };

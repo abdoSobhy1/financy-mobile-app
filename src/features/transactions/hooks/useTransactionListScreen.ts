@@ -229,7 +229,7 @@ export function useTransactionListScreen() {
       walletIds: walletIds.length > 0 ? walletIds : undefined,
       searchQuery: debouncedSearchQuery || undefined,
       excludeSecretWallets: walletIds.length === 0,
-      excludeArchivedWallets: walletIds.length === 0,
+      excludeArchivedWallets: false,
       queryKey,
     };
   }, [
