@@ -35,9 +35,11 @@ export interface SmartNudgeSettings {
   maxPerDay: number; // 0..3, default 2
   quietStartHour: number; // default 23
   quietEndHour: number; // default 8
-  tone: NudgeTone; // default "playful" (مرح)
+  tone: NudgeTone; // default "playful"
   lockScreenDetail: LockScreenDetailLevel; // default "full"
   weeklyReviewWeekday: number; // 0..6 (default 5 = Friday evening)
+  /** Primary action slot alongside No Spend Today & Snooze 2h (Android 3-action limit) */
+  primaryQuickAction?: "quick_cash" | "voice";
 }
 
 export const DEFAULT_SMART_NUDGE_SETTINGS: SmartNudgeSettings = {
@@ -48,6 +50,7 @@ export const DEFAULT_SMART_NUDGE_SETTINGS: SmartNudgeSettings = {
   tone: "playful",
   lockScreenDetail: "full",
   weeklyReviewWeekday: 5,
+  primaryQuickAction: "quick_cash",
 };
 
 export interface NudgeHistoryEntry {

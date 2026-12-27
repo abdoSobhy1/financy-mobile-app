@@ -21,6 +21,7 @@ import com.facebook.react.uimanager.ViewManager
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 data class CapturedExternalIntent(
   val kind: String, // "text" | "image" | "deeplink"
@@ -37,8 +38,7 @@ class ShareIntentModule(private val reactContext: ReactApplicationContext) :
     private const val MAX_IMAGE_BYTES = 12 * 1024 * 1024 // 12 MB safety cap
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
-    @Volatile
-    private var pendingIntent: CapturedExternalIntent? = null
+    private val pendingIntent = AtomicReference<CapturedExternalIntent?>(null)
 
     @Volatile
     private var jsListenerReady: Boolean = false
@@ -64,16 +64,16 @@ class ShareIntentModule(private val reactContext: ReactApplicationContext) :
           val cachedPath = copyContentImageToCache(appCtx, streamUri)
           if (!cachedPath.isNullOrBlank()) {
             val captured = CapturedExternalIntent(kind = "image", uri = "file://$cachedPath")
-            pendingIntent = captured
-            emitIfListenerReady(appCtx, captured)
+            pendingIntent.set(captured)
+            emitIfListenerReady(appCtx)
           }
         }
         return
       }
 
       val parsed = parseSyncIntent(action, type, intent) ?: return
-      pendingIntent = parsed
-      emitIfListenerReady(context.applicationContext, parsed)
+      pendingIntent.set(parsed)
+      emitIfListenerReady(context.applicationContext)
     }
 
     private fun parseSyncIntent(
@@ -157,8 +157,13 @@ class ShareIntentModule(private val reactContext: ReactApplicationContext) :
       }
     }
 
-    private fun emitIfListenerReady(context: Context, item: CapturedExternalIntent) {
+    /**
+     * Atomically consumes and emits the pending intent exactly once when JS is ready.
+     * Prevents replay on JS reload and prevents double-delivery across concurrent threads.
+     */
+    private fun emitIfListenerReady(context: Context) {
       if (!jsListenerReady) return
+      val item = pendingIntent.getAndSet(null) ?: return
       try {
         val app = context.applicationContext as? ReactApplication
         val reactContext = app?.reactHost?.currentReactContext
@@ -166,9 +171,12 @@ class ShareIntentModule(private val reactContext: ReactApplicationContext) :
           reactContext
             .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
             .emit("onFinancyExternalIntent", toWritableMap(item))
-          pendingIntent = null
+        } else {
+          // ReactContext not ready yet; restore only if no newer intent arrived
+          pendingIntent.compareAndSet(null, item)
         }
       } catch (e: Exception) {
+        pendingIntent.compareAndSet(null, item)
         Log.w(TAG, "Deferred external intent until JS ready: ${e.message}")
       }
     }
@@ -184,15 +192,13 @@ class ShareIntentModule(private val reactContext: ReactApplicationContext) :
   @ReactMethod
   fun markListenerReady() {
     jsListenerReady = true
-    val item = pendingIntent ?: return
-    emitIfListenerReady(reactContext, item)
+    emitIfListenerReady(reactContext)
   }
 
   @ReactMethod
   fun consumeInitialIntent(promise: Promise) {
     jsListenerReady = true
-    val item = pendingIntent
-    pendingIntent = null
+    val item = pendingIntent.getAndSet(null)
     if (item == null) {
       promise.resolve(null)
     } else {

@@ -26,7 +26,7 @@ export function registerTransactionWriteListener(
   };
 }
 
-function emitTransactionWrite(event: TransactionWriteEvent): void {
+export function emitTransactionWrite(event: TransactionWriteEvent): void {
   for (const listener of transactionWriteListeners) {
     try {
       listener(event);
@@ -565,21 +565,20 @@ export class TransactionRepository {
       ),
       database.getAllAsync<{
         category_id: string;
-        budget_id: string | null;
         spent_minor: number;
       }>(
         `SELECT
            category_id,
-           budget_id,
            COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) AS spent_minor
          FROM transactions
          WHERE COALESCE(deleted, 0) = 0
            AND type = 'expense'
            AND category_id IS NOT NULL
+           AND (budget_id IS NULL OR TRIM(budget_id) = '')
            AND date >= ? AND date <= ?
            AND ${NOT_ADJUSTMENT_CLAUSE}
            AND ${PUBLIC_TX_WALLET_CLAUSE}
-         GROUP BY category_id, budget_id`,
+         GROUP BY category_id`,
         [startIso, endIso],
       ),
     ]);
@@ -601,23 +600,29 @@ export class TransactionRepository {
       balanceChangePct = 100;
     }
 
-    // Build budget spent map matching `(t.budgetId === b.id || (b.categoryId && t.categoryId === b.categoryId))`
-    // without double-counting transactions that match BOTH budget_id and category_id.
+    // Budget attribution rule (zero double counting):
+    // 1) Expenses explicitly assigned to a budget_id count ONLY toward that budget.
+    // 2) Unassigned expenses (budget_id IS NULL/empty) count toward at most ONE
+    //    category-linked budget (the primary active budget for that category_id).
     const directMap = new Map<string, number>();
     for (const row of budgetDirectRows) {
       directMap.set(row.budget_id, Number(row.spent_minor || 0));
     }
+    const unassignedByCategory = new Map<string, number>();
+    for (const row of budgetCatRows) {
+      unassignedByCategory.set(row.category_id, Number(row.spent_minor || 0));
+    }
 
+    const sortedActiveBudgets = [...budgets]
+      .filter((b) => !b.deleted)
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const claimedCategories = new Set<string>();
     const budgetSpentById: Record<string, number> = {};
-    for (const b of budgets) {
-      if (b.deleted) continue;
+    for (const b of sortedActiveBudgets) {
       let spentMinor = directMap.get(b.id) || 0;
-      if (b.categoryId) {
-        for (const row of budgetCatRows) {
-          if (row.category_id === b.categoryId && row.budget_id !== b.id) {
-            spentMinor += Number(row.spent_minor || 0);
-          }
-        }
+      if (b.categoryId && !claimedCategories.has(b.categoryId)) {
+        claimedCategories.add(b.categoryId);
+        spentMinor += unassignedByCategory.get(b.categoryId) || 0;
       }
       budgetSpentById[b.id] = fromMinorUnits(spentMinor);
     }
@@ -778,22 +783,21 @@ export class TransactionRepository {
         ),
         database.getAllAsync<{
           category_id: string;
-          budget_id: string | null;
           spent_minor: number;
         }>(
           `SELECT
              category_id,
-             budget_id,
              COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) AS spent_minor
            FROM transactions
            WHERE ${periodFilter.sql}
              AND type = 'expense'
              AND category_id IS NOT NULL
-           GROUP BY category_id, budget_id`,
+             AND (budget_id IS NULL OR TRIM(budget_id) = '')
+           GROUP BY category_id`,
           periodFilter.args,
         ),
         database.getAllAsync<{ id: string; category_id: string | null }>(
-          `SELECT id, category_id FROM budgets WHERE COALESCE(deleted, 0) = 0`,
+          `SELECT id, category_id FROM budgets WHERE COALESCE(deleted, 0) = 0 ORDER BY created_at ASC, id ASC`,
         ),
       ]);
 
@@ -803,18 +807,21 @@ export class TransactionRepository {
     for (const r of budgetDirectRows) {
       directMap.set(r.budget_id, Number(r.spent_minor || 0));
     }
+    const unassignedByCategory = new Map<string, number>();
+    for (const row of budgetCatRows) {
+      unassignedByCategory.set(row.category_id, Number(row.spent_minor || 0));
+    }
+
     const budgetSpent: Record<string, number> = {};
     for (const r of budgetDirectRows) {
       budgetSpent[r.budget_id] = fromMinorUnits(Number(r.spent_minor || 0));
     }
+    const claimedCategories = new Set<string>();
     for (const b of activeBudgetDefs) {
       let spentMinor = directMap.get(b.id) || 0;
-      if (b.category_id) {
-        for (const row of budgetCatRows) {
-          if (row.category_id === b.category_id && row.budget_id !== b.id) {
-            spentMinor += Number(row.spent_minor || 0);
-          }
-        }
+      if (b.category_id && !claimedCategories.has(b.category_id)) {
+        claimedCategories.add(b.category_id);
+        spentMinor += unassignedByCategory.get(b.category_id) || 0;
       }
       budgetSpent[b.id] = fromMinorUnits(spentMinor);
     }
@@ -1078,7 +1085,6 @@ export class TransactionRepository {
       throw new Error("Transaction not found");
     }
 
-    let debtPaymentToSync: { paymentId: string; debtId: string; updatedDebtRow: any } | null = null;
     await database.execAsync("BEGIN IMMEDIATE;");
     try {
       if (transaction.linkedDebtPaymentId) {
@@ -1102,14 +1108,28 @@ export class TransactionRepository {
           await database.runAsync("DELETE FROM debt_payments WHERE id = ?", [
             transaction.linkedDebtPaymentId,
           ]);
-          const updatedDebtRow = !options?.skipSync
-            ? await database.getFirstAsync("SELECT * FROM debts WHERE id = ?", [debtPayment.debt_id])
-            : null;
-          debtPaymentToSync = {
-            paymentId: transaction.linkedDebtPaymentId,
-            debtId: debtPayment.debt_id,
-            updatedDebtRow,
-          };
+          if (!options?.skipSync) {
+            await offlineFirstSync.writeSyncLogInTransaction(
+              database,
+              "debt_payments",
+              transaction.linkedDebtPaymentId,
+              "delete",
+              { id: transaction.linkedDebtPaymentId },
+            );
+            const updatedDebtRow = await database.getFirstAsync(
+              "SELECT * FROM debts WHERE id = ?",
+              [debtPayment.debt_id],
+            );
+            if (updatedDebtRow) {
+              await offlineFirstSync.writeSyncLogInTransaction(
+                database,
+                "debts",
+                debtPayment.debt_id,
+                "update",
+                updatedDebtRow,
+              );
+            }
+          }
         }
       }
 
@@ -1123,6 +1143,17 @@ export class TransactionRepository {
           )
           .catch(() => {});
       }
+
+      if (!options?.skipSync) {
+        await offlineFirstSync.writeSyncLogInTransaction(
+          database,
+          "transactions",
+          id,
+          "delete",
+          { id },
+        );
+      }
+
       await database.execAsync("COMMIT;");
     } catch (error) {
       await database.execAsync("ROLLBACK;").catch(() => {});
@@ -1130,23 +1161,7 @@ export class TransactionRepository {
     }
 
     if (!options?.skipSync) {
-      if (debtPaymentToSync) {
-        await offlineFirstSync.logOperation(
-          "debt_payments",
-          debtPaymentToSync.paymentId,
-          "delete",
-          { id: debtPaymentToSync.paymentId },
-        );
-        if (debtPaymentToSync.updatedDebtRow) {
-          await offlineFirstSync.logOperation(
-            "debts",
-            debtPaymentToSync.debtId,
-            "update",
-            debtPaymentToSync.updatedDebtRow,
-          );
-        }
-      }
-      await offlineFirstSync.logOperation("transactions", id, "delete", { id });
+      offlineFirstSync.triggerBackgroundSync();
     }
     emitTransactionWrite({ action: "delete", id, transaction });
   }

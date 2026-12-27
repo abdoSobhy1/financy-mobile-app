@@ -254,21 +254,11 @@ export function useAppBootstrap() {
 
     const drainPendingWidgetLog = async () => {
       if (Platform.OS !== "android") return;
-      const raw = await NativeModules.WidgetBridgeModule?.consumePendingWidgetLog?.();
-      if (!raw || typeof raw !== "string") return;
       try {
-        const parsed = JSON.parse(raw);
-        const amount = Number(parsed?.amount || 0);
-        if (amount > 0) {
-          const { handleWidgetQuickLog } = require("../../features/wallets/services/widgetDataService");
-          await handleWidgetQuickLog({
-            amount,
-            categoryId: parsed?.categoryId,
-            categoryName: parsed?.categoryName,
-          });
-        }
+        const { drainPendingWidgetLogs } = require("../../features/wallets/services/widgetDataService");
+        await drainPendingWidgetLogs();
       } catch (e) {
-        console.warn("[Bootstrap] Could not recover pending widget log:", e);
+        console.warn("[Bootstrap] Could not recover pending widget logs:", e);
       }
     };
 

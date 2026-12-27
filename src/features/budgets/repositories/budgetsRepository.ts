@@ -250,7 +250,19 @@ export class BudgetRepository {
 
     const database = this.db.getDatabase();
 
+    // Check whether this budget is the primary active budget for its category
+    // so two budgets sharing a category do not both claim unassigned expenses.
+    let claimsUnassignedCategory = false;
+    if (budget.categoryId) {
+      const primaryForCat = (await database.getFirstAsync(
+        `SELECT id FROM budgets WHERE COALESCE(deleted, 0) = 0 AND category_id = ? ORDER BY created_at ASC, id ASC LIMIT 1`,
+        [budget.categoryId],
+      )) as { id: string } | null;
+      claimsUnassignedCategory = !primaryForCat || primaryForCat.id === id;
+    }
+
     // Calculate total spent in this budget for the specified period (integer minor units, secret & archived wallets excluded)
+    // An expense explicitly assigned to a different budget_id NEVER counts here.
     const spentResult = (await database.getFirstAsync(
       `
       SELECT COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) as spent_minor
@@ -262,11 +274,21 @@ export class BudgetRepository {
         AND COALESCE(NULLIF(TRIM(account_id), ''), 'default_cash') NOT IN (
           SELECT id FROM wallets WHERE COALESCE(deleted, 0) = 0 AND (is_secret = 1 OR archived = 1)
         )
-        AND (budget_id = ? OR (? IS NOT NULL AND category_id = ?))
+        AND (
+          budget_id = ?
+          OR (? = 1 AND ? IS NOT NULL AND category_id = ? AND (budget_id IS NULL OR TRIM(budget_id) = ''))
+        )
         AND type = 'expense'
         AND date >= ? AND date <= ?
     `,
-      [id, budget.categoryId || null, budget.categoryId || null, startDate, endDate]
+      [
+        id,
+        claimsUnassignedCategory ? 1 : 0,
+        budget.categoryId || null,
+        budget.categoryId || null,
+        startDate,
+        endDate,
+      ]
     )) as { spent_minor: number } | null;
 
     const spent = Number(`${Math.round(Number(spentResult?.spent_minor || 0))}e-2`);

@@ -223,8 +223,10 @@ if (process.argv.includes("--login-sync-test")) {
   require("../tests/unit/aiPrivacyAndSecurity.test.ts").runAiPrivacyAndSecurityTests();
 } else if (process.argv.includes("--parity-test")) {
   require("../tests/unit/crossSurfaceParity.test.ts").runCrossSurfaceParityTests();
+} else if (process.argv.includes("--group0-test")) {
+  require("../tests/unit/group0Regressions.test.ts").runGroup0RegressionTests();
 } else {
-for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test"]) {
+for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test"]) {
   const regression = require("node:child_process").spawnSync(
     process.execPath, [__filename, flag], { stdio: "inherit" },
   );

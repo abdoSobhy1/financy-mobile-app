@@ -26,6 +26,7 @@ import com.facebook.react.jstasks.HeadlessJsTaskContext
 import com.facebook.react.jstasks.HeadlessJsTaskEventListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -478,17 +479,19 @@ class FinancyCashWidgetProvider : AppWidgetProvider() {
         return
       }
 
-      val pendingJson = JSONObject().apply {
+      val idempotencyKey = UUID.randomUUID().toString()
+      val pendingEntry = JSONObject().apply {
+        put("idempotencyKey", idempotencyKey)
         put("amount", amount)
         put("categoryId", categoryId)
         put("categoryName", categoryName)
         put("createdAt", now)
-      }.toString()
+      }
 
+      WidgetPrefsStore.appendPendingLog(context, pendingEntry)
       prefs.edit()
         .putString(WidgetPrefsStore.KEY_LAST_LOG_FINGERPRINT, fp)
         .putLong(WidgetPrefsStore.KEY_LAST_LOG_AT, now)
-        .putString(WidgetPrefsStore.KEY_PENDING_LOG_JSON, pendingJson)
         .apply()
       updateAllWidgets(context)
 
@@ -496,6 +499,7 @@ class FinancyCashWidgetProvider : AppWidgetProvider() {
         context,
         Bundle().apply {
           putString("action", "LOG_CASH")
+          putString("idempotencyKey", idempotencyKey)
           putDouble("amount", amount.toDouble())
           putString("categoryId", categoryId)
           putString("categoryName", categoryName)

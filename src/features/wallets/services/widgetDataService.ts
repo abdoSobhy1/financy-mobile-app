@@ -2,13 +2,18 @@ import { NativeModules, Platform } from "react-native";
 import { endOfDay, startOfDay, subDays } from "date-fns";
 import { DatabaseManager } from "../../../infrastructure/database";
 import { db } from "../../../infrastructure/database/repositories";
-import { registerTransactionWriteListener } from "../../transactions/repositories/transactionsRepository";
+import { offlineFirstSync } from "../../../infrastructure/sync/OfflineFirstSync";
+import {
+  emitTransactionWrite,
+  registerTransactionWriteListener,
+} from "../../transactions/repositories/transactionsRepository";
 import { findMatchingBudgetForCategory } from "../../budgets/utils/budgetMatching";
-import { Category, WalletAccount } from "../../../shared/types";
+import { Category, Transaction, WalletAccount } from "../../../shared/types";
 import {
   calculateSafeToSpend,
   formatCompactNumber,
   fromMinorUnits,
+  generateId,
   getCurrencySymbol,
   getDateRangeForBillingPeriod,
   normalizeMoney,
@@ -48,6 +53,7 @@ export interface WidgetQuickLogInput {
   amount: number | string;
   categoryId?: string;
   categoryName?: string;
+  idempotencyKey?: string;
   now?: Date;
 }
 
@@ -268,7 +274,9 @@ export async function handleWidgetQuickLog(
 
   const guardKey = `${amountMinor}::${(input.categoryId || input.categoryName || "").trim().toLowerCase()}`;
   const nowMs = now.getTime();
+  const idempotencyKey = (input.idempotencyKey || "").trim();
   if (
+    !idempotencyKey &&
     lastQuickLogGuard &&
     lastQuickLogGuard.key === guardKey &&
     nowMs - lastQuickLogGuard.timestamp <= DOUBLE_TAP_DEBOUNCE_MS
@@ -286,6 +294,7 @@ export async function handleWidgetQuickLog(
   }
 
   await DatabaseManager.getInstance().init();
+  const database = DatabaseManager.getInstance().getDatabase();
   const [allWallets, allCategories, allBudgets] = await Promise.all([
     db.wallets.getAllWallets(),
     db.categories.getAllCategories(),
@@ -298,7 +307,7 @@ export async function handleWidgetQuickLog(
     return { ok: false, error: "NO_CASH_WALLET", snapshot };
   }
 
-  // Resolve category (match by ID, by name, or create fallback Arabic cash category cleanly)
+  // Resolve category (match by ID, by name, or create fallback cash category cleanly)
   const activeExpenseCats = allCategories.filter((c) => c && !c.deleted && c.type === "expense");
   let resolvedCategory =
     (input.categoryId ? activeExpenseCats.find((c) => c.id === input.categoryId) : undefined) ||
@@ -334,7 +343,10 @@ export async function handleWidgetQuickLog(
 
   suppressWriteListenerRefreshCount += 1;
   try {
-    const created = await db.transactions.createTransaction({
+    const txId = generateId();
+    const createdAt = now.toISOString();
+    const newTx: Transaction = {
+      id: txId,
       amount,
       type: "expense",
       categoryId: resolvedCategory.id,
@@ -342,9 +354,99 @@ export async function handleWidgetQuickLog(
       accountId: cashWallet.id,
       description: resolvedCategory.name,
       note: "Quick log from widget",
-      date: now.toISOString(),
+      date: createdAt,
+      createdAt,
       updatedAt: nowMs,
-    });
+    };
+
+    let duplicateTxId: string | null = null;
+
+    // Single atomic SQLite transaction: idempotency check + transaction INSERT + category entry_count + sync_log outbox
+    await database.execAsync("BEGIN IMMEDIATE;");
+    try {
+      if (idempotencyKey) {
+        const fingerprint = `widget::${idempotencyKey}`;
+        const dedupeRes: any = await database.runAsync(
+          `INSERT OR IGNORE INTO capture_dedupe
+            (fingerprint, source, transaction_id, amount_minor, merchant_norm, minute_bucket, created_at)
+           VALUES (?, 'widget', ?, ?, ?, ?, ?)`,
+          [
+            fingerprint,
+            txId,
+            amountMinor,
+            resolvedCategory.name.toLowerCase(),
+            Math.floor(nowMs / 60000),
+            nowMs,
+          ],
+        );
+        const insertedChanges = Number(dedupeRes?.changes ?? 0);
+        if (insertedChanges === 0) {
+          const existing = (await database.getFirstAsync(
+            `SELECT transaction_id FROM capture_dedupe WHERE fingerprint = ?`,
+            [fingerprint],
+          )) as { transaction_id?: string } | null;
+          duplicateTxId = existing?.transaction_id || "already_logged";
+          await database.execAsync("ROLLBACK;");
+        }
+      }
+
+      if (!duplicateTxId) {
+        await database.runAsync(
+          `INSERT INTO transactions (
+            id, amount, type, category_id, budget_id, account_id, to_account_id, receipt_uri,
+            description, date, note, linked_debt_payment_id, created_at, duplicated_at, sync_updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL, ?, NULL, ?)`,
+          [
+            txId,
+            amount,
+            "expense",
+            resolvedCategory.id,
+            matchedBudget?.id || null,
+            cashWallet.id,
+            resolvedCategory.name,
+            createdAt,
+            "Quick log from widget",
+            createdAt,
+            nowMs,
+          ],
+        );
+
+        await database.runAsync(
+          "UPDATE categories SET entry_count = entry_count + 1 WHERE id = ?",
+          [resolvedCategory.id],
+        );
+
+        await offlineFirstSync.writeSyncLogInTransaction(
+          database,
+          "transactions",
+          txId,
+          "insert",
+          newTx,
+        );
+
+        await database.execAsync("COMMIT;");
+      }
+    } catch (txErr) {
+      await database.execAsync("ROLLBACK;").catch(() => {});
+      throw txErr;
+    }
+
+    if (duplicateTxId) {
+      const snapshot = await computeWidgetSnapshot(now);
+      return {
+        ok: true,
+        debounced: true,
+        transactionId: duplicateTxId,
+        amount,
+        amountFormatted: formatCompactNumber(amount, { useArabicIndic: snapshot.useArabicIndic }),
+        categoryName: resolvedCategory.name,
+        snapshot,
+      };
+    }
+
+    offlineFirstSync.triggerBackgroundSync();
+    emitTransactionWrite({ action: "create", id: txId, transaction: newTx });
+    const created = newTx;
 
     lastQuickLogGuard = { key: guardKey, timestamp: nowMs, transactionId: created.id };
     try {
@@ -367,6 +469,7 @@ export async function handleWidgetQuickLog(
           `${amountFormatted} ${snapshot.currencyShortLabel}`,
           resolvedCategory.name,
           JSON.stringify(snapshot),
+          idempotencyKey || null,
         );
       }
     } catch {
@@ -390,6 +493,66 @@ export async function handleWidgetQuickLog(
   } finally {
     suppressWriteListenerRefreshCount = Math.max(0, suppressWriteListenerRefreshCount - 1);
   }
+}
+
+/**
+ * Drains the durable native pending widget queue safely:
+ * - Peeks without deleting so a failed drain never loses an expense
+ * - Uses each entry's idempotencyKey inside the SQLite transaction so concurrent
+ *   headless + foreground execution can never insert duplicates
+ * - Acknowledges (removes) each entry ONLY after persistence succeeds.
+ */
+export async function drainPendingWidgetLogs(
+  bridge: {
+    getPendingWidgetLogs?: () => Promise<string | null>;
+    acknowledgePendingWidgetLog?: (key: string) => Promise<boolean>;
+  } = NativeModules.WidgetBridgeModule || {},
+): Promise<{ processed: number; failed: number }> {
+  let processed = 0;
+  let failed = 0;
+  if (typeof bridge.getPendingWidgetLogs !== "function") {
+    return { processed, failed };
+  }
+  const raw = await bridge.getPendingWidgetLogs();
+  if (!raw || typeof raw !== "string") return { processed, failed };
+
+  let entries: Array<{
+    idempotencyKey?: string;
+    amount?: number;
+    categoryId?: string;
+    categoryName?: string;
+  }> = [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) entries = parsed;
+  } catch {
+    return { processed, failed };
+  }
+
+  for (const item of entries) {
+    const amount = Number(item?.amount || 0);
+    const key = String(item?.idempotencyKey || "").trim();
+    if (amount <= 0) {
+      if (key) await bridge.acknowledgePendingWidgetLog?.(key).catch(() => {});
+      continue;
+    }
+    const res = await handleWidgetQuickLog({
+      amount,
+      categoryId: item?.categoryId,
+      categoryName: item?.categoryName,
+      idempotencyKey: key || undefined,
+    });
+    if (res.ok) {
+      processed += 1;
+      if (key) {
+        await bridge.acknowledgePendingWidgetLog?.(key).catch(() => {});
+      }
+    } else {
+      failed += 1;
+      // Leave entry in queue so next retry can recover it
+    }
+  }
+  return { processed, failed };
 }
 
 /**

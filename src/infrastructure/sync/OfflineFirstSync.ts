@@ -54,6 +54,44 @@ class OfflineFirstSync {
   };
 
   /**
+   * Writes a sync_log outbox entry and marks the entity row pending using the caller's
+   * active SQLite transaction (so entity mutation + outbox write commit/rollback atomically).
+   * Call `triggerBackgroundSync()` after COMMIT.
+   */
+  public async writeSyncLogInTransaction(
+    database: any,
+    tableName: string,
+    recordId: string,
+    operation: "insert" | "update" | "delete",
+    data: any,
+  ): Promise<void> {
+    const enhancedData = await addDeviceTracking(data);
+    await database.runAsync(
+      `INSERT INTO sync_log (table_name, record_id, operation, payload, created_at, is_processed, retry_count)
+       VALUES (?, ?, ?, ?, ?, 0, 0)`,
+      [
+        tableName,
+        recordId,
+        operation,
+        JSON.stringify(enhancedData),
+        Date.now(),
+      ],
+    );
+
+    if (operation !== "delete" && this.TABLE_TO_COLLECTION[tableName]) {
+      await database.runAsync(
+        `UPDATE ${tableName} SET sync_status = 'pending' WHERE id = ?`,
+        [recordId],
+      );
+    }
+  }
+
+  /** Kicks off non-blocking background sync after an atomic local transaction commits. */
+  public triggerBackgroundSync(): void {
+    this.attemptSync();
+  }
+
+  /**
    * Log an operation for later sync - this never fails the main database operation
    * @param tableName - The table name
    * @param recordId - The record ID

@@ -123,23 +123,32 @@ class NotificationService {
   private async registerNudgeActionCategory(): Promise<void> {
     try {
       if (typeof Notifications.setNotificationCategoryAsync === "function") {
-        // Android NotificationCompat shows at most 3 action buttons; keep all 3 high-value
-        // actions in English and open foreground cleanly so every tap executes reliably.
+        // Android NotificationCompat displays at most 3 action buttons.
+        // Default 3-button set restores Snooze alongside primary Log Cash & No Spend Today;
+        // Voice stays accessible via quick-action preference or widget/shortcut.
+        const primaryQuick =
+          this.smartSettings.primaryQuickAction === "voice"
+            ? {
+                identifier: NUDGE_ACTION_VOICE,
+                buttonTitle: "Voice",
+                options: { opensAppToForeground: true },
+              }
+            : {
+                identifier: NUDGE_ACTION_QUICK_CASH,
+                buttonTitle: "Log Cash",
+                options: { opensAppToForeground: true },
+              };
         await Notifications.setNotificationCategoryAsync(SMART_NUDGE_CATEGORY_ID, [
-          {
-            identifier: NUDGE_ACTION_QUICK_CASH,
-            buttonTitle: "Log Cash",
-            options: { opensAppToForeground: true },
-          },
-          {
-            identifier: NUDGE_ACTION_VOICE,
-            buttonTitle: "Voice",
-            options: { opensAppToForeground: true },
-          },
+          primaryQuick,
           {
             identifier: NUDGE_ACTION_CLEAN_DAY,
             buttonTitle: "No Spend Today",
-            options: { opensAppToForeground: true },
+            options: { opensAppToForeground: false },
+          },
+          {
+            identifier: NUDGE_ACTION_SNOOZE,
+            buttonTitle: "Snooze 2h",
+            options: { opensAppToForeground: false },
           },
         ]);
       }
@@ -157,6 +166,9 @@ class NotificationService {
     updates: Partial<SmartNudgeSettings>,
   ): Promise<SmartNudgeSettings> {
     this.smartSettings = await saveSmartNudgeSettings(updates);
+    if (updates.primaryQuickAction !== undefined) {
+      await this.registerNudgeActionCategory();
+    }
     await this.replanSmartNudges();
     return { ...this.smartSettings };
   }

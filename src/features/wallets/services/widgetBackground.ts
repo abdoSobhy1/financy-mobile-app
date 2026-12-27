@@ -12,6 +12,7 @@ export default async (taskData: any) => {
         amount: taskData.amount,
         categoryId: taskData.categoryId,
         categoryName: taskData.categoryName,
+        idempotencyKey: taskData.idempotencyKey,
       });
       return;
     }
