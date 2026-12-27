@@ -1,3 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
-  <!-- SYSTEM_ALERT_WINDOW is intentionally kept in Release builds for the Gemini Live floating bubble overlay -->
-</manifest>

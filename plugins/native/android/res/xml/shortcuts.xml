@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_cash"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_cash_short"
+        android:shortcutLongLabel="@string/shortcut_cash_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.sobhy.financy"
+            android:targetClass="com.sobhy.financy.MainActivity"
+            android:data="financy://quick-add?wallet=cash&amp;focus=amount" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="quick_voice"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_voice_short"
+        android:shortcutLongLabel="@string/shortcut_voice_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.sobhy.financy"
+            android:targetClass="com.sobhy.financy.MainActivity"
+            android:data="financy://voice-capture?autoStart=true" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="quick_receipt"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_receipt_short"
+        android:shortcutLongLabel="@string/shortcut_receipt_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.sobhy.financy"
+            android:targetClass="com.sobhy.financy.MainActivity"
+            android:data="financy://scan-receipt" />
+    </shortcut>
+</shortcuts>

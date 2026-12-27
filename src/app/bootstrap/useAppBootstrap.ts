@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AppState, InteractionManager, Platform } from "react-native";
+import { AppState, DeviceEventEmitter, InteractionManager, NativeModules, Platform } from "react-native";
 
 import * as Font from "expo-font";
 import * as Notifications from "expo-notifications";
@@ -32,9 +32,12 @@ import {
 import { markSynced as markDebtSynced } from "../../features/debts/store/debtsSlice";
 import {
   fetchDashboardAggregates,
+  invalidateTransactions,
   markSynced as markTransactionSynced,
 } from "../../features/transactions/store/transactionsSlice";
 import { walletService } from "../../features/wallets/services/walletService";
+import { syncWidgetSnapshot } from "../../features/wallets/services/widgetDataService";
+import { parseSharedText, processSharedImage } from "../../features/transactions/services/shareIntakeService";
 import {
   offlineFirstSync,
   registerSyncDispatchListener,
@@ -127,14 +130,22 @@ export function useAppBootstrap() {
         console.warn("Deferred Firebase/sync init warning:", e);
       }
 
-      // Reschedule local notifications on foreground resume without blocking bootstrap
+      // Reschedule local notifications & refresh home-screen widget on foreground resume
       appStateListener = AppState.addEventListener("change", (nextAppState) => {
         if (nextAppState === "active") {
           NotificationService.getInstance()
             .checkAndRescheduleIfNeeded()
             .catch(() => {});
+          if (Platform.OS === "android") {
+            syncWidgetSnapshot().catch(() => {});
+          }
         }
       });
+
+      // Push initial Android home-screen widget snapshot (non-blocking)
+      if (Platform.OS === "android") {
+        syncWidgetSnapshot().catch(() => {});
+      }
 
       // Notification service init (checks status only; NEVER shows permission prompt during bootstrap)
       NotificationService.getInstance()
@@ -292,12 +303,142 @@ export function useAppBootstrap() {
         handleNotificationResponse,
       );
 
+    // Handle financy:// deep links (from widget & app shortcuts) and ACTION_SEND share intents
+    const navigateWhenReady = (action: () => void) => {
+      let attempts = 0;
+      const run = () => {
+        const rootState = navigationRef.isReady()
+          ? navigationRef.getRootState()
+          : undefined;
+        if (navigationRef.isReady() && rootState?.routeNames?.includes("Main")) {
+          action();
+        } else if (attempts < 50) {
+          attempts += 1;
+          setTimeout(run, 200);
+        }
+      };
+      run();
+    };
+
+    const handleExternalIntent = async (payload: any) => {
+      if (!payload || typeof payload !== "object") return;
+      if (payload.kind === "deeplink" && typeof payload.url === "string") {
+        try {
+          const parsedUrl = new URL(payload.url);
+          const host = (parsedUrl.hostname || "").toLowerCase();
+          const walletParam = parsedUrl.searchParams.get("wallet") || undefined;
+          const categoryParam = parsedUrl.searchParams.get("categoryId") || undefined;
+
+          if (host === "quick-add") {
+            navigateWhenReady(() => {
+              (navigationRef as any).navigate("Main", {
+                screen: "Transactions",
+                params: {
+                  screen: "AddTransaction",
+                  params: {
+                    initialWalletId: walletParam || "cash",
+                    categoryId: categoryParam,
+                    focusAmount: true,
+                  },
+                },
+              });
+            });
+          } else if (host === "voice-capture") {
+            navigateWhenReady(() => {
+              (navigationRef as any).navigate("Main", {
+                screen: "Transactions",
+                params: {
+                  screen: "VoiceInput",
+                  params: { autoStart: true },
+                },
+              });
+            });
+          } else if (host === "scan-receipt") {
+            navigateWhenReady(() => {
+              (navigationRef as any).navigate("Main", {
+                screen: "Transactions",
+                params: {
+                  screen: "Dashboard",
+                  params: { openScanReceipt: true },
+                },
+              });
+            });
+          } else if (host === "wallets") {
+            navigateWhenReady(() => {
+              (navigationRef as any).navigate("Settings", {
+                screen: "WalletManagement",
+              });
+            });
+          }
+        } catch {
+          // Ignore malformed deep link URL
+        }
+        return;
+      }
+
+      if (payload.kind === "text" || payload.kind === "image") {
+        const state = store.getState() as any;
+        const cats = Object.values(state.categories?.items || {}) as any[];
+        const budgets = state.budgets?.items || {};
+        const wallets = walletService.getCachedWallets();
+
+        const result =
+          payload.kind === "text"
+            ? parseSharedText(payload.text, { categories: cats, budgets, wallets })
+            : await processSharedImage(payload.uri, { categories: cats, budgets });
+
+        if (result.status === "invalid" || result.transactions.length === 0) return;
+
+        if (result.transactions.length > 1) {
+          navigateWhenReady(() => {
+            (navigationRef as any).navigate("Main", {
+              screen: "Transactions",
+              params: {
+                screen: "VoiceVerify",
+                params: {
+                  parsedTransactions: result.transactions,
+                  source: payload.kind === "image" ? "ocr" : "voice",
+                },
+              },
+            });
+          });
+        } else {
+          navigateWhenReady(() => {
+            (navigationRef as any).navigate("Main", {
+              screen: "Transactions",
+              params: {
+                screen: "AddTransaction",
+                params: {
+                  prefilledData: result.transactions[0],
+                  focusAmount: false,
+                },
+              },
+            });
+          });
+        }
+        store.dispatch(invalidateTransactions());
+      }
+    };
+
+    const shareSub =
+      Platform.OS === "android"
+        ? DeviceEventEmitter.addListener("onFinancyExternalIntent", handleExternalIntent)
+        : null;
+    if (Platform.OS === "android") {
+      NativeModules.ShareIntentModule?.consumeInitialIntent?.()
+        .then((initial: any) => {
+          if (initial) handleExternalIntent(initial);
+        })
+        .catch(() => {});
+    }
+
     return () => {
       mounted = false;
       deferredHandle?.cancel?.();
       if (networkUnsubscribe) networkUnsubscribe();
       if (appStateListener) appStateListener.remove();
       notifSubscription.remove();
+      shareSub?.remove();
       smsService.stopListening();
       smsConfigUnsubscribe();
     };

@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useNavigation, useFocusEffect } from "@react-navigation/native";
+import { useNavigation, useFocusEffect, useRoute } from "@react-navigation/native";
 import { StackNavigationProp } from "@react-navigation/stack";
 import { useSelector, useDispatch } from "react-redux";
 import { Dimensions } from "react-native";
@@ -77,6 +77,7 @@ function computeBillingRange(billingStartDay: number): BillingRangeState {
 /** Owns screen state and actions; rendering stays in DashboardScreen. */
 export function useDashboardScreen() {
   const navigation = useNavigation<DashboardNavigationProp>();
+  const route = useRoute<any>();
   const dispatch = useDispatch<AppDispatch>();
   const { handleTransactionPress } = useTransactionActions();
   const { showSuccess, showError, showInfo } = useToast();
@@ -109,6 +110,13 @@ export function useDashboardScreen() {
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [showAddWalletModal, setShowAddWalletModal] = useState(false);
   const [showScanModal, setShowScanModal] = useState(false);
+
+  useEffect(() => {
+    if (route.params?.openScanReceipt) {
+      setShowScanModal(true);
+      (navigation as any).setParams?.({ openScanReceipt: undefined });
+    }
+  }, [route.params?.openScanReceipt, navigation]);
   const [fromWalletId, setFromWalletId] = useState<string>("default_cash");
   const [toWalletId, setToWalletId] = useState<string>("default_bank");
   const isOwner = useIsOwner();

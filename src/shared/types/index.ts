@@ -247,10 +247,12 @@ export type TransactionStackParamList = {
     editTransaction?: Transaction;
     prefilledData?: ParsedTransaction;
     categoryId?: string;
+    initialWalletId?: string;
+    focusAmount?: boolean;
     openCreateCategory?: boolean;
   };
-  Dashboard: undefined;
-  VoiceInput: { existingTransactions?: ParsedTransaction[] } | undefined;
+  Dashboard: { openScanReceipt?: boolean } | undefined;
+  VoiceInput: { existingTransactions?: ParsedTransaction[]; autoStart?: boolean } | undefined;
   VoiceVerify: {
     parsedTransactions: Array<Omit<ParsedTransaction, "date"> & { date?: Date | string }>;
     source?: "voice" | "ocr";

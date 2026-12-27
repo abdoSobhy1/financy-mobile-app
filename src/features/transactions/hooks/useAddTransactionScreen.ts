@@ -10,8 +10,10 @@ import { RootState, AppDispatch } from "../../../app/store";
 import { addTransaction, invalidateTransactions, updateTransaction } from "../store/transactionsSlice";
 import { fetchCategories, addCategory } from "../../categories/store/categoriesSlice";
 import { fetchBudgets } from "../../budgets/store/budgetsSlice";
-import { TransactionFormData, TransactionStackParamList, TransactionType, WalletAccount } from "../../../shared/types";
-import { formatMoneyInput, parseTransactionDate } from "../../../shared/utils";
+import { Transaction, TransactionFormData, TransactionStackParamList, TransactionType, WalletAccount } from "../../../shared/types";
+import { formatMoneyInput, parseTransactionDate, triggerHaptic } from "../../../shared/utils";
+import { db } from "../../../infrastructure/database/repositories";
+import { findPrimaryCashWallet } from "../../wallets/services/widgetDataService";
 
 import { useToast } from "../../../shared/ui";
 
@@ -40,6 +42,8 @@ export function useAddTransactionScreen() {
   const editTransaction = params?.editTransaction;
   const prefilledData = params?.prefilledData;
   const initialCategoryId = params?.categoryId;
+  const initialWalletId = params?.initialWalletId;
+  const focusAmount = params?.focusAmount;
   const openCreateCategory = params?.openCreateCategory;
 
   const dispatch = useDispatch<AppDispatch>();
@@ -76,8 +80,9 @@ export function useAddTransactionScreen() {
   const [showCreateCategoryModal, setShowCreateCategoryModal] = useState(false);
   const [formErrors, setFormErrors] = useState<{ amount?: string; category?: string; }>({});
   const [loading, setLoading] = useState(false);
+  const [lastTransaction, setLastTransaction] = useState<Transaction | null>(null);
 
-  const shouldInitialFocusAmount = !openCreateCategory;
+  const shouldInitialFocusAmount = Boolean(focusAmount) || !openCreateCategory;
   const {
     KEYPAD_HEIGHT,
     amountStr,
@@ -235,7 +240,27 @@ export function useAddTransactionScreen() {
   useEffect(() => {
     dispatch(fetchCategories());
     dispatch(fetchBudgets());
-    walletService.getWallets().then(setWallets).catch(() => { });
+    walletService
+      .getWallets()
+      .then((list) => {
+        setWallets(list);
+        if (initialWalletId && !userTouchedRef.current.account && !editTransaction) {
+          const resolvedId =
+            initialWalletId === "cash"
+              ? findPrimaryCashWallet(list)?.id || "default_cash"
+              : initialWalletId;
+          setAccountId(resolvedId);
+          setInitialDefaults((prev) => ({ ...prev, accountId: resolvedId }));
+        }
+      })
+      .catch(() => {});
+
+    if (!editTransaction) {
+      db.transactions
+        .getLastTransaction()
+        .then((tx) => setLastTransaction(tx))
+        .catch(() => {});
+    }
 
     if (openCreateCategory) {
       setShowCreateCategoryModal(true);
@@ -316,10 +341,10 @@ export function useAddTransactionScreen() {
             setBudgetId(lastBudget);
             setInitialDefaults((prev) => ({ ...prev, budgetId: lastBudget }));
           }
-          if (lastAcc && !userTouchedRef.current.account) {
-            setAccountId(lastAcc);
-            setInitialDefaults((prev) => ({ ...prev, accountId: lastAcc }));
-          }
+        if (lastAcc && !userTouchedRef.current.account && !initialWalletId) {
+          setAccountId(lastAcc);
+          setInitialDefaults((prev) => ({ ...prev, accountId: lastAcc }));
+        }
         })
         .catch(() => { });
     }
@@ -464,6 +489,7 @@ export function useAddTransactionScreen() {
         ]).catch(() => { });
       }
       markAsSaved();
+      triggerHaptic("confirm");
       navigation.goBack();
     } catch (error) {
       resetSaved();
@@ -502,6 +528,30 @@ export function useAddTransactionScreen() {
       serviceType: prefilledData.serviceType as string | undefined,
     };
   }, [prefilledData]);
+
+  const handleRepeatLastTransaction = useCallback(() => {
+    if (!lastTransaction) return;
+    triggerHaptic("tick");
+    setType(lastTransaction.type === "income" ? "income" : "expense");
+    setAmountStr(formatMoneyInput(lastTransaction.amount));
+    if (lastTransaction.categoryId) {
+      userTouchedRef.current.category = true;
+      setCategoryId(lastTransaction.categoryId);
+    }
+    if (lastTransaction.accountId) {
+      userTouchedRef.current.account = true;
+      setAccountId(lastTransaction.accountId);
+    }
+    if (lastTransaction.budgetId) {
+      userTouchedRef.current.budget = true;
+      setBudgetId(lastTransaction.budgetId);
+    }
+    if (lastTransaction.description) {
+      setDescription(lastTransaction.description);
+    }
+    setShowKeypad(false);
+    setAmountFocused(false);
+  }, [lastTransaction, setAmountFocused, setAmountStr, setShowKeypad]);
 
   // Sort categories by usage count (entryCount) descending
   const activeCategories = Object.values(categories)
@@ -574,7 +624,9 @@ export function useAddTransactionScreen() {
     handleSave,
     loading,
     activeCategories,
-    amountDisplay
+    amountDisplay,
+    lastTransaction,
+    handleRepeatLastTransaction,
   };
 }
 

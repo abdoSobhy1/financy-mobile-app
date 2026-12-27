@@ -9,7 +9,7 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
-import { subtractMoney } from "../../../shared/utils";
+import { calculateSafeToSpend } from "../../../shared/utils";
 import { Card } from "../../../shared/ui";
 import type { DashboardScreenController } from "../hooks/useDashboardScreen";
 
@@ -109,13 +109,17 @@ export function DashboardBalanceCards({
   const { spacing, colors, glass, typography, fonts, radius } = useAppTheme();
   const pageWidth = SCREEN_WIDTH;
 
-  const budgetPercentUsed =
-    totalBudget > 0
-      ? Math.min(100, Math.round((budgetedExpenses / totalBudget) * 100))
-      : 0;
-  const isOverBudget = totalBudget > 0 && budgetedExpenses > totalBudget;
-  const remainingBudget = Math.max(0, subtractMoney(totalBudget, budgetedExpenses));
-  const dailySafeToSpend = remainingBudget / Math.max(1, daysLeftInPeriod);
+  const {
+    budgetPercentUsed,
+    isOverBudget,
+    remainingBudget,
+    dailySafeToSpend,
+  } = calculateSafeToSpend({
+    totalBudget,
+    budgetedExpenses,
+    netBalance: balance,
+    daysLeftInPeriod,
+  });
 
   const isPositiveChange = balanceChangePct >= 0;
   const pctSign = balanceChangePct > 0 ? "+" : "";

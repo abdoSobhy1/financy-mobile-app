@@ -4,6 +4,7 @@ import { CURRENCY, DATE_FORMATS } from "../constants";
 // Export date and money utilities
 export * from "./dateUtils";
 export * from "./money";
+export * from "./safeToSpend";
 import { normalizeMoney, parseMoneyInput, subtractMoney } from "./money";
 
 // Dynamic active currency state (synced with Redux settingsSlice)

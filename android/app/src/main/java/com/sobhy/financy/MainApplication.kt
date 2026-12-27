@@ -1,4 +1,5 @@
 package com.sobhy.financy
+import com.facebook.react.common.assets.ReactFontManager
 
 import android.app.Application
 import android.content.res.Configuration
@@ -21,20 +22,25 @@ class MainApplication : Application(), ReactApplication {
       context = applicationContext,
       packageList =
         PackageList(this).packages.apply {
+          add(ShareIntentPackage())
+          add(WidgetBridgePackage())
+          add(LiquidGlassPackage())
+          add(HapticsPackage())
+          add(LiveOverlayPackage())
+          add(NotificationAccessPackage())
+          add(VoicePlayerPackage())
+          add(DeviceIdPackage())
           // Packages that cannot be autolinked yet can be added manually here, for example:
           // add(MyReactNativePackage())
-          add(DeviceIdPackage())
-          add(VoicePlayerPackage())
-          add(NotificationAccessPackage())
-          add(LiveOverlayPackage())
-          add(HapticsPackage())
-          add(LiquidGlassPackage())
         }
     )
   }
 
   override fun onCreate() {
     super.onCreate()
+    // @generated begin xml-fonts-init - expo prebuild (DO NOT MODIFY) sync-da39a3ee5e6b4b0d3255bfef95601890afd80709
+
+    // @generated end xml-fonts-init
     DefaultNewArchitectureEntryPoint.releaseLevel = try {
       ReleaseLevel.valueOf(BuildConfig.REACT_NATIVE_RELEASE_LEVEL.uppercase())
     } catch (e: IllegalArgumentException) {

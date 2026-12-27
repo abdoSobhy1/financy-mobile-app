@@ -114,17 +114,25 @@ export const AddTransactionScreen: React.FC = () => {
             accessible={false}>
             <TransactionFormContent form={form} />
           </TouchableWithoutFeedback>
+        </ScrollView>
 
-          {/* Action Button at bottom */}
+        {/* Thumb-reachable sticky Save bar (always accessible above keypad or bottom) */}
+        <View
+          style={{
+            paddingHorizontal: spacing.lg,
+            paddingTop: spacing.xs,
+            paddingBottom: showKeypad ? KEYPAD_HEIGHT + spacing.xs : spacing.sm,
+            backgroundColor: colors.background,
+          }}>
           <Button
             title={
               loading
-                ? "Saving..."
+                ? "جاري الحفظ..."
                 : editTransaction
-                  ? "Update Transaction"
+                  ? "تحديث العملية"
                   : type === "transfer"
-                    ? "Confirm Transfer"
-                    : "Create Transaction"
+                    ? "تأكيد التحويل"
+                    : "حفظ العملية"
             }
             onPress={() => {
               if (showKeypad) setShowKeypad(false);
@@ -133,9 +141,8 @@ export const AddTransactionScreen: React.FC = () => {
             loading={loading}
             size="large"
             fullWidth
-            style={{ marginTop: spacing.md }}
           />
-        </ScrollView>
+        </View>
 
         {isKeypadMounted && (
           <Animated.View

@@ -67,12 +67,49 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
     note,
     scrollToNote,
     setNote,
+    lastTransaction,
+    handleRepeatLastTransaction,
   } = form;
   const typeTabs: TransactionType[] = editTransaction
     ? ["income", "expense"]
     : ["income", "expense", "transfer"];
 
   return (<View>
+    {!editTransaction && lastTransaction ? (
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel="كرر آخر عملية"
+        onPress={handleRepeatLastTransaction}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          minHeight: 48,
+          backgroundColor: glass.surfaceElevated,
+          borderColor: glass.border,
+          borderWidth: 1,
+          borderRadius: radius.md,
+          paddingHorizontal: 14,
+          paddingVertical: 10,
+          marginBottom: spacing.md,
+        }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
+          <Ionicons name="repeat" size={18} color={glow.accentVibrant} />
+          <Text
+            style={{
+              fontSize: 13.5,
+              fontWeight: "700",
+              color: colors.onSurface,
+              flexShrink: 1,
+            }}
+            numberOfLines={1}>
+            كرر آخر عملية: {lastTransaction.description || "عملية"} ({lastTransaction.amount})
+          </Text>
+        </View>
+        <Ionicons name="flash-outline" size={16} color={glow.accentVibrant} />
+      </TouchableOpacity>
+    ) : null}
+
     {aiSmsMeta ? (
       <View
         style={{

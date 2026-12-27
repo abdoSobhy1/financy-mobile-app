@@ -33,7 +33,7 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "./plugins/withSmsDetection",
+      "./plugins/withFinancyNative",
       [
         "expo-font",
         {

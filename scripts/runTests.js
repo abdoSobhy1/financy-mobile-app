@@ -210,8 +210,10 @@ if (process.argv.includes("--login-sync-test")) {
   require("../tests/unit/toastLifecycle.test.ts");
 } else if (process.argv.includes("--sqlite-perf-test")) {
   require("../tests/unit/sqlitePerformanceAndPagination.test.ts");
+} else if (process.argv.includes("--widget-test")) {
+  require("../tests/unit/widgetQuickCapture.test.ts").runWidgetQuickCaptureTests();
 } else {
-for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test"]) {
+for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test"]) {
   const regression = require("node:child_process").spawnSync(
     process.execPath, [__filename, flag], { stdio: "inherit" },
   );

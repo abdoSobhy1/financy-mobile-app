@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_cash_description">سجّل مصاريف الكاش في خطوتين من الشاشة الرئيسية</string>
+    <string name="shortcut_cash_short">سجّل كاش</string>
+    <string name="shortcut_cash_long">تسجيل مصروف كاش سريع</string>
+    <string name="shortcut_voice_short">صوت</string>
+    <string name="shortcut_voice_long">تسجيل مصروف بالصوت</string>
+    <string name="shortcut_receipt_short">صوّر فاتورة</string>
+    <string name="shortcut_receipt_long">تصوير فاتورة أو إيصال</string>
+</resources>

@@ -8,6 +8,33 @@ import {
 import { fromMinorUnits, generateId, subtractMoney, toMinorUnits } from "../../../shared/utils";
 import { offlineFirstSync } from "../../../infrastructure/sync/OfflineFirstSync";
 import { SyncService } from "../../../infrastructure/sync/syncService";
+
+export type TransactionWriteEvent = {
+  action: "create" | "update" | "delete";
+  id: string;
+  transaction?: Transaction;
+};
+
+const transactionWriteListeners = new Set<(event: TransactionWriteEvent) => void>();
+
+export function registerTransactionWriteListener(
+  listener: (event: TransactionWriteEvent) => void,
+): () => void {
+  transactionWriteListeners.add(listener);
+  return () => {
+    transactionWriteListeners.delete(listener);
+  };
+}
+
+function emitTransactionWrite(event: TransactionWriteEvent): void {
+  for (const listener of transactionWriteListeners) {
+    try {
+      listener(event);
+    } catch {
+      // Listeners must never break transaction persistence
+    }
+  }
+}
 import {
   validateTransactionData,
   cleanTransactionData,
@@ -228,6 +255,7 @@ export class TransactionRepository {
         newTransaction,
       );
     }
+    emitTransactionWrite({ action: "create", id, transaction: newTransaction });
     return newTransaction;
   }
 
@@ -998,6 +1026,7 @@ export class TransactionRepository {
       );
     }
 
+    emitTransactionWrite({ action: "update", id, transaction: updatedTransaction });
     return updatedTransaction;
   }
 
@@ -1070,6 +1099,7 @@ export class TransactionRepository {
     if (!options?.skipSync) {
       await offlineFirstSync.logOperation("transactions", id, "delete", { id });
     }
+    emitTransactionWrite({ action: "delete", id, transaction });
   }
 
   async getTransactionsByDebtPaymentId(
@@ -1143,8 +1173,46 @@ export class TransactionRepository {
     await this.db.ensureInitialized();
     const database = this.db.getDatabase();
     const result = (await database.getFirstAsync(
-      "SELECT * FROM transactions WHERE COALESCE(deleted, 0) = 0 ORDER BY date DESC, created_at DESC LIMIT 1",
+      `SELECT * FROM transactions
+       WHERE COALESCE(deleted, 0) = 0
+         AND ${NOT_ADJUSTMENT_CLAUSE}
+         AND ${PUBLIC_TX_WALLET_CLAUSE}
+       ORDER BY date DESC, created_at DESC
+       LIMIT 1`,
     )) as TransactionTable | null;
     return result ? transformTransaction(result) : null;
+  }
+
+  /**
+   * Returns top expense category IDs ordered by cash-wallet usage frequency
+   * for the Android Home Widget & quick-add cash defaults.
+   */
+  async getTopCashCategoryIds(
+    cashWalletId: string,
+    limit: number = 4,
+  ): Promise<Array<{ categoryId: string; count: number; avgAmount: number }>> {
+    const database = await this.db.getHealthyDatabase();
+    const rows = (await database.getAllAsync(
+      `SELECT category_id,
+              COUNT(*) AS tx_count,
+              ROUND(AVG(CAST(ROUND(amount * 100) AS INTEGER))) AS avg_minor
+       FROM transactions
+       WHERE COALESCE(deleted, 0) = 0
+         AND type = 'expense'
+         AND category_id IS NOT NULL AND category_id != ''
+         AND COALESCE(NULLIF(account_id, ''), 'default_cash') = ?
+         AND ${NOT_ADJUSTMENT_CLAUSE}
+         AND ${PUBLIC_TX_WALLET_CLAUSE}
+       GROUP BY category_id
+       ORDER BY tx_count DESC, MAX(date) DESC
+       LIMIT ?`,
+      [cashWalletId, Math.max(1, limit)],
+    )) as Array<{ category_id: string; tx_count: number; avg_minor: number }>;
+
+    return rows.map((r) => ({
+      categoryId: r.category_id,
+      count: Number(r.tx_count || 0),
+      avgAmount: fromMinorUnits(Number(r.avg_minor || 0)),
+    }));
   }
 }
