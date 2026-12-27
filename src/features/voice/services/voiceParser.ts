@@ -15,6 +15,7 @@
 
 import { ParsedTransaction, TransactionType } from "../../../shared/types";
 import { guessCategoryId } from "../../categories/utils/categoryDictionary";
+import { getActiveCurrency, parseLocaleMoneyNumber } from "../../../shared/utils";
 
 // ── Arabic-Eastern ↔ Western digit conversion ───────────────────────────
 
@@ -32,7 +33,10 @@ const EASTERN_DIGITS: Record<string, string> = {
 };
 
 function easternToWestern(text: string): string {
-  return text.replace(/[٠-٩]/g, (d) => EASTERN_DIGITS[d] ?? d);
+  return text
+    .replace(/[٠-٩]/g, (d) => EASTERN_DIGITS[d] ?? d)
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/٫/g, ".");
 }
 
 // ── Keyword dictionaries ────────────────────────────────────────────────
@@ -158,61 +162,151 @@ const CURRENCY_WORDS = [
   "EGP",
 ];
 
-// Separators for splitting multi-transaction recordings
-// NOTE: The و separator uses a lookbehind to ensure it's not the last
-// letter of words like كيلو or شامبو, but allows being attached to the next word (e.g. واشتريت, وكيلو).
+// Separators for splitting multi-transaction recordings.
+// Avoids splitting compound spoken numbers ("مية وخمسين", "ألف ونص", "خمسة وعشرين") or decimal commas ("12,50").
 const SEPARATORS =
-  /\s*(?:,|،|[.]\s|(?<=^|\s)و\s*(?:كمان|بعدين)?|and\s|also\s|then\s|plus\s|كمان\s|بعدين\s)\s*/i;
+  /\s*(?:(?<!\d),(?!\d{1,2}(?:\s|$))|(?<!\d)،(?!\d{1,2}(?:\s|$))|[.]\s|(?<=^|\s)و\s*(?:كمان|بعدين)?(?!(?:نص|نصف|ربع|تلت|ثلث|عشرين|تلاتين|ثلاثين|أربعين|اربعين|خمسين|ستين|سبعين|تمانين|ثمانين|تسعين|مية|ميه|مائة|ميتين|تلتمية|ربعمية|خمسمية|ستمية|سبعمية|تمنمية|تسعمية|ألف|الف|ألفين|الفين))|and\s|also\s|then\s|plus\s|كمان\s|بعدين\s)\s*/i;
 
-// ── Arabic Textual Numbers Normalization ────────────────────────────────
+// ── Egyptian Arabic Spoken Numbers Normalization ────────────────────────
 function normalizeArabicTextualNumbers(text: string): string {
   let normalized = text;
 
-  // Map of textual numbers to their values
+  const compoundPhrases: Array<[RegExp, string]> = [
+    [/(?:^|\s)(?:ألفين|الفين)\s*و\s*(?:نص|نصف)(?=\s|$)/g, " 2500 "],
+    [/(?:^|\s)(?:ألف|الف)\s*و\s*(?:نص|نصف)(?=\s|$)/g, " 1500 "],
+    [/(?:^|\s)(?:ألف|الف)\s*و\s*(?:ربع)(?=\s|$)/g, " 1250 "],
+    [/(?:^|\s)(?:ألف|الف)\s*و\s*(?:خمسمية|خمسميه|خمسمائة)(?=\s|$)/g, " 1500 "],
+    [/(?:^|\s)(?:ألف|الف)\s*و\s*(?:ميتين)(?=\s|$)/g, " 1200 "],
+    [/(?:^|\s)(?:ألف|الف)\s*و\s*(?:مية|ميه|مائة)(?=\s|$)/g, " 1100 "],
+    [/(?:^|\s)(?:مية|ميه|مائة)\s*و\s*(?:خمسين)(?=\s|$)/g, " 150 "],
+    [/(?:^|\s)(?:مية|ميه|مائة)\s*و\s*(?:عشرين)(?=\s|$)/g, " 120 "],
+    [/(?:^|\s)(?:مية|ميه|مائة)\s*و\s*(?:تلاتين|ثلاثين)(?=\s|$)/g, " 130 "],
+    [/(?:^|\s)(?:مية|ميه|مائة)\s*و\s*(?:أربعين|اربعين)(?=\s|$)/g, " 140 "],
+    [/(?:^|\s)(?:ميتين)\s*و\s*(?:خمسين)(?=\s|$)/g, " 250 "],
+    [/(?:^|\s)(?:تلتمية|ثلثمائة|تلتمائة)\s*و\s*(?:خمسين)(?=\s|$)/g, " 350 "],
+    [/(?:^|\s)(?:خمسمية|خمسميه|خمسمائة)\s*و\s*(?:خمسين)(?=\s|$)/g, " 550 "],
+    [/(?:^|\s)(?:خمسة|خمسه)\s*و\s*(?:عشرين)(?=\s|$)/g, " 25 "],
+    [/(?:^|\s)(?:خمسة|خمسه)\s*و\s*(?:تلاتين|ثلاثين)(?=\s|$)/g, " 35 "],
+    [/(?:^|\s)(?:خمسة|خمسه)\s*و\s*(?:أربعين|اربعين)(?=\s|$)/g, " 45 "],
+    [/(?:^|\s)(?:خمسة|خمسه)\s*و\s*(?:خمسين)(?=\s|$)/g, " 55 "],
+    [/(?:^|\s)(?:خمسة|خمسه)\s*و\s*(?:سبعين)(?=\s|$)/g, " 75 "],
+    [/(?:^|\s)(?:تلات|ثلاث|تلاتة|ثلاثة)\s*(?:آلاف|الاف|تلاف)(?=\s|$)/g, " 3000 "],
+    [/(?:^|\s)(?:أربع|اربع|أربعة|اربعة)\s*(?:آلاف|الاف|تلاف)(?=\s|$)/g, " 4000 "],
+    [/(?:^|\s)(?:خمس|خمسة|خمسه)\s*(?:آلاف|الاف|تلاف)(?=\s|$)/g, " 5000 "],
+    [/(?:^|\s)(?:عشر|عشرة)\s*(?:آلاف|الاف|تلاف)(?=\s|$)/g, " 10000 "],
+    [/(?:^|\s)(?:نص|نصف)\s*(?:ألف|الف)(?=\s|$)/g, " 500 "],
+    [/(?:^|\s)(?:ربع)\s*(?:ألف|الف)(?=\s|$)/g, " 250 "],
+    [/(?:^|\s)(?:نص|نصف)\s*(?:جنيه|جنية)(?=\s|$)/g, " 0.5 "],
+    [/(?:^|\s)(?:ربع)\s*(?:جنيه|جنية)(?=\s|$)/g, " 0.25 "],
+  ];
+  for (const [rx, rep] of compoundPhrases) {
+    normalized = normalized.replace(rx, rep);
+  }
+
+  const standaloneWords: Array<[string, string]> = [
+    ["ألفين", "2000"],
+    ["الفين", "2000"],
+    ["تسعمية", "900"],
+    ["تسعميه", "900"],
+    ["تمنمية", "800"],
+    ["تمنميه", "800"],
+    ["سبعمية", "700"],
+    ["سبعميه", "700"],
+    ["ستمية", "600"],
+    ["ستميه", "600"],
+    ["خمسمية", "500"],
+    ["خمسميه", "500"],
+    ["خمسمائة", "500"],
+    ["ربعمية", "400"],
+    ["ربعميه", "400"],
+    ["تلتمية", "300"],
+    ["تلتميه", "300"],
+    ["ميتين", "200"],
+    ["متين", "200"],
+    ["مية", "100"],
+    ["ميه", "100"],
+    ["مائة", "100"],
+    ["خمسيناية", "50"],
+    ["خمسينيه", "50"],
+    ["عشريناية", "20"],
+    ["عشرينيه", "20"],
+    ["عشراية", "10"],
+    ["تسعين", "90"],
+    ["تمانين", "80"],
+    ["ثمانين", "80"],
+    ["سبعين", "70"],
+    ["ستين", "60"],
+    ["خمسين", "50"],
+    ["أربعين", "40"],
+    ["اربعين", "40"],
+    ["تلاتين", "30"],
+    ["ثلاثين", "30"],
+    ["عشرين", "20"],
+    ["خمستاشر", "15"],
+    ["عشرة", "10"],
+    ["عشره", "10"],
+    ["خمسة", "5"],
+    ["خمسه", "5"],
+  ];
+
+  for (const [word, val] of standaloneWords) {
+    const rx = new RegExp(`(^|\\s)(ب)?${word}(?=$|\\s)`, "g");
+    normalized = normalized.replace(rx, (_, pre, ba) => `${pre}${ba ? "ب " : ""}${val}`);
+  }
+
+  // Handle "digits + ونص / وربع" AFTER standalone Arabic words ("عشرة ونص" -> "10 ونص" -> "10.5")
+  normalized = normalized.replace(/(\d+)\s*و\s*(?:نص|نصف)(?=\s|$)/g, (_, n) => `${Number(n) + 0.5}`);
+  normalized = normalized.replace(/(\d+)\s*و\s*ربع(?=\s|$)/g, (_, n) => `${Number(n) + 0.25}`);
+
   const multipliers: Record<string, number> = {
     ألف: 1000,
     الف: 1000,
     آلاف: 1000,
     الاف: 1000,
+    تلاف: 1000,
     مليون: 1000000,
     ملايين: 1000000,
     مليار: 1000000000,
     مليارات: 1000000000,
   };
 
-  // 1. Handle "Number + Word" (e.g., "13 ألف", "10 الاف", "5 مليون", "1.5 مليون")
-  // Matches: (digits) (spaces) (word)
-  // We use a regex that finds a number followed by one of our keywords
   const numberWordRegex =
-    /(\d+(?:[.,]\d+)?)\s*(ألف|الف|آلاف|الاف|مليون|ملايين|مليار|مليارات)/g;
+    /(\d+(?:[.,]\d+)?)\s*(ألف|الف|آلاف|الاف|تلاف|مليون|ملايين|مليار|مليارات)/g;
 
   normalized = normalized.replace(
     numberWordRegex,
     (match, numberPart, word) => {
-      const value = parseFloat(numberPart.replace(/,/g, ""));
+      const value = parseLocaleMoneyNumber(numberPart);
       const multiplier = multipliers[word];
-      if (!isNaN(value) && multiplier) {
-        return (value * multiplier).toString(); // e.g., "13000"
+      if (value !== undefined && multiplier) {
+        return (value * multiplier).toString();
       }
       return match;
     },
   );
 
-  // 2. Handle Standalone Words (e.g., "ألف" -> 1000)
-  // This should only happen if they weren't caught by the step above (i.e., no preceding number)
-  // We need to be careful not to replace "13000" (which might have come from step 1) if we were to just replace "ألف".
-  // But wait, step 1 replaces the whole "13 ألف" string with "13000", so the word "ألف" is gone.
-  // So we can safely replace remaining standalone keywords.
-
   Object.keys(multipliers).forEach((word) => {
-    // Only match if it's a distinct word, not part of another word
-    const regex = new RegExp(`(^|\\s)${word}($|\\s)`, "g");
-    normalized = normalized.replace(regex, (match, prefix, suffix) => {
-      return `${prefix}${multipliers[word]}${suffix}`;
+    const regex = new RegExp(`(^|\\s)(ب)?${word}(?=$|\\s)`, "g");
+    normalized = normalized.replace(regex, (_, prefix, ba) => {
+      return `${prefix}${ba ? "ب " : ""}${multipliers[word]}`;
     });
   });
 
-  return normalized;
+  return normalized.replace(/\s+/g, " ").trim();
+}
+
+function detectVoiceCurrency(text: string): { currency: string; isForeign: boolean } {
+  const base = (getActiveCurrency() || "EGP").toUpperCase();
+  let currency = "EGP";
+  if (/\bUSD\b|\$|دولار/i.test(text)) currency = "USD";
+  else if (/\bEUR\b|€|يورو/i.test(text)) currency = "EUR";
+  else if (/\bGBP\b|£|إسترليني|استرليني/i.test(text)) currency = "GBP";
+  else if (/\bSAR\b|ريال/i.test(text)) currency = "SAR";
+  else if (/\bAED\b|درهم/i.test(text)) currency = "AED";
+  return {
+    currency,
+    isForeign: currency !== "EGP" && currency !== base,
+  };
 }
 
 // ── Amount extraction (handles ب prefix) ────────────────────────────────
@@ -229,25 +323,25 @@ function extractAmount(text: string): {
 
   // Patterns ordered from most specific to least specific
   const patterns: { regex: RegExp; groupIndex: number }[] = [
-    // Currency symbol then number: $50, €100
-    { regex: /(?:\$|USD|€|EUR|£|GBP)\s*(\d+(?:[.,]\d{1,2})?)/, groupIndex: 1 },
-    // Number then currency word: 50 جنيه, 100 دولار
+    // Currency symbol then number: $50, €12,50
+    { regex: /(?:\$|USD|€|EUR|£|GBP)\s*(\d+(?:[.,]\d{1,3})*(?:[.,]\d{1,2})?)/, groupIndex: 1 },
+    // Number then currency word: 50 جنيه, 12,50 جنيه, 100 دولار
     {
       regex:
-        /(\d+(?:[.,]\d{1,2})?)\s*(?:جنيه|جنية|دولار|ريال|دينار|درهم|\$|USD|€|EUR|£|GBP)/i,
+        /(\d+(?:[.,]\d{1,3})*(?:[.,]\d{1,2})?)\s*(?:جنيه|جنية|ج\.?م\.?|دولار|ريال|دينار|درهم|يورو|\$|USD|€|EUR|£|GBP|EGP|SAR|AED)/i,
       groupIndex: 1,
     },
-    // Arabic "ب" prefix: ب20, ب٥٠
-    { regex: /ب\s*(\d+(?:[.,]\d{1,2})?)/, groupIndex: 1 },
+    // Arabic "ب" prefix: ب20, ب٥٠, ب12,50
+    { regex: /ب\s*(\d+(?:[.,]\d{1,3})*(?:[.,]\d{1,2})?)/, groupIndex: 1 },
     // Standalone number (fallback)
-    { regex: /(\d+(?:[.,]\d{1,2})?)/, groupIndex: 1 },
+    { regex: /(\d+(?:[.,]\d{1,3})*(?:[.,]\d{1,2})?)/, groupIndex: 1 },
   ];
 
   for (const { regex, groupIndex } of patterns) {
     const match = normalized.match(regex);
     if (match?.[groupIndex]) {
-      const amount = parseFloat(match[groupIndex].replace(",", "."));
-      if (!isNaN(amount) && amount > 0) {
+      const amount = parseLocaleMoneyNumber(match[groupIndex]);
+      if (amount !== undefined && amount > 0) {
         // Remove the entire matched portion from the original text
         // We need to find the same match in the original text
         // For the ب prefix pattern, also remove the ب
@@ -534,17 +628,27 @@ function parseSingleTransaction(
     descInput = descInput.replace(regex, " ").replace(/\s+/g, " ").trim();
   }
 
-  const description = extractDescription(descInput, trimmed);
+  const description = extractDescription(descInput, trimmed) || matchedText || "";
   const categoryHint = categoryId ? undefined : description || undefined;
 
-  let fieldsFound = 0;
-  const totalFields = 3;
+  const { currency, isForeign } = detectVoiceCurrency(trimmed);
 
-  if (amount !== undefined) fieldsFound++;
-  if (type !== undefined) fieldsFound++;
-  if (description.length > 0) fieldsFound++;
+  let confidence = 0;
+  if (amount !== undefined && amount > 0) {
+    if (categoryId && (description.length > 0 || Boolean(matchedText))) {
+      confidence = 0.92;
+    } else if (description.length > 0 || type !== undefined) {
+      confidence = 0.78;
+    } else {
+      confidence = 0.5;
+    }
+  } else if (description.length > 0 || type !== undefined) {
+    confidence = 0.33;
+  }
 
-  const confidence = fieldsFound / totalFields;
+  if (isForeign) {
+    confidence = Math.min(confidence, 0.55);
+  }
 
   // Find matching budget if available (ML History Scoring, active budgets & expenses only)
   const resolvedType = type ?? "expense";
@@ -583,6 +687,11 @@ function parseSingleTransaction(
     categoryHint,
     categoryId,
     budgetId,
+    currency,
+    isForeignCurrency: isForeign,
+    note: isForeign
+      ? `عملة أجنبية (${currency}) — يرجى مراجعة سعر الصرف قبل الحفظ`
+      : undefined,
     confidence,
     rawText: trimmed,
   };
@@ -605,8 +714,18 @@ export function parseVoiceInput(
   const text = transcript.trim();
   if (!text) return [];
 
-  // Split on separators
-  const segments = text.split(SEPARATORS).filter((s) => s.trim().length > 0);
+  // Split on separators, but re-join noun pairs like "فول وطعمية 25" where a leading segment has no amount
+  const rawSegments = text.split(SEPARATORS).filter((s) => s.trim().length > 0);
+  const segments: string[] = [];
+  for (let i = 0; i < rawSegments.length; i++) {
+    const seg = rawSegments[i];
+    const hasAmt = extractAmount(seg).amount !== undefined;
+    if (!hasAmt && i + 1 < rawSegments.length) {
+      rawSegments[i + 1] = `${seg} و${rawSegments[i + 1]}`;
+    } else {
+      segments.push(seg);
+    }
+  }
 
   // If only one segment, check if it has multiple amounts (fallback heuristic)
   if (segments.length === 1) {

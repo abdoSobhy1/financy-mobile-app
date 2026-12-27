@@ -1,25 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { initializeApp, getApps, getApp, FirebaseApp } from "firebase/app";
-import {
-  getAuth,
-  signInWithEmailAndPassword,
-  Auth,
-   initializeAuth,
-} from "firebase/auth";
-import {
-  getFirestore,
-  doc,
-  getDoc,
-  setDoc,
-  Firestore,
-} from "firebase/firestore";
+import { doc, getDoc } from "firebase/firestore";
 import { authService } from "../../auth/services/authService";
 import { getFirestoreInstance } from "../../../infrastructure/firebase/client";
-import { getPersistentDeviceKeys } from "../../../infrastructure/device/deviceId";
-
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore
-import { getReactNativePersistence } from "firebase/auth";
 
 export interface OcrQuotaStatus {
   isUnlimited: boolean;
@@ -33,32 +15,18 @@ export interface OcrQuotaStatus {
 const DEFAULT_DAILY_LIMIT = 3;
 const LOCAL_USAGE_STORAGE_KEY = "@financy_ocr_daily_usage_v1";
 const OWNER_STATUS_STORAGE_KEY = "@financy_owner_status_v1";
-const OWNER_CLOUD_REFRESH_TTL_MS = 24 * 60 * 60 * 1000; // Re-verify verified owner at most once per 24h
-const OWNER_PERSISTED_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // Trust persisted owner cache offline up to 30 days
-const NON_OWNER_CLOUD_REFRESH_TTL_MS = 10 * 60 * 1000; // Throttle non-owner cloud re-checks to 10 min
+const OWNER_CLOUD_REFRESH_TTL_MS = 24 * 60 * 60 * 1000;
+const OWNER_PERSISTED_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const NON_OWNER_CLOUD_REFRESH_TTL_MS = 10 * 60 * 1000;
 
 /**
- * Firestore document path created for OCR access configuration & device rate-limit ledger:
- * Collection: "users"
- * Document ID: configured via `EXPO_PUBLIC_OCR_CONFIG_UID`
- *
- * Fields in `users/{OCR_CONFIG_DOC_UID}`:
- * - dailyLimit: 3
- * - unlimitedEmails: ["your-email@example.com"]
- * - unlimitedUids: ["your-firebase-uid"]
- *
- * Subcollection for per-device and per-user daily counters:
- * - `users/{OCR_CONFIG_DOC_UID}/ocr_daily_usage/{deviceOrUserKey}`
+ * Security note (Phase 3 audit):
+ * - No shared account credentials (`EXPO_PUBLIC_OCR_LEDGER_EMAIL`/`PASS`) are ever bundled in client code.
+ * - Client-writable `users/{uid}` fields (`role`, `unlimitedOcr`) are NEVER trusted for entitlements.
+ * - Cloud entitlements are read strictly from server-managed, read-only `entitlements/{uid}`
+ *   (write: false in firestore-rules.txt), while hosted Worker endpoints enforce server-side quotas.
+ * - Offline / guest scans fall back cleanly to the local daily counter.
  */
-export const OCR_CONFIG_DOC_UID = process.env.EXPO_PUBLIC_OCR_CONFIG_UID || "";
-const LEDGER_APP_NAME = "FinancyOcrLedgerApp";
-const LEDGER_AUTH_EMAIL = process.env.EXPO_PUBLIC_OCR_LEDGER_EMAIL || "";
-const LEDGER_AUTH_PASS = process.env.EXPO_PUBLIC_OCR_LEDGER_PASS || "";
-
-let ledgerApp: FirebaseApp | null = null;
-let ledgerAuth: Auth | null = null;
-let ledgerDb: Firestore | null = null;
-let ledgerSignInPromise: Promise<Firestore | null> | null = null;
 
 function getTodayDateString(): string {
   const now = new Date();
@@ -66,62 +34,6 @@ function getTodayDateString(): string {
   const month = String(now.getMonth() + 1).padStart(2, "0");
   const day = String(now.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
-}
-
-async function getLedgerFirestore(): Promise<Firestore | null> {
-  if (ledgerDb && ledgerAuth?.currentUser) {
-    return ledgerDb;
-  }
-
-  if (ledgerSignInPromise) {
-    return ledgerSignInPromise;
-  }
-
-  ledgerSignInPromise = (async () => {
-    try {
-      const firebaseConfig = {
-        apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY,
-        authDomain: process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN,
-        projectId: process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID,
-        storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET,
-        messagingSenderId: process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
-        appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID,
-      };
-
-      const existing = getApps().find((a) => a.name === LEDGER_APP_NAME);
-      if (existing) {
-        ledgerApp = existing;
-        ledgerAuth = getAuth(ledgerApp);
-      } else {
-        ledgerApp = initializeApp(firebaseConfig, LEDGER_APP_NAME);
-        try {
-          ledgerAuth = initializeAuth(ledgerApp, {
-            persistence: getReactNativePersistence(AsyncStorage),
-          });
-        } catch {
-          ledgerAuth = getAuth(ledgerApp);
-        }
-      }
-
-      if (!ledgerAuth.currentUser) {
-        await signInWithEmailAndPassword(
-          ledgerAuth,
-          LEDGER_AUTH_EMAIL,
-          LEDGER_AUTH_PASS,
-        );
-      }
-
-      ledgerDb = getFirestore(ledgerApp);
-      return ledgerDb;
-    } catch (err) {
-      console.warn("[OcrRateLimit] Cloud ledger connection unavailable:", err);
-      return null;
-    } finally {
-      ledgerSignInPromise = null;
-    }
-  })();
-
-  return ledgerSignInPromise;
 }
 
 interface LocalQuotaCache {
@@ -168,12 +80,11 @@ async function readPersistedOwnerCache(): Promise<PersistedOwnerCache | null> {
         parsed &&
         typeof parsed.uid === "string" &&
         typeof parsed.isOwner === "boolean" &&
-        typeof parsed.verifiedAt === "number"
+        typeof parsed.verifiedAt === "number" &&
+        Date.now() - parsed.verifiedAt <= OWNER_PERSISTED_MAX_AGE_MS
       ) {
-        if (Date.now() - parsed.verifiedAt <= OWNER_PERSISTED_MAX_AGE_MS) {
-          memoryOwnerCache = parsed as PersistedOwnerCache;
-          return memoryOwnerCache;
-        }
+        memoryOwnerCache = parsed as PersistedOwnerCache;
+        return memoryOwnerCache;
       }
     } catch {
       // Ignore storage read errors
@@ -199,7 +110,6 @@ async function writePersistedOwnerCache(entry: PersistedOwnerCache | null): Prom
   }
 }
 
-// Pre-warm persisted owner status in memory as soon as module loads
 void readPersistedOwnerCache();
 
 function notifyQuotaListeners(status: OcrQuotaStatus) {
@@ -212,9 +122,6 @@ function notifyQuotaListeners(status: OcrQuotaStatus) {
   });
 }
 
-/**
- * Subscribe to background OCR quota updates so UI can render immediately and update smoothly.
- */
 export function subscribeOcrQuota(
   listener: (status: OcrQuotaStatus) => void,
 ): () => void {
@@ -224,10 +131,6 @@ export function subscribeOcrQuota(
   };
 }
 
-/**
- * Returns the in-memory cached quota synchronously (0ms) if available for today,
- * or immediately returns unlimited status if this signed-in UID is already cached as owner.
- */
 export function getCachedOcrQuotaSync(expectedUid?: string): OcrQuotaStatus | null {
   const today = getTodayDateString();
   if (
@@ -250,24 +153,15 @@ export function getCachedOcrQuotaSync(expectedUid?: string): OcrQuotaStatus | nu
   return null;
 }
 
-/**
- * Returns true synchronously if the current user has verified infinite OCR scans in cache.
- */
 export function isInfiniteOcrUserSync(): boolean {
   return Boolean(getCachedOcrQuotaSync()?.isUnlimited);
 }
 
-/**
- * Returns true if the current user is verified as the owner/unlimited user.
- */
 export async function isInfiniteOcrUser(): Promise<boolean> {
   const status = await getOcrQuotaStatus({ fast: true });
   return Boolean(status.isUnlimited);
 }
 
-/**
- * Pre-warms the local + cloud OCR quota in the background without blocking the UI.
- */
 export function prefetchOcrQuota(): void {
   getOcrQuotaStatus({ fast: true }).catch(() => {});
 }
@@ -334,7 +228,6 @@ async function syncOcrQuotaFromCloud(): Promise<OcrQuotaStatus> {
 
   const syncPromise = (async () => {
     const today = getTodayDateString();
-
     const [localCache, persistedOwner] = await Promise.all([
       getLocalQuotaCache(today),
       readPersistedOwnerCache(),
@@ -346,135 +239,44 @@ async function syncOcrQuotaFromCloud(): Promise<OcrQuotaStatus> {
       persistedOwner.isOwner &&
       Date.now() - persistedOwner.verifiedAt <= OWNER_PERSISTED_MAX_AGE_MS,
     );
+
     let dailyLimit = localCache?.dailyLimit || DEFAULT_DAILY_LIMIT;
-    const localUsed = localCache?.count || 0;
-    let maxUsedToday = localUsed;
+    const maxUsedToday = localCache?.count || 0;
     let isUnlimited = false;
     let reason: string | undefined;
     let cloudCheckSucceeded = false;
 
-    try {
-      const userDocSnap =
-        isSignedInAccount && currentUser
-          ? await getDoc(
-              doc(getFirestoreInstance(), "users", currentUser.uid),
-            ).catch(() => null)
-          : null;
+    if (isSignedInAccount && currentUser) {
+      try {
+        // Read strictly from server-managed, client-read-only `entitlements/{uid}` collection.
+        const entitlementSnap = await getDoc(
+          doc(getFirestoreInstance(), "entitlements", currentUser.uid),
+        ).catch(() => null);
 
-      if (userDocSnap) {
-        cloudCheckSucceeded = true;
-      }
-
-      if (userDocSnap?.exists()) {
-        const userData = userDocSnap.data() || {};
-        if (
-          userData.unlimitedOcr === true ||
-          userData.role === "admin" ||
-          userData.role === "owner"
-        ) {
-          isUnlimited = true;
-          reason = "owner_user_doc";
-        }
-      }
-
-      if (!isUnlimited) {
-        const [db, deviceKeys] = await Promise.all([
-          getLedgerFirestore(),
-          getPersistentDeviceKeys(),
-        ]);
-        if (!db) {
-          throw new Error("OCR quota ledger is unavailable.");
-        }
-
-        const lookupKeys = [...deviceKeys];
-        if (isSignedInAccount && currentUser?.uid) {
-          lookupKeys.push(`uid_${currentUser.uid}`);
-        }
-
-        const configRef = doc(db, "users", OCR_CONFIG_DOC_UID);
-        // Run all Firestore reads in parallel instead of sequentially
-        const [configSnap, ...usageSnaps] = await Promise.all([
-          getDoc(configRef).catch(() => null),
-          ...lookupKeys.map((key) =>
-            getDoc(
-              doc(db, "users", OCR_CONFIG_DOC_UID, "ocr_daily_usage", key),
-            ).catch(() => null),
-          ),
-        ]);
-
-        if (configSnap) {
+        if (entitlementSnap) {
           cloudCheckSucceeded = true;
-        }
-
-        if (configSnap && configSnap.exists()) {
-          const configData = configSnap.data() || {};
-          if (
-            typeof configData.dailyLimit === "number" &&
-            configData.dailyLimit > 0
-          ) {
-            dailyLimit = configData.dailyLimit;
-          }
-
-          if (isSignedInAccount && currentUser) {
-            const unlimitedUids: string[] = Array.isArray(
-              configData.unlimitedUids,
-            )
-              ? configData.unlimitedUids.map((u: any) => String(u).trim())
-              : [];
-            const unlimitedEmails: string[] = Array.isArray(
-              configData.unlimitedEmails,
-            )
-              ? configData.unlimitedEmails.map((e: any) =>
-                  String(e).trim().toLowerCase(),
-                )
-              : [];
-
-            const userEmailLower = (currentUser.email || "")
-              .trim()
-              .toLowerCase();
-            if (
-              unlimitedUids.includes(currentUser.uid) ||
-              (userEmailLower && unlimitedEmails.includes(userEmailLower))
-            ) {
+          if (entitlementSnap.exists()) {
+            const data = entitlementSnap.data() || {};
+            if (typeof data.dailyLimit === "number" && data.dailyLimit > 0) {
+              dailyLimit = data.dailyLimit;
+            }
+            if (data.unlimitedOcr === true || data.tier === "owner") {
               isUnlimited = true;
-              reason = "owner_account";
+              reason = "server_entitlement";
             }
           }
         }
-
-        if (!isUnlimited) {
-          for (const snap of usageSnaps) {
-            if (snap && snap.exists()) {
-              const data = snap.data();
-              if (data?.date === today && typeof data?.count === "number") {
-                if (data.count > maxUsedToday) {
-                  maxUsedToday = data.count;
-                }
-              }
-            }
-          }
-        }
+      } catch (err) {
+        console.warn("[OcrRateLimit] Server entitlement read unavailable, using local quota:", err);
       }
-    } catch (err) {
-      console.warn(
-        "[OcrRateLimit] Error checking cloud quota, using local count:",
-        err,
-      );
     }
 
-    // Never wipe a verified owner status due to offline / transient cloud error
     if (!cloudCheckSucceeded && hasCachedOwnerForUid) {
       isUnlimited = true;
       reason = persistedOwner?.reason || "owner_cached";
     }
 
-    const status = buildQuotaStatus(
-      maxUsedToday,
-      dailyLimit,
-      isUnlimited,
-      reason,
-    );
-
+    const status = buildQuotaStatus(maxUsedToday, dailyLimit, isUnlimited, reason);
     const nowMs = Date.now();
     memoryQuotaCache = {
       date: today,
@@ -518,10 +320,6 @@ async function syncOcrQuotaFromCloud(): Promise<OcrQuotaStatus> {
   }
 }
 
-/**
- * Checks whether the current user + device has unlimited OCR access or how many scans remain today.
- * Pass `{ fast: true }` to return immediately from memory/local cache while refreshing cloud state in the background.
- */
 export async function getOcrQuotaStatus(options?: {
   fast?: boolean;
 }): Promise<OcrQuotaStatus> {
@@ -534,8 +332,6 @@ export async function getOcrQuotaStatus(options?: {
 
   if (options?.fast) {
     const nowMs = Date.now();
-
-    // 1. Check dedicated persistent owner cache first (survives across days & app restarts!)
     if (isSignedInAccount) {
       const persistedOwner = await readPersistedOwnerCache();
       if (
@@ -544,19 +340,13 @@ export async function getOcrQuotaStatus(options?: {
         persistedOwner.isOwner &&
         nowMs - persistedOwner.verifiedAt <= OWNER_PERSISTED_MAX_AGE_MS
       ) {
-        const ownerStatus = buildQuotaStatus(
-          0,
-          DEFAULT_DAILY_LIMIT,
-          true,
-          persistedOwner.reason,
-        );
+        const ownerStatus = buildQuotaStatus(0, DEFAULT_DAILY_LIMIT, true, persistedOwner.reason);
         memoryQuotaCache = {
           date: today,
           uid: activeUid,
           status: ownerStatus,
           syncedAt: persistedOwner.verifiedAt,
         };
-        // Only refresh silently in background if verification is older than 24h
         if (nowMs - persistedOwner.verifiedAt >= OWNER_CLOUD_REFRESH_TTL_MS) {
           syncOcrQuotaFromCloud().catch(() => {});
         }
@@ -605,8 +395,6 @@ export async function getOcrQuotaStatus(options?: {
       return fastStatus;
     }
 
-    // Even if no local cache exists yet (brand new day/install), return optimistic default immediately
-    // and let the cloud sync update in the background so UI never freezes!
     const optimisticStatus = buildQuotaStatus(0, DEFAULT_DAILY_LIMIT, false);
     memoryQuotaCache = {
       date: today,
@@ -621,10 +409,6 @@ export async function getOcrQuotaStatus(options?: {
   return syncOcrQuotaFromCloud();
 }
 
-/**
- * Increments the daily OCR scan counter for this device (and signed-in user) in both local storage and Firestore.
- * Updates local cache & memory immediately and syncs to Firestore in the background without blocking the UI.
- */
 export async function consumeOcrQuota(): Promise<OcrQuotaStatus> {
   const status = await getOcrQuotaStatus({ fast: true });
   if (status.isUnlimited) {
@@ -654,7 +438,6 @@ export async function consumeOcrQuota(): Promise<OcrQuotaStatus> {
   };
   notifyQuotaListeners(nextStatus);
 
-  // Save locally immediately
   await setLocalQuotaCache({
     date: today,
     count: nextCount,
@@ -663,43 +446,6 @@ export async function consumeOcrQuota(): Promise<OcrQuotaStatus> {
     uid: activeUid,
     updatedAt: Date.now(),
   });
-
-  // Fire-and-forget cloud ledger update across all persistent hardware device keys + user UID
-  (async () => {
-    try {
-      const [db, deviceKeys] = await Promise.all([
-        getLedgerFirestore(),
-        getPersistentDeviceKeys(),
-      ]);
-      if (db) {
-        const lookupKeys = [...deviceKeys];
-        if (isSignedInAccount && currentUser?.uid) {
-          lookupKeys.push(`uid_${currentUser.uid}`);
-        }
-
-        await Promise.all(
-          lookupKeys.map((key) =>
-            setDoc(
-              doc(db, "users", OCR_CONFIG_DOC_UID, "ocr_daily_usage", key),
-              {
-                date: today,
-                count: nextCount,
-                key,
-                uid: currentUser?.uid || "guest",
-                email: currentUser?.email || null,
-                updatedAt: Date.now(),
-              },
-              { merge: true },
-            ).catch((e) =>
-              console.warn(`[OcrRateLimit] Failed to write key ${key}:`, e),
-            ),
-          ),
-        );
-      }
-    } catch (err) {
-      console.warn("[OcrRateLimit] Failed to persist cloud usage:", err);
-    }
-  })();
 
   return nextStatus;
 }

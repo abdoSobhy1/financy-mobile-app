@@ -9,9 +9,14 @@ import { useSharedValue, useAnimatedStyle, withRepeat, withSequence, withTiming,
 import NetInfo from "@react-native-community/netinfo";
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from "@jamsch/expo-speech-recognition";
 import { parseVoiceInput } from "../services/voiceParser";
-import { useSelector } from "react-redux";
+import { useDispatch, useSelector } from "react-redux";
 import { selectAllCategories } from "../../categories/store/categoriesSlice";
-import { RootState } from "../../../app/store";
+import { addTransaction, deleteTransaction } from "../../transactions/store/transactionsSlice";
+import { AppDispatch, RootState } from "../../../app/store";
+import { useToast } from "../../../shared/ui";
+import { formatMoneyInput, triggerHaptic } from "../../../shared/utils";
+import { findPrimaryCashWallet } from "../../wallets/services/widgetDataService";
+import { walletService } from "../../wallets/services/walletService";
 
 type NavigationProp = StackNavigationProp<TransactionStackParamList>;
 
@@ -47,6 +52,8 @@ function supportsAudioRecording(): boolean {
 /** Owns screen state and actions; rendering stays in VoiceInputScreen. */
 export function useVoiceInputScreen() {
   const navigation = useNavigation<NavigationProp>();
+  const dispatch = useDispatch<AppDispatch>();
+  const { showSuccess } = useToast();
   const route = useRoute<VoiceInputRouteProp>();
   const existingTransactions = (route.params as any)?.existingTransactions || [];
 
@@ -135,6 +142,64 @@ export function useVoiceInputScreen() {
             (tx.categoryId ? categoriesMap[tx.categoryId]?.name : "") ||
             "",
         }));
+
+        // High-confidence multi/single cash voice expenses log instantly without a verify screen (with Undo)
+        const allInstantCashReady =
+          existingTransactions.length === 0 &&
+          normalizedParsed.every(
+            (tx) =>
+              tx.confidence >= 0.9 &&
+              !tx.isForeignCurrency &&
+              typeof tx.amount === "number" &&
+              tx.amount > 0 &&
+              Boolean(tx.categoryId),
+          );
+
+        if (allInstantCashReady) {
+          const cashWallet = findPrimaryCashWallet(walletService.getCachedWallets());
+          const targetWalletId = cashWallet?.id || "default_cash";
+          Promise.all(
+            normalizedParsed.map((tx) =>
+              dispatch(
+                addTransaction({
+                  amount: formatMoneyInput(tx.amount!),
+                  type: tx.type === "income" ? "income" : "expense",
+                  categoryId: tx.categoryId!,
+                  budgetId: tx.budgetId,
+                  accountId: targetWalletId,
+                  description: tx.description || "عملية صوتية",
+                  note: "تسجيل صوتي سريع",
+                  date: tx.date instanceof Date ? tx.date : new Date(),
+                }),
+              ).unwrap(),
+            ),
+          )
+            .then((savedList) => {
+              triggerHaptic("confirm");
+              const ids = savedList.map((s) => s.id);
+              const label =
+                savedList.length === 1
+                  ? `اتسجلت ${savedList[0].amount} ${savedList[0].description} ✓`
+                  : `اتسجلت ${savedList.length} عمليات كاش فوراً ✓`;
+              showSuccess(label, 6000, () => {
+                ids.forEach((id) => {
+                  dispatch(deleteTransaction(id));
+                });
+              });
+              navigation.goBack();
+            })
+            .catch(() => {
+              navigation.replace("VoiceVerify", {
+                parsedTransactions: normalizedParsed,
+                source: "voice",
+                rawText: textToProcess,
+                audioUri: audioUri || undefined,
+                parsedByAI: false,
+              });
+            });
+          return;
+        }
+
         const merged = [...existingTransactions, ...normalizedParsed];
         navigation.replace("VoiceVerify", {
           parsedTransactions: merged,

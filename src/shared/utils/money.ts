@@ -20,8 +20,56 @@ export function arabicToWesternDigits(input: string): string {
 }
 
 /**
- * Converts a major currency value (number or string, e.g. `25.5` or `"24.999999"`)
- * into exact integer minor units (e.g. `2550` or `2500`).
+ * Normalizes a numeric string while accurately distinguishing European/Arabic decimal commas
+ * (e.g. "12,50" -> "12.50", "1.250,50" -> "1250.50") from thousands separators ("1,250" -> "1250").
+ */
+export function normalizeNumericString(raw: string): string {
+  let s = arabicToWesternDigits(raw).trim();
+  // Strip currency words/symbols and whitespace, keeping sign, digits, dot, comma
+  s = s.replace(/[^0-9.,+\-]/g, "");
+  if (!s || s === "-" || s === "+" || s === "." || s === ",") return "";
+
+  const hasDot = s.includes(".");
+  const hasComma = s.includes(",");
+
+  if (hasDot && hasComma) {
+    // Whichever appears last is the decimal separator
+    if (s.lastIndexOf(",") > s.lastIndexOf(".")) {
+      // e.g. "1.250,50" -> "1250.50"
+      s = s.replace(/\./g, "").replace(",", ".");
+    } else {
+      // e.g. "1,250.50" -> "1250.50"
+      s = s.replace(/,/g, "");
+    }
+  } else if (hasComma) {
+    const commaParts = s.split(",");
+    if (commaParts.length === 2 && commaParts[1].length >= 1 && commaParts[1].length <= 2) {
+      // Single decimal comma with 1-2 fractional digits: "12,50" -> "12.50", "5,5" -> "5.5"
+      s = `${commaParts[0]}.${commaParts[1]}`;
+    } else {
+      // Thousands separators: "1,250" or "1,000,000"
+      s = s.replace(/,/g, "");
+    }
+  }
+
+  return s;
+}
+
+/**
+ * Parses a localized money string safely (handling "12,50" -> 12.5, "1,250.50" -> 1250.5).
+ * Returns undefined if not a valid positive finite number.
+ */
+export function parseLocaleMoneyNumber(raw: string): number | undefined {
+  const normalized = normalizeNumericString(raw);
+  if (!normalized) return undefined;
+  const minor = toMinorUnits(normalized);
+  if (minor <= 0) return undefined;
+  return fromMinorUnits(minor);
+}
+
+/**
+ * Converts a major currency value (number or string, e.g. `25.5`, `"12,50"`, or `"24.999999"`)
+ * into exact integer minor units (e.g. `2550`, `1250`, or `2500`).
  */
 export function toMinorUnits(value: number | string | null | undefined): number {
   if (value === null || value === undefined || value === "") {
@@ -29,10 +77,10 @@ export function toMinorUnits(value: number | string | null | undefined): number 
   }
 
   if (typeof value === "string") {
-    const normalized = arabicToWesternDigits(value)
-      .trim()
-      .replace(/,/g, "")
-      .replace(/[^0-9.+\-eE]/g, "");
+    const rawTrimmed = arabicToWesternDigits(value).trim();
+    const normalized = /[eE]/.test(rawTrimmed)
+      ? rawTrimmed.replace(/,/g, "").replace(/[^0-9.+\-eE]/g, "")
+      : normalizeNumericString(rawTrimmed);
     if (!normalized || normalized === "-" || normalized === "+" || normalized === ".") {
       return 0;
     }

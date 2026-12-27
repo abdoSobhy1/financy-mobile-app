@@ -128,7 +128,7 @@ export function useSmsDetectorSettingsScreen() {
     }
   };
 
-  const handleToggleAiAnalysis = async (value: boolean) => {
+  const applyAiAnalysisToggle = async (value: boolean) => {
     try {
       const updated: SmsDetectorConfig = {
         ...config,
@@ -138,12 +138,32 @@ export function useSmsDetectorSettingsScreen() {
       await saveSmsConfig(updated);
       showSuccess(
         value
-          ? "AI SMS analysis enabled (recognizes merchants, filters OTPs)"
-          : "AI SMS analysis disabled (using offline regex parser)"
+          ? "تم تفعيل التحليل السحابي الاحتياطي للرسائل الغامضة مع إخفاء البيانات الحساسة"
+          : "تم إيقاف التحليل السحابي — التحليل محلي ١٠٠٪ على جهازك",
       );
     } catch {
-      showError("Failed to update AI analysis setting");
+      showError("تعذر تحديث إعداد التحليل السحابي");
     }
+  };
+
+  const handleToggleAiAnalysis = async (value: boolean) => {
+    if (!value) {
+      await applyAiAnalysisToggle(false);
+      return;
+    }
+    AlertService.alert(
+      "تفعيل التحليل السحابي للرسائل الغامضة",
+      "التحليل المحلي بيشتغل أولاً بدون إنترنت. عند التفعيل، لو في رسالة غامضة بس، هيتبعت نص الرسالة لخدمة الذكاء الاصطناعي المختارة في الإعدادات (Gemini/Groq/OpenAI) بعد إخفاء أرقام البطاقات، الرصيد المتاح، الأرقام المرجعية، وأي رقم من ٤ خانات فأكثر، وبدون المحافظ السرية نهائياً. موافق؟",
+      [
+        { text: "إلغاء", style: "cancel" },
+        {
+          text: "أوافق وأفعّل",
+          onPress: () => {
+            void applyAiAnalysisToggle(true);
+          },
+        },
+      ],
+    );
   };
 
   const handleToggleProposeAtmTransfers = async (value: boolean) => {

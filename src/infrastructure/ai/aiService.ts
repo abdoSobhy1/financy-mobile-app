@@ -199,8 +199,8 @@ function buildGeminiGenerationConfig(
   const isGemma = model.startsWith("gemma-");
   const generationConfig: Record<string, unknown> =
     includeJsonMime && !isGemma
-      ? { responseMimeType: "application/json", temperature: 0.1 }
-      : { temperature: 0.1 };
+      ? { responseMimeType: "application/json", temperature: 0.1, maxOutputTokens: 2048 }
+      : { temperature: 0.1, maxOutputTokens: 2048 };
   if (includeThinking && !isGemma) {
     if (model.startsWith("gemini-3")) {
       generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
@@ -293,10 +293,13 @@ async function callDirectGeminiModel(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 30000);
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
     const res = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
       body: JSON.stringify({
         contents: [{ role: "user", parts }],
         generationConfig: buildGeminiGenerationConfig(model, includeThinking),
@@ -1274,10 +1277,13 @@ async function callDirectGeminiConversation(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 35000);
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
     const res = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
       body: JSON.stringify({
         contents,
         generationConfig: buildGeminiGenerationConfig(model, includeThinking),
@@ -1511,7 +1517,7 @@ async function streamDirectGeminiConversation(
 
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${apiKey}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`;
     let seenIndex = 0;
     let lineBuffer = "";
     let fullText = "";
@@ -1558,6 +1564,7 @@ async function streamDirectGeminiConversation(
 
     xhr.open("POST", url, true);
     xhr.setRequestHeader("Content-Type", "application/json");
+    xhr.setRequestHeader("x-goog-api-key", apiKey);
     xhr.onprogress = () => {
       if (settled || xhr.status >= 400) return;
       const current = xhr.responseText || "";
@@ -1786,10 +1793,13 @@ export async function synthesizeSpeechWithGemini(
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 22000);
       try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
         const res = await fetch(url, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
           body: JSON.stringify({
             contents: [{ parts: [{ text: cleanText }] }],
             generationConfig: {
@@ -1862,11 +1872,14 @@ export async function fetchAvailableGeminiVoices(): Promise<HostedGeminiVoicesRe
       throw err;
     }
     // Custom Gemini API key fallback: verify live TTS models directly against Google API
-    const modelsUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${config.apiKey}&pageSize=100`;
+    const modelsUrl = `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100`;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
     try {
-      const response = await fetch(modelsUrl, { signal: controller.signal });
+      const response = await fetch(modelsUrl, {
+        headers: { "x-goog-api-key": config.apiKey },
+        signal: controller.signal,
+      });
       clearTimeout(timeoutId);
       if (!response.ok) {
         throw new Error(`Could not check Gemini voices (HTTP ${response.status}).`);

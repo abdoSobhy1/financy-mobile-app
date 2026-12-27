@@ -4,17 +4,40 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Users can only access their own data
+    // Server-managed entitlements: readable by owner, NEVER writable by client SDK
+    match /entitlements/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if false;
+    }
+
+    // Users can only access their own data, and CANNOT self-grant privileged entitlement fields
     match /users/{userId} {
-      // Allow if user is authenticated and accessing their own data
-      allow read, write: if request.auth != null && request.auth.uid == userId;
-      
-      // Allow access to subcollections (transactions, budgets, etc.)
+      allow read: if request.auth != null && request.auth.uid == userId;
+
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && !request.resource.data.keys().hasAny(['unlimitedOcr', 'isUnlimited', 'entitlements', 'quota', 'dailyLimit'])
+        && (!request.resource.data.keys().hasAny(['role']) || request.resource.data.role == 'user');
+
+      allow update: if request.auth != null
+        && request.auth.uid == userId
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'role',
+          'unlimitedOcr',
+          'isUnlimited',
+          'entitlements',
+          'quota',
+          'dailyLimit'
+        ]);
+
+      allow delete: if request.auth != null && request.auth.uid == userId;
+
+      // Allow access to user-owned data subcollections (transactions, budgets, categories, wallets, debts)
       match /{document=**} {
         allow read, write: if request.auth != null && request.auth.uid == userId;
       }
     }
-    
+
     // Deny all other access
     match /{document=**} {
       allow read, write: if false;

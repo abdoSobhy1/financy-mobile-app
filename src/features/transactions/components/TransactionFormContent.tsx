@@ -69,6 +69,8 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
     setNote,
     lastTransaction,
     handleRepeatLastTransaction,
+    smartTemplates,
+    handleApplySmartTemplate,
   } = form;
   const typeTabs: TransactionType[] = editTransaction
     ? ["income", "expense"]
@@ -108,6 +110,35 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
         </View>
         <Ionicons name="flash-outline" size={16} color={glow.accentVibrant} />
       </TouchableOpacity>
+    ) : null}
+
+    {!editTransaction && smartTemplates && smartTemplates.length > 0 ? (
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={{ flexGrow: 0, marginBottom: spacing.md }}
+        contentContainerStyle={{ gap: spacing.xs }}>
+        {smartTemplates.map((tpl) => (
+          <TouchableOpacity
+            key={`${tpl.categoryId}_${tpl.hourBucket}`}
+            accessibilityRole="button"
+            accessibilityLabel={`قالب سريع ${tpl.categoryName} بمبلغ ${tpl.typicalAmount}`}
+            onPress={() => handleApplySmartTemplate(tpl)}
+            style={{
+              minHeight: 48,
+              justifyContent: "center",
+              paddingHorizontal: 12,
+              borderRadius: radius.pill,
+              borderWidth: 1,
+              borderColor: glow.accentVibrant,
+              backgroundColor: glow.accentGlowSoft,
+            }}>
+            <Text style={{ fontSize: 12.5, fontWeight: "700", color: colors.onSurface }}>
+              ⚡ {tpl.categoryName} • {tpl.typicalAmount}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
     ) : null}
 
     {aiSmsMeta ? (

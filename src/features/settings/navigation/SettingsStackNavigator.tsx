@@ -5,6 +5,7 @@ import { SettingsScreen } from "../screens/SettingsScreen";
 import { CategoriesScreen } from "../../categories/screens/CategoriesScreen";
 import { WalletManagementScreen } from "../../wallets/screens/WalletManagementScreen";
 import { SmsDetectorSettingsScreen } from "../../sms/screens/SmsDetectorSettingsScreen";
+import { LearnedRulesScreen } from "../screens/LearnedRulesScreen";
 import { createLazyScreen } from "../../../shared/ui/LazyScreen";
 
 const LazyImportScreen = createLazyScreen(
@@ -23,6 +24,7 @@ const SettingsStackNavigator: React.FC = () => {
       <Stack.Screen name="CategoryManagement" component={CategoriesScreen} />
       <Stack.Screen name="WalletManagement" component={WalletManagementScreen} />
       <Stack.Screen name="SmsSettings" component={SmsDetectorSettingsScreen} />
+      <Stack.Screen name="LearnedRules" component={LearnedRulesScreen} />
       <Stack.Screen name="Import" component={LazyImportScreen} />
     </Stack.Navigator>
   );

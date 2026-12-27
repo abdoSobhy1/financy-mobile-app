@@ -2,7 +2,7 @@ import * as SQLite from "expo-sqlite";
 import { DATABASE } from "../../shared/constants";
 import { invalidateCloudRestore } from "../sync/cloudRestoreState";
 
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
 export interface SqliteLikeDatabase {
   execAsync(source: string): Promise<void>;
@@ -188,6 +188,78 @@ const V2_INDEXES_DDL = `
   CREATE INDEX IF NOT EXISTS idx_wallets_archived ON wallets (archived);
 `;
 
+const V3_LEARNING_AND_PRIVACY_DDL = `
+  CREATE TABLE IF NOT EXISTS merchant_rules (
+    id TEXT PRIMARY KEY,
+    normalized_keyword TEXT NOT NULL UNIQUE,
+    display_keyword TEXT NOT NULL,
+    category_id TEXT,
+    wallet_id TEXT,
+    hit_count INTEGER NOT NULL DEFAULT 1,
+    last_used INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'learned' CHECK (source IN ('learned', 'manual'))
+  );
+
+  CREATE TABLE IF NOT EXISTS sender_rules (
+    id TEXT PRIMARY KEY,
+    normalized_sender TEXT NOT NULL UNIQUE,
+    wallet_id TEXT,
+    default_category_id TEXT,
+    hit_count INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS capture_patterns (
+    id TEXT PRIMARY KEY,
+    category_id TEXT NOT NULL,
+    typical_amount_minor INTEGER NOT NULL DEFAULT 0,
+    weekday_mask INTEGER NOT NULL DEFAULT 127,
+    hour_bucket INTEGER NOT NULL DEFAULT 12,
+    frequency INTEGER NOT NULL DEFAULT 1,
+    last_logged INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(category_id, hour_bucket)
+  );
+
+  CREATE TABLE IF NOT EXISTS capture_dedupe (
+    fingerprint TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    transaction_id TEXT,
+    proposal_id TEXT,
+    amount_minor INTEGER NOT NULL DEFAULT 0,
+    merchant_norm TEXT,
+    minute_bucket INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS pending_proposals (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    amount REAL NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'EGP',
+    foreign_currency TEXT,
+    type TEXT NOT NULL,
+    description TEXT NOT NULL,
+    category_id TEXT,
+    wallet_id TEXT,
+    to_account_id TEXT,
+    confidence REAL NOT NULL DEFAULT 0.5,
+    possible_duplicate INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'dismissed')),
+    date TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS dismissed_insights (
+    insight_type TEXT PRIMARY KEY,
+    dismissed_at INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_merchant_rules_kw ON merchant_rules (normalized_keyword);
+  CREATE INDEX IF NOT EXISTS idx_capture_patterns_hour ON capture_patterns (hour_bucket, frequency DESC);
+  CREATE INDEX IF NOT EXISTS idx_capture_dedupe_lookup ON capture_dedupe (amount_minor, merchant_norm, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_pending_proposals_status ON pending_proposals (status, created_at DESC);
+`;
+
 /**
  * Runs idempotent, rollback-safe SQLite schema migrations gated by PRAGMA user_version.
  * Existing user rows are never dropped or overwritten.
@@ -236,6 +308,19 @@ export async function runDatabaseMigrations(database: SqliteLikeDatabase): Promi
       await database.execAsync("PRAGMA user_version = 2;");
       await database.execAsync("COMMIT;");
       version = 2;
+    } catch (error) {
+      await database.execAsync("ROLLBACK;").catch(() => {});
+      throw error;
+    }
+  }
+
+  if (version < 3) {
+    await database.execAsync("BEGIN IMMEDIATE;");
+    try {
+      await database.execAsync(V3_LEARNING_AND_PRIVACY_DDL);
+      await database.execAsync("PRAGMA user_version = 3;");
+      await database.execAsync("COMMIT;");
+      version = 3;
     } catch (error) {
       await database.execAsync("ROLLBACK;").catch(() => {});
       throw error;
@@ -376,6 +461,12 @@ export class DatabaseManager {
       DROP TABLE IF EXISTS settings;
       DROP TABLE IF EXISTS sync_log;
       DROP TABLE IF EXISTS sms_settings;
+      DROP TABLE IF EXISTS merchant_rules;
+      DROP TABLE IF EXISTS sender_rules;
+      DROP TABLE IF EXISTS capture_patterns;
+      DROP TABLE IF EXISTS capture_dedupe;
+      DROP TABLE IF EXISTS pending_proposals;
+      DROP TABLE IF EXISTS dismissed_insights;
       PRAGMA user_version = 0;
     `);
 

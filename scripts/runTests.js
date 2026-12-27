@@ -212,8 +212,10 @@ if (process.argv.includes("--login-sync-test")) {
   require("../tests/unit/sqlitePerformanceAndPagination.test.ts");
 } else if (process.argv.includes("--widget-test")) {
   require("../tests/unit/widgetQuickCapture.test.ts").runWidgetQuickCaptureTests();
+} else if (process.argv.includes("--ai-privacy-test")) {
+  require("../tests/unit/aiPrivacyAndSecurity.test.ts").runAiPrivacyAndSecurityTests();
 } else {
-for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test"]) {
+for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test"]) {
   const regression = require("node:child_process").spawnSync(
     process.execPath, [__filename, flag], { stdio: "inherit" },
   );
@@ -235,4 +237,5 @@ require("../tests/unit/importExportDataAlignment.test.ts");
 require("../tests/unit/budgetAlertsDailyGate.test.ts");
 require("../tests/unit/accentGlowTokens.test.ts");
 require("../tests/unit/transactionRowMemo.test.ts");
+require("../tests/unit/arabicCaptureEval.test.ts");
 }

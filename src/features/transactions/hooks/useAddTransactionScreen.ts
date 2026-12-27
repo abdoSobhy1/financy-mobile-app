@@ -14,6 +14,12 @@ import { Transaction, TransactionFormData, TransactionStackParamList, Transactio
 import { formatMoneyInput, parseTransactionDate, triggerHaptic } from "../../../shared/utils";
 import { db } from "../../../infrastructure/database/repositories";
 import { findPrimaryCashWallet } from "../../wallets/services/widgetDataService";
+import {
+  CaptureTemplate,
+  getSmartCaptureSuggestions,
+  learnFromUserCorrection,
+  recordCapturePattern,
+} from "../services/learningRulesService";
 
 import { useToast } from "../../../shared/ui";
 
@@ -81,6 +87,7 @@ export function useAddTransactionScreen() {
   const [formErrors, setFormErrors] = useState<{ amount?: string; category?: string; }>({});
   const [loading, setLoading] = useState(false);
   const [lastTransaction, setLastTransaction] = useState<Transaction | null>(null);
+  const [smartTemplates, setSmartTemplates] = useState<CaptureTemplate[]>([]);
 
   const shouldInitialFocusAmount = Boolean(focusAmount) || !openCreateCategory;
   const {
@@ -259,6 +266,9 @@ export function useAddTransactionScreen() {
       db.transactions
         .getLastTransaction()
         .then((tx) => setLastTransaction(tx))
+        .catch(() => {});
+      getSmartCaptureSuggestions(Object.values(categories))
+        .then((s) => setSmartTemplates(s.templates))
         .catch(() => {});
     }
 
@@ -488,6 +498,22 @@ export function useAddTransactionScreen() {
             : AsyncStorage.removeItem(LAST_BUDGET_KEY),
         ]).catch(() => { });
       }
+      // Teach local merchant/pattern rules from every confirmed save or edit correction
+      if (finalDescription && categoryId) {
+        learnFromUserCorrection({
+          merchant: finalDescription,
+          categoryId,
+          walletId: accountId || "default_cash",
+          source: "learned",
+        }).catch(() => {});
+      }
+      if (type === "expense" && categoryId && finalAmount > 0) {
+        recordCapturePattern({
+          categoryId,
+          amount: finalAmount,
+          date,
+        }).catch(() => {});
+      }
       markAsSaved();
       triggerHaptic("confirm");
       navigation.goBack();
@@ -552,6 +578,20 @@ export function useAddTransactionScreen() {
     setShowKeypad(false);
     setAmountFocused(false);
   }, [lastTransaction, setAmountFocused, setAmountStr, setShowKeypad]);
+
+  const handleApplySmartTemplate = useCallback(
+    (tpl: CaptureTemplate) => {
+      triggerHaptic("tick");
+      setType("expense");
+      setAmountStr(formatMoneyInput(tpl.typicalAmount));
+      userTouchedRef.current.category = true;
+      setCategoryId(tpl.categoryId);
+      setDescription(tpl.categoryName);
+      setShowKeypad(false);
+      setAmountFocused(false);
+    },
+    [setAmountFocused, setAmountStr, setShowKeypad],
+  );
 
   // Sort categories by usage count (entryCount) descending
   const activeCategories = Object.values(categories)
@@ -627,6 +667,8 @@ export function useAddTransactionScreen() {
     amountDisplay,
     lastTransaction,
     handleRepeatLastTransaction,
+    smartTemplates,
+    handleApplySmartTemplate,
   };
 }
 

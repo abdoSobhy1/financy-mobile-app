@@ -239,7 +239,7 @@ const LIVE_FINANCIAL_TOOLS = [
   },
 ];
 
-function buildLiveSystemInstruction(
+export function buildLiveSystemInstruction(
   context: FinancialContextSnapshot,
   dataset: FinancialQueryDataset,
   memories: AiMemoryItem[] = [],
@@ -279,11 +279,22 @@ function buildLiveSystemInstruction(
   const catNameById = new Map(
     dataset.categories.filter((c) => c && !c.deleted).map((c) => [c.id, c.name]),
   );
+  const secretWalletIds = new Set(
+    dataset.wallets.filter((w) => w && w.isSecret).map((w) => w.id),
+  );
   const walletNameById = new Map(
-    dataset.wallets.filter((w) => w && !w.deleted).map((w) => [w.id, w.name]),
+    dataset.wallets
+      .filter((w) => w && !w.deleted && !w.isSecret)
+      .map((w) => [w.id, w.name]),
   );
   const allActiveTx = dataset.transactions
-    .filter((t) => t && !t.deleted)
+    .filter(
+      (t) =>
+        t &&
+        !t.deleted &&
+        (!t.accountId || !secretWalletIds.has(t.accountId)) &&
+        (!t.toAccountId || !secretWalletIds.has(t.toAccountId)),
+    )
     .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
 
   const recentTxLines = allActiveTx

@@ -16,6 +16,7 @@ import { Budget, ParsedTransaction, TransactionType, WalletAccount } from "../..
 import { findMatchingBudgetForCategory } from "../../budgets/utils/budgetMatching";
 import { generateStructuredAIResponse, isOnline } from "../../../infrastructure/ai/aiService";
 import { HIGH_QUOTA_BACKGROUND_MODELS } from "../../../infrastructure/ai/geminiQuotaService";
+import { redactFinancialText, wrapUntrustedData } from "../../../shared/utils";
 import { SmsDetectorConfig, getCachedConfig } from "./smsConfigService";
 import {
   detectNonTransactionReason,
@@ -203,7 +204,7 @@ export function normalizeAiSmsOutput(
   }
 
   const validWalletIds = new Set(
-    input.wallets.filter((w) => w && !w.deleted && !w.archived).map((w) => w.id),
+    input.wallets.filter((w) => w && !w.deleted && !w.archived && !w.isSecret).map((w) => w.id),
   );
   const walletHints = resolveSmsWallets(input.sender, input.body, input.wallets);
 
@@ -390,8 +391,38 @@ function runOfflineFallback(
 }
 
 /**
+ * Builds the strictly redacted, secret-excluded, prompt-injection-delimited payload
+ * sent to cloud AI ONLY when the user explicitly opted into Cloud SMS Analysis.
+ */
+export function buildRedactedSmsAiPrompt(input: {
+  sender: string;
+  body: string;
+  wallets: WalletAccount[];
+  categories: { id: string; name: string; type?: string }[];
+}): string {
+  const visibleWallets = input.wallets
+    .filter((w) => w && !w.deleted && !w.archived && !w.isSecret)
+    .slice(0, 12)
+    .map((w) => ({ id: w.id, name: w.name, type: w.type }));
+
+  const compactCategories = input.categories
+    .slice(0, 35)
+    .map((c) => ({ id: c.id, name: c.name, ...(c.type ? { type: c.type } : {}) }));
+
+  const redactedBody = redactFinancialText(input.body);
+  return JSON.stringify({
+    sender: input.sender.slice(0, 40),
+    smsText: wrapUntrustedData("sms_body", redactedBody, 500),
+    wallets: visibleWallets,
+    categories: compactCategories,
+  });
+}
+
+/**
  * Main entry point for analyzing an incoming bank SMS notification.
- * Runs AI analysis when enabled & online (with timeout), and falls back cleanly to offline parsing.
+ * Local-first ALWAYS: deterministic local parsing runs first; cloud AI runs ONLY on
+ * explicit user opt-in (`aiAnalysisEnabled === true`) with strict PII/digit redaction
+ * when local parsing is ambiguous.
  */
 export async function analyzeSmsMessage(
   input: AiSmsAnalysisInput,
@@ -412,12 +443,25 @@ export async function analyzeSmsMessage(
     };
   }
 
-  const aiEnabled = config.aiAnalysisEnabled ?? true;
+  // Always run local deterministic parser first
+  const localResult = runOfflineFallback(input, config, referenceDate);
+
+  // Cloud AI is opt-in ONLY (default false)
+  const aiEnabled = config.aiAnalysisEnabled === true;
   if (!aiEnabled) {
-    return runOfflineFallback(input, config, referenceDate);
+    return localResult;
   }
 
-  // Only attempt AI when online
+  // If local parser already achieved high confidence with category (or ATM transfer), skip cloud AI
+  if (
+    localResult.transaction &&
+    !localResult.transaction.isForeignCurrency &&
+    (localResult.isAtm || Boolean(localResult.transaction.categoryId))
+  ) {
+    return localResult;
+  }
+
+  // Only attempt cloud AI fallback when online
   let online = false;
   try {
     online = await isOnline();
@@ -426,24 +470,15 @@ export async function analyzeSmsMessage(
   }
 
   if (!online) {
-    return runOfflineFallback(input, config, referenceDate);
+    return localResult;
   }
 
   try {
-    const visibleWallets = wallets
-      .filter((w) => w && !w.deleted && !w.archived && !w.isSecret)
-      .slice(0, 12)
-      .map((w) => ({ id: w.id, name: w.name, type: w.type }));
-
-    const compactCategories = categories
-      .slice(0, 35)
-      .map((c) => ({ id: c.id, name: c.name, ...(c.type ? { type: c.type } : {}) }));
-
-    const userPrompt = JSON.stringify({
+    const userPrompt = buildRedactedSmsAiPrompt({
       sender: input.sender,
-      smsText: input.body.trim(),
-      wallets: visibleWallets,
-      categories: compactCategories,
+      body: input.body,
+      wallets,
+      categories,
     });
 
     const rawResponse = await withTimeout(
@@ -465,6 +500,6 @@ export async function analyzeSmsMessage(
     });
   } catch (err) {
     console.warn("[AiSmsAnalyzer] AI analysis unavailable, using offline fallback:", err);
-    return runOfflineFallback(input, config, referenceDate);
+    return localResult;
   }
 }

@@ -104,7 +104,8 @@ export const DEFAULT_SMS_CONFIG: Readonly<SmsDetectorConfig> = Object.freeze({
     "AED",
   ],
   ignoreAtmWithdrawals: true,
-  aiAnalysisEnabled: true,
+  // Privacy Guardrail #3: local-first by default; raw SMS never leaves device without explicit opt-in
+  aiAnalysisEnabled: false,
   proposeAtmTransfers: true,
   appNotificationDetectionEnabled: true,
 });

@@ -254,6 +254,12 @@ export function SettingsSections({ settings }: SettingsSectionsProps) {
     <GlassCard>
       <SettingRow
         icon="sparkles-outline"
+        title="القواعد المتعلمة (التوقع التلقائي)"
+        subtitle="عدّل أو احذف قواعد التجار والمرسلين المحفوظة محلياً"
+        onPress={() => navigation.navigate("LearnedRules")}
+      />
+      <SettingRow
+        icon="sparkles-outline"
         title="Cloud AI Assistant"
         subtitle={
           isOwner

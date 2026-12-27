@@ -14,6 +14,7 @@
 
 import { ParsedTransaction, TransactionType, Budget, WalletAccount } from "../../../shared/types";
 import { findMatchingBudgetForCategory } from "../../budgets/utils/budgetMatching";
+import { getActiveCurrency, parseLocaleMoneyNumber } from "../../../shared/utils";
 import {
   SmsDetectorConfig,
   getCachedConfig,
@@ -148,11 +149,41 @@ function normalizeDigits(str: string): string {
   return str
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
     .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
-    .replace(/٫/g, ".");
+    .replace(/٫/g, ".")
+    .replace(/[٬،]/g, ",");
 }
 
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Extracts explicit bank/InstaPay reference number for deterministic deduplication.
+ */
+export function extractSmsReference(text: string): string | undefined {
+  if (!text) return undefined;
+  const normalized = normalizeDigits(text);
+  const match = normalized.match(
+    /(?:رقم\s*(?:مرجعي|المرجع|العملية|التفويض)|ref(?:erence)?(?:\s*no\.?|\s*#)?|rrn|auth(?:\s*code)?)\s*[:\-]?\s*([A-Za-z0-9\-]{4,24})/i,
+  );
+  return match?.[1]?.trim();
+}
+
+/**
+ * Detects the currency code of the transaction amount in an SMS (ignoring balance suffix).
+ */
+export function extractSmsCurrency(text: string): string {
+  if (!text) return "EGP";
+  const normalized = normalizeDigits(text).replace(
+    /(?:المتاح|الرصيد\s*المتاح|avail(?:able)?\s*bal(?:ance)?)\s*[:\-]?\s*[\d,.\s]+(?:EGP|LE|USD|EUR|GBP|SAR|AED|ج\.?م\.?|جنيه)?/gi,
+    "",
+  );
+  if (/\bUSD\b|\$|دولار/i.test(normalized)) return "USD";
+  if (/\bEUR\b|€|يورو/i.test(normalized)) return "EUR";
+  if (/\bGBP\b|£|إسترليني|استرليني/i.test(normalized)) return "GBP";
+  if (/\bSAR\b|ريال\s*سعودي|ريال/i.test(normalized)) return "SAR";
+  if (/\bAED\b|درهم/i.test(normalized)) return "AED";
+  return "EGP";
 }
 
 // ── Amount extraction ──────────────────────────────────────────────────
@@ -162,31 +193,32 @@ function extractSmsAmount(text: string, config?: SmsDetectorConfig): number | un
   const currencyPattern =
     activeConfig.currencyKeywords.length > 0
       ? activeConfig.currencyKeywords.map(escapeRegex).join("|")
-      : "EGP|LE|جم|جنيه|USD";
+      : "EGP|LE|جم|جنيه|USD|EUR|GBP|SAR|AED";
 
   // Strip the available-balance suffix (المتاح...) before parsing
   // so we never accidentally grab the post-transaction balance
-  const balanceRegex = new RegExp(`(?:المتاح|الرصيد\\s*المتاح)\\s*[:\\-]?\\s*[\\d,]+(?:\\.\\d{1,2})?\\s*(?:${currencyPattern})?`, "gi");
+  const balanceRegex = new RegExp(`(?:المتاح|الرصيد\\s*المتاح|avail(?:able)?\\s*bal(?:ance)?)\\s*[:\\-]?\\s*[\\d,.]+\\s*(?:${currencyPattern}|ج\\.?م\\.?)?`, "gi");
   const stripped = normalizedText.replace(balanceRegex, "");
 
+  const numCapture = "([\\d.,]+)";
   const amountPatterns = [
-    // "بمبلغ 7400.00 جم" or "بمبلغ 468.30 EGP" — most explicit, try first
-    new RegExp(`بمبلغ\\s*([\\d,]+(?:\\.\\d{1,2})?)\\s*(?:${currencyPattern})?`, "i"),
-    // "تم خصم 4000 EGP" or "تم خصم مبلغ 468.30 جم" or "تم إضافة مبلغ 1500 جم"
-    new RegExp(`(?:تم\\s+خصم|خصم|تم\\s+إضافة|تم\\s+اضافة|تم\\s+إيداع|تم\\s+ايداع|إيداع|ايداع)\\s+(?:مبلغ\\s+)?([\\d,]+(?:\\.\\d{1,2})?)\\s*(?:${currencyPattern})?`, "i"),
-    // English: "Purchase of EGP 450.00" / "Amount: 450.00 EGP"
-    new RegExp(`(?:Purchase|Withdrawal|Payment|Transfer|Deposit|Credited|Debited|Amount|${currencyPattern})\\s*(?:of|is|was|:)?\\s*(?:${currencyPattern})?\\s*([\\d,]+(?:\\.\\d{1,2})?)`, "i"),
-    // Currency prefix: "EGP 450.50"
-    new RegExp(`(?:${currencyPattern})\\s*([\\d,]+(?:\\.\\d{1,2})?)`, "i"),
-    // Currency suffix: "450.00 EGP"
-    new RegExp(`([\\d,]+(?:\\.\\d{1,2})?)\\s*(?:${currencyPattern})`, "i"),
+    // "بمبلغ 7400.00 جم" or "بمبلغ 12,50 EGP" — most explicit, try first
+    new RegExp(`بمبلغ\\s*${numCapture}\\s*(?:${currencyPattern}|ج\\.?م\\.?)?`, "i"),
+    // "تم خصم 4000 EGP" or "تم خصم مبلغ 468,30 جم" or "تم إضافة مبلغ 1500 جم"
+    new RegExp(`(?:تم\\s+خصم|خصم|تم\\s+إضافة|تم\\s+اضافة|تم\\s+إيداع|تم\\s+ايداع|تم\\s+استلام|تم\\s+تحويل|تم\\s+دفع|إيداع|ايداع)\\s+(?:مبلغ\\s+)?${numCapture}\\s*(?:${currencyPattern}|ج\\.?م\\.?)?`, "i"),
+    // English: "Purchase of EGP 450.00" / "Amount: 450,50 EGP"
+    new RegExp(`(?:Purchase|Withdrawal|Payment|Transfer|Deposit|Credited|Debited|Received|Sent|Paid|Amount|${currencyPattern})\\s*(?:of|is|was|:)?\\s*(?:${currencyPattern}|\\$|€|£)?\\s*${numCapture}`, "i"),
+    // Currency prefix: "EGP 450.50" / "$12,50"
+    new RegExp(`(?:${currencyPattern}|\\$|€|£)\\s*${numCapture}`, "i"),
+    // Currency suffix: "450,50 EGP" / "450 ج.م"
+    new RegExp(`${numCapture}\\s*(?:${currencyPattern}|ج\\.?م\\.?)`, "i"),
   ];
 
   for (const regex of amountPatterns) {
     const match = stripped.match(regex);
     if (match && match[1]) {
-      const num = parseFloat(match[1].replace(/,/g, ""));
-      if (!isNaN(num) && num > 0) return num;
+      const num = parseLocaleMoneyNumber(match[1]);
+      if (num !== undefined && num > 0) return num;
     }
   }
   return undefined;
@@ -436,6 +468,14 @@ const OFFLINE_ENTITY_MAP: Array<{ pattern: RegExp; entity: string; service: stri
   { pattern: /water|مياه/i, entity: "فاتورة مياه", service: "مرافق وفواتير" },
   { pattern: /fawry|فوري/i, entity: "فوري", service: "دفع فواتير وخدمات" },
   { pattern: /instapay|إنستاباي|انستاباي/i, entity: "إنستاباي", service: "تحويل لحظي" },
+  { pattern: /starbucks|ستاربكس|costa|كوستا|cilantro|سيلانترو|dunkin|دانكن|tbs|coffee|كافيه|قهوة/i, entity: "كافيه وقهوة", service: "قهوة ومشروبات" },
+  { pattern: /mcdonald|ماكدونالدز|kfc|كنتاكي|pizza|بيتزا|bazooka|بازوكا|buffalo|بافلو|koshary|كشري|gad|جاد|restaurant|مطعم|cafe/i, entity: "مطعم", service: "أكل ومطاعم" },
+  { pattern: /metro\s*market|مترو\s*ماركت|fathalla|فتح\s*الله|oscar|أوسكار|ragab|أولاد\s*رجب|gourmet|جورميه|fresh\s*food/i, entity: "سوبر ماركت", service: "سوبر ماركت" },
+  { pattern: /didi|ديدي|bolt|بولت|go\s*bus|جو\s*باص|egyptair|مصر\s*للطيران/i, entity: "مواصلات", service: "مواصلات" },
+  { pattern: /netflix|نتفليكس|spotify|سبوتيفاي|shahid|شاهد|anghami|أنغامي|apple\.com|google\s*\*|playstation|steam/i, entity: "اشتراك رقمي", service: "ترفيه واشتراكات" },
+  { pattern: /zara|زارا|h&m|lc\s*waikiki|defacto|nike|adidas|ikea|إيكيا|b\.?tech|بي\s*تك|2b|رنين|raneen/i, entity: "تسوق", service: "تسوق ومشتريات" },
+  { pattern: /hospital|مستشفى|clinic|عيادة|lab|مختبر|البرج|المختبر|al\s*mokhtabar|al\s*borg|pharm|صيدلية/i, entity: "صحة وعلاج", service: "صحة وصيدلية" },
+  { pattern: /salary|مرتب|راتب|payroll/i, entity: "مرتب", service: "مرتب ودخل" },
 ];
 
 export function recognizeOfflineEntity(text: string): { entityName?: string; serviceType?: string } {
@@ -571,6 +611,12 @@ export function parseSmsTransaction(
   const amount = extractSmsAmount(smsText, activeConfig);
   if (amount === undefined || isNaN(amount) || amount <= 0) return null;
 
+  const detectedCurrency = extractSmsCurrency(smsText);
+  const baseCurrency = (getActiveCurrency() || "EGP").toUpperCase();
+  const isForeignCurrency =
+    detectedCurrency !== "EGP" && detectedCurrency !== baseCurrency;
+  const reference = extractSmsReference(smsText);
+
   const type = extractSmsType(smsText, activeConfig);
   const description = extractSmsMerchant(smsText, type);
   const entityInfo = recognizeOfflineEntity(`${description} ${smsText}`);
@@ -597,7 +643,13 @@ export function parseSmsTransaction(
     categoryId,
     budgetId,
     categoryHint,
-    confidence: 0.9,
+    currency: detectedCurrency,
+    isForeignCurrency,
+    reference,
+    note: isForeignCurrency
+      ? `عملة أجنبية (${detectedCurrency}) — يرجى مراجعة سعر الصرف قبل الحفظ`
+      : undefined,
+    confidence: isForeignCurrency ? 0.55 : 0.9,
     rawText: smsText.trim(),
   };
 }

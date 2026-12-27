@@ -197,6 +197,10 @@ export interface ParsedTransaction {
   serviceType?: string; // AI-recognized service category (e.g. Supermarket, Telecom, ATM)
   parsedByAI?: boolean;
   isAtmWithdrawal?: boolean;
+  currency?: string;
+  isForeignCurrency?: boolean;
+  reference?: string;
+  possibleDuplicate?: boolean;
   quantity?: number;
   unitPrice?: number;
 }
@@ -300,6 +304,8 @@ export type SettingsStackParamList = {
   CategoryManagement: undefined;
   WalletManagement: undefined;
   SmsSettings: undefined;
+  LearnedRules: undefined;
+  SmartNudges: undefined;
   ExportData: undefined;
   BillingPeriodSettings: undefined;
   Import: undefined;

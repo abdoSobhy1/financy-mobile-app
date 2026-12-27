@@ -28,6 +28,11 @@ import { getSmsConfig } from "./smsConfigService";
 import { SmsSettingsRepository } from "./smsSettingsRepository";
 import { DatabaseManager } from "../../../infrastructure/database";
 import { db } from "../../../infrastructure/database/repositories";
+import {
+  checkAndRecordDedupe,
+  enqueuePendingProposal,
+  resolveWithLearnedRules,
+} from "../../transactions/services/learningRulesService";
 
 // AsyncStorage key prefix — each notification gets its own entry
 export const SMS_TX_KEY_PREFIX = "sms_tx_";
@@ -262,10 +267,52 @@ export async function processIncomingSms(
     return null;
   }
 
+  // Apply learned local rules BEFORE notifying/saving (offline-first, survives process death)
+  try {
+    const decision = await resolveWithLearnedRules({
+      description: parsed.entityName || parsed.description,
+      sender: message.originatingAddress,
+      isForeignCurrency: parsed.isForeignCurrency,
+      parsedCategoryId: parsed.categoryId,
+      parsedWalletId: parsed.accountId,
+      fromAiOnly: Boolean(analysis.analyzedByAI && !parsed.categoryId),
+    });
+    if (decision.categoryId) parsed.categoryId = decision.categoryId;
+    if (decision.walletId) parsed.accountId = decision.walletId;
+    parsed.confidence = decision.confidence;
+
+    if (parsed.amount && parsed.amount > 0) {
+      const dedupe = await checkAndRecordDedupe({
+        source: "sms",
+        sender: message.originatingAddress,
+        reference: parsed.reference,
+        amount: parsed.amount,
+        type: parsed.type || "expense",
+        merchant: parsed.entityName || parsed.description,
+        timestampMs: message.timestamp || Date.now(),
+      });
+      if (dedupe.decision === "exact_duplicate") {
+        return null;
+      }
+      if (dedupe.decision === "possible_duplicate" || decision.action === "review_inbox") {
+        parsed.possibleDuplicate = dedupe.decision === "possible_duplicate";
+        await enqueuePendingProposal({
+          source: "sms",
+          parsed,
+          possibleDuplicate: parsed.possibleDuplicate,
+        });
+      }
+    }
+  } catch {
+    // Non-fatal if DB migration tables are unavailable in mock environments
+  }
+
   // Pre-generate notification ID and store transaction BEFORE scheduling
   // to avoid any race condition if the user taps the notification immediately
+  // Strip raw SMS plaintext before persisting pending notification payload (Privacy Guardrail #3)
+  const sanitizedParsed: ParsedTransaction = { ...parsed, rawText: "" };
   const customNotifId = `sms_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  await storeSmsTransaction(customNotifId, parsed);
+  await storeSmsTransaction(customNotifId, sanitizedParsed);
 
   const notifContent = buildSmsNotificationContent(parsed, wallets || []);
 

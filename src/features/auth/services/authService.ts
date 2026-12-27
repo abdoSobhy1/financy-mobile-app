@@ -46,6 +46,10 @@ export class AuthService {
     "overspendingAlertDismissed",
     "@financy_sync_tracking",
     "@financy_ai_config",
+    "@financy_ai_chat_sessions_v2",
+    "@financy_ai_chat_history_v1",
+    "@financy_ai_memories_v1",
+    "@financy_last_proactive_insight_date",
   ];
 
   // Stop polling/queues that belong to the outgoing user
@@ -134,6 +138,9 @@ export class AuthService {
         if (switchingUsers && !preserveGuestData) {
           try {
             await this.stopBackgroundSync();
+            const { clearCustomAIConfig } = require("../../../infrastructure/ai/aiConfigService");
+            await clearCustomAIConfig().catch(() => {});
+            await AsyncStorage.multiRemove(AuthService.USER_SCOPED_KEYS).catch(() => {});
             const dbManager = DatabaseManager.getInstance();
             await dbManager.ensureInitialized();
             await dbManager.resetDatabase();
@@ -458,9 +465,11 @@ export class AuthService {
         }
       }
 
-      // 5. Clear everything else that was scoped to this user
+      // 5. Clear everything else that was scoped to this user (including SecureStore AI keys, chat history, memories)
       if (!isGuestSession) {
         try {
+          const { clearCustomAIConfig } = require("../../../infrastructure/ai/aiConfigService");
+          await clearCustomAIConfig().catch(() => {});
           await AsyncStorage.multiRemove(AuthService.USER_SCOPED_KEYS);
           const { clearUserPreferences } =
             require("../../settings/utils/userPreferences");
