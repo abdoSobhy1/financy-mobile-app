@@ -34,6 +34,8 @@ export const AddTransactionScreen: React.FC = () => {
     showCreateCategoryModal,
     setShowCreateCategoryModal,
     scrollViewRef,
+    markUserScrolled,
+    pinTopIfUntouched,
     keyboardHeight,
     isKeyboardVisible,
     hasMathOperator,
@@ -87,6 +89,7 @@ export const AddTransactionScreen: React.FC = () => {
 
         <ScrollView
           ref={scrollViewRef}
+          contentOffset={{ x: 0, y: 0 }}
           contentContainerStyle={{
             padding: spacing.lg,
             paddingBottom: isKeyboardVisible
@@ -94,7 +97,9 @@ export const AddTransactionScreen: React.FC = () => {
               : spacing.lg,
           }}
           keyboardDismissMode="on-drag"
+          onContentSizeChange={pinTopIfUntouched}
           onScrollBeginDrag={() => {
+            markUserScrolled();
             if (showKeypad) {
               setShowKeypad(false);
               setAmountFocused(false);

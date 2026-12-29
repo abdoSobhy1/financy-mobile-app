@@ -11,6 +11,7 @@ interface TransactionAmountFieldProps {
   setShowKeypad: AddTransactionScreenController["setShowKeypad"];
   setAmountFocused: AddTransactionScreenController["setAmountFocused"];
   scrollViewRef: AddTransactionScreenController["scrollViewRef"];
+  pinTopIfUntouched?: AddTransactionScreenController["pinTopIfUntouched"];
   amountFocused: AddTransactionScreenController["amountFocused"];
   amountStr: AddTransactionScreenController["amountStr"];
   amountInputRef: AddTransactionScreenController["amountInputRef"];
@@ -37,6 +38,7 @@ export function TransactionAmountField({
   setShowKeypad,
   setAmountFocused,
   scrollViewRef,
+  pinTopIfUntouched,
   amountFocused,
   amountStr,
   amountInputRef,
@@ -129,6 +131,10 @@ export function TransactionAmountField({
                 setShowKeypad(true);
                 setAmountFocused(true);
                 scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+              } else if (pinTopIfUntouched) {
+                // Cancel Android ScrollView.requestChildRectangleOnScreen jump on initial programmatic focus
+                requestAnimationFrame(() => pinTopIfUntouched());
+                setTimeout(() => pinTopIfUntouched(), 60);
               }
             }}
             multiline={false}

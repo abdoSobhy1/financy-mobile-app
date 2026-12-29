@@ -156,6 +156,18 @@ export function useAddTransactionScreen() {
   const [noteY, setNoteY] = useState(0);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+  const isKeyboardVisibleRef = useRef(false);
+  const userHasScrolledRef = useRef(false);
+
+  const markUserScrolled = useCallback(() => {
+    userHasScrolledRef.current = true;
+  }, []);
+
+  const pinTopIfUntouched = useCallback(() => {
+    if (!userHasScrolledRef.current && !focusCategory && !isKeyboardVisibleRef.current) {
+      scrollViewRef.current?.scrollTo({ y: 0, animated: false });
+    }
+  }, [focusCategory]);
 
   const scrollToDescription = useCallback(() => {
     setTimeout(() => {
@@ -188,6 +200,7 @@ export function useAddTransactionScreen() {
     const hideEvent = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
 
     const showSub = Keyboard.addListener(showEvent, (e) => {
+      isKeyboardVisibleRef.current = true;
       setIsKeyboardVisible(true);
       setKeyboardHeight(e.endCoordinates.height);
       if (descriptionInputRef.current?.isFocused()) {
@@ -198,6 +211,7 @@ export function useAddTransactionScreen() {
     });
 
     const hideSub = Keyboard.addListener(hideEvent, () => {
+      isKeyboardVisibleRef.current = false;
       setIsKeyboardVisible(false);
       setKeyboardHeight(0);
     });
@@ -740,6 +754,8 @@ export function useAddTransactionScreen() {
     setShowCreateCategoryModal,
     formErrors,
     scrollViewRef,
+    markUserScrolled,
+    pinTopIfUntouched,
     descriptionInputRef,
     noteInputRef,
     setOptionsCardY,

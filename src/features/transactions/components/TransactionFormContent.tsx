@@ -27,6 +27,7 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
     setAmountFocused,
     setType,
     scrollViewRef,
+    pinTopIfUntouched,
     amountFocused,
     amountStr,
     amountInputRef,
@@ -208,6 +209,7 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
       setShowKeypad={setShowKeypad}
       setAmountFocused={setAmountFocused}
       scrollViewRef={scrollViewRef}
+      pinTopIfUntouched={pinTopIfUntouched}
       amountFocused={amountFocused}
       amountStr={amountStr}
       amountInputRef={amountInputRef}
