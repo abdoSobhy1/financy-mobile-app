@@ -1824,3 +1824,24 @@ export async function resolvePendingProposal(
   const database = DatabaseManager.getInstance().getDatabase();
   await database.runAsync("UPDATE pending_proposals SET status = ? WHERE id = ?", [status, id]);
 }
+
+export async function getPendingProposalStatus(
+  id: string,
+): Promise<"pending" | "approved" | "dismissed" | null> {
+  if (!id) return null;
+  await ensurePendingProposalColumns();
+  await DatabaseManager.getInstance().init();
+  const database = DatabaseManager.getInstance().getDatabase();
+  const row = (await database.getFirstAsync(
+    "SELECT status FROM pending_proposals WHERE id = ? LIMIT 1",
+    [id],
+  )) as { status?: string } | null;
+  if (
+    row?.status === "pending" ||
+    row?.status === "approved" ||
+    row?.status === "dismissed"
+  ) {
+    return row.status;
+  }
+  return null;
+}

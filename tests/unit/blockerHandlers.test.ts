@@ -943,6 +943,126 @@ export async function runBlockerHandlerTests(): Promise<void> {
       );
       assert.equal(chatHarness3B.current().isSending, false);
       chatHarness3B.unmount();
+
+      // ════════════════════════════════════════════════════════════════════════
+      // BLOCKER 4: Tapping a stale pending notification after in-app confirm
+      //            must dismiss/no-op and NEVER open prefilled manual-add
+      // ════════════════════════════════════════════════════════════════════════
+      const Notifications: any = require("expo-notifications");
+      const {
+        processIncomingSms,
+        storeSmsTransaction,
+        retrieveSmsTransaction,
+      } = require("../../src/features/sms/services/smsService");
+      const {
+        resolvePendingProposal,
+      } = require("../../src/features/transactions/services/learningRulesService");
+      const {
+        handlePendingOrSmsNotificationTap,
+      } = require("../../src/app/bootstrap/pendingNotificationTap");
+
+      const origScheduleNotif = Notifications.scheduleNotificationAsync;
+      const origDismissNotif = Notifications.dismissNotificationAsync;
+      const scheduledNotifs: any[] = [];
+      const dismissedNotifIds: string[] = [];
+      Notifications.scheduleNotificationAsync = async (req: any) => {
+        scheduledNotifs.push(req);
+        return req?.identifier || `notif_${scheduledNotifs.length}`;
+      };
+      Notifications.dismissNotificationAsync = async (id: string) => {
+        dismissedNotifIds.push(id);
+      };
+
+      try {
+        // 4A: SMS captured to pending_proposals, then confirmed in-app; tapping stale notification must dismiss/no-op
+        const smsCaptured = await processIncomingSms(
+          {
+            originatingAddress: "CIB",
+            body: "Paid 180.00 EGP at STARBUCKS on 29/12/26 Ref REF_STALE_180",
+            timestamp: Date.now() + 20000,
+          },
+          {
+            categories: [{ id: catFood.id, name: "Food" }],
+            wallets: [
+              { id: "default_cash", name: "Cash", type: "cash" } as any,
+              { id: "w_cib", name: "CIB Bank", type: "bank" } as any,
+            ],
+            budgets: { [budgetFood.id]: budgetFood },
+          },
+        );
+        assert.ok(smsCaptured?.proposalId, "Blocker 4: SMS creates pending proposal");
+        const pendingNotif = scheduledNotifs[scheduledNotifs.length - 1];
+        assert.equal(pendingNotif?.content?.data?.type, "pending-review");
+        assert.equal(
+          await retrieveSmsTransaction(pendingNotif.identifier),
+          null,
+          "Blocker 4: pending-review SMS does not leave stale sms_tx_* fallback entry",
+        );
+
+        // Even if a legacy/leftover sms_tx_* key exists in AsyncStorage, confirming in-app must block manual-add
+        await storeSmsTransaction(pendingNotif.identifier, {
+          ...smsCaptured!,
+          rawText: "",
+        });
+        await resolvePendingProposal(smsCaptured!.proposalId!, "approved");
+
+        let openedPendingCount = 0;
+        let openedManualAddCount = 0;
+        const staleOutcome = await handlePendingOrSmsNotificationTap({
+          requestNotifId: pendingNotif.identifier,
+          data: {
+            ...pendingNotif.content.data,
+            smsNotifId: pendingNotif.identifier,
+          },
+          navigateToPendingVerify: () => {
+            openedPendingCount += 1;
+          },
+          navigateToManualAdd: () => {
+            openedManualAddCount += 1;
+          },
+        });
+        assert.equal(staleOutcome, "dismissed_stale", "Blocker 4: stale confirmed pending notification must dismiss/no-op");
+        assert.equal(openedManualAddCount, 0, "Blocker 4: must NEVER open prefilled manual-add for already-confirmed transaction");
+        assert.equal(openedPendingCount, 0, "Blocker 4: must NOT reopen pending review for already-confirmed notification");
+        assert.ok(
+          dismissedNotifIds.includes(pendingNotif.identifier),
+          "Blocker 4: dismisses stale notification from tray",
+        );
+        assert.equal(
+          await retrieveSmsTransaction(pendingNotif.identifier),
+          null,
+          "Blocker 4: cleans up any leftover sms_tx_* payload",
+        );
+
+        // 4B: Genuine fallbackManualAdd (DB insert failed) still opens prefilled manual AddTransaction
+        const fallbackNotifId = "sms_fallback_manual_1";
+        await storeSmsTransaction(fallbackNotifId, {
+          amount: 95,
+          type: "expense",
+          description: "PHARMACY",
+          date: new Date(),
+          confidence: 0.7,
+          rawText: "",
+        });
+        let openedManualTx: any = null;
+        const fallbackOutcome = await handlePendingOrSmsNotificationTap({
+          requestNotifId: fallbackNotifId,
+          data: {
+            type: "sms-transaction",
+            smsNotifId: fallbackNotifId,
+            fallbackManualAdd: true,
+          },
+          navigateToPendingVerify: () => {},
+          navigateToManualAdd: (tx: any) => {
+            openedManualTx = tx;
+          },
+        });
+        assert.equal(fallbackOutcome, "opened_manual_add", "Blocker 4: genuine fallbackManualAdd still opens prefilled manual-add");
+        assert.equal(openedManualTx?.amount, 95);
+      } finally {
+        Notifications.scheduleNotificationAsync = origScheduleNotif;
+        Notifications.dismissNotificationAsync = origDismissNotif;
+      }
     } finally {
       aiChatService.sendAiChatMessage = origSendAiChatMessage;
       aiVoiceService.createLiveVoiceStreamer = origCreateLiveVoiceStreamer;

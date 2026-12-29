@@ -400,10 +400,15 @@ async function finalizeCapturedTransaction(params: {
     console.warn("[SmsService] Pending insert failed; falling back to manual prefill notification:", err);
   }
 
-  // Strip raw SMS plaintext before persisting notification payload (Privacy Guardrail #3)
+  // Strip raw SMS plaintext before persisting fallback manual-add payload (Privacy Guardrail #3).
+  // Only store sms_tx_* when pending insert did NOT persist; pending-review notifications
+  // read exclusively from pending_proposals so stale taps after in-app confirm can never
+  // fall back to a prefilled manual-add duplicate.
   const sanitizedParsed: ParsedTransaction = { ...parsed, rawText: "" };
   const customNotifId = `${source === "sms" ? "sms" : "appnotif"}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  await storeSmsTransaction(customNotifId, sanitizedParsed);
+  if (!persistedToPending) {
+    await storeSmsTransaction(customNotifId, sanitizedParsed);
+  }
 
   const notifContent = buildSmsNotificationContent(parsed, wallets);
   const scheduledId = await Notifications.scheduleNotificationAsync({
@@ -414,7 +419,6 @@ async function finalizeCapturedTransaction(params: {
       data: persistedToPending
         ? {
             type: "pending-review",
-            smsNotifId: customNotifId,
             proposalId: parsed.proposalId,
           }
         : {
@@ -427,7 +431,7 @@ async function finalizeCapturedTransaction(params: {
     trigger: null,
   });
 
-  if (scheduledId && scheduledId !== customNotifId) {
+  if (!persistedToPending && scheduledId && scheduledId !== customNotifId) {
     await storeSmsTransaction(scheduledId, sanitizedParsed);
   }
   return parsed;

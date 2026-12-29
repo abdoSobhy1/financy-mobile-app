@@ -38,6 +38,7 @@ import {
 import { walletService } from "../../features/wallets/services/walletService";
 import { syncWidgetSnapshot } from "../../features/wallets/services/widgetDataService";
 import { parseAndValidateFinancyDeepLink } from "./deepLinkValidator";
+import { handlePendingOrSmsNotificationTap } from "./pendingNotificationTap";
 import { parseSharedText, processSharedImage } from "../../features/transactions/services/shareIntakeService";
 import {
   deleteCaptureDedupeByTransactionId,
@@ -52,7 +53,6 @@ import { registerDeltaSyncListener } from "../../infrastructure/sync/syncService
 import { fetchSettings } from "../../features/settings/store/settingsSlice";
 import {
   clearSmsTransaction,
-  retrieveSmsTransaction,
   registerSmsActionCategory,
   SMS_ACTION_UNDO,
   smsService,
@@ -360,47 +360,39 @@ export function useAppBootstrap() {
         return;
       }
 
-      // Pending Review notification (from Notification Quick Reply, SMS, or Bank Notification).
-      // When fallbackManualAdd is true (DB wasn't ready / insert failed), skip straight to
-      // the prefilled manual AddTransaction screen so the capture is never lost.
-      if (
-        (data?.type === "pending-review" || data?.type === "sms-transaction") &&
-        !data?.fallbackManualAdd
-      ) {
-        const requestNotifId = response.notification.request.identifier;
-        const payloadNotifId =
-          data?.smsNotifId && data.smsNotifId !== "pending"
-            ? String(data.smsNotifId)
-            : null;
-
-        const { listPendingProposals } = require("../../features/transactions/services/learningRulesService");
-        const { mapPendingProposalsToVerifyEntries } = require("../../features/transactions/services/pendingCaptureService");
-        const [proposals, allBudgets] = await Promise.all([
-          listPendingProposals().catch(() => []),
-          db.budgets.getAllBudgets().catch(() => []),
-        ]);
-        if (proposals.length > 0) {
-          if (payloadNotifId) await clearSmsTransaction(payloadNotifId).catch(() => {});
-          if (requestNotifId) await clearSmsTransaction(requestNotifId).catch(() => {});
-          const entries = mapPendingProposalsToVerifyEntries(proposals, allBudgets);
-          navigateWhenReady(() => {
-            (navigationRef as any).navigate("Main", {
-              screen: "Transactions",
-              params: {
-                screen: "VoiceVerify",
+      // Pending Review & SMS notifications (including stale-notification dismissal
+      // after in-app confirmation and fallback manual-add prefill on DB failure).
+      if (data?.type === "pending-review" || data?.type === "sms-transaction") {
+        await handlePendingOrSmsNotificationTap({
+          requestNotifId: response.notification.request.identifier,
+          data,
+          navigateToPendingVerify: (entries) => {
+            navigateWhenReady(() => {
+              (navigationRef as any).navigate("Main", {
+                screen: "Transactions",
                 params: {
-                  source: "pending",
-                  parsedTransactions: entries,
+                  screen: "VoiceVerify",
+                  params: {
+                    source: "pending",
+                    parsedTransactions: entries,
+                  },
                 },
-              },
+              });
             });
-          });
-          return;
-        }
-
-        // Fallback: if pending inbox is empty but a stored sms-transaction payload exists,
-        // fall through to manual AddTransaction prefill below.
-        if (data?.type !== "sms-transaction" && !payloadNotifId) return;
+          },
+          navigateToManualAdd: (tx) => {
+            navigateWhenReady(() => {
+              (navigationRef as any).navigate("Main", {
+                screen: "Transactions",
+                params: {
+                  screen: "AddTransaction",
+                  params: { prefilledData: tx },
+                },
+              });
+            });
+          },
+        });
+        return;
       }
 
       // Auto-saved SMS / App notification actions ("Undo" or "Change Category")
@@ -428,44 +420,6 @@ export function useAppBootstrap() {
         });
         return;
       }
-
-      if (data?.type !== "sms-transaction" && data?.type !== "pending-review") return;
-
-      const requestNotifId = response.notification.request.identifier;
-      const payloadNotifId =
-        data?.smsNotifId && data.smsNotifId !== "pending"
-          ? String(data.smsNotifId)
-          : null;
-
-      let tx = payloadNotifId ? await retrieveSmsTransaction(payloadNotifId) : null;
-      if (!tx && requestNotifId) {
-        tx = await retrieveSmsTransaction(requestNotifId);
-      }
-      if (!tx) return;
-
-      let attempts = 0;
-      const navigate = async () => {
-        const rootState = navigationRef.isReady()
-          ? navigationRef.getRootState()
-          : undefined;
-        const hasMainRoute = rootState?.routeNames?.includes("Main");
-
-        if (navigationRef.isReady() && hasMainRoute) {
-          if (payloadNotifId) await clearSmsTransaction(payloadNotifId);
-          if (requestNotifId) await clearSmsTransaction(requestNotifId);
-          (navigationRef as any).navigate("Main", {
-            screen: "Transactions",
-            params: {
-              screen: "AddTransaction",
-              params: { prefilledData: tx },
-            },
-          });
-        } else if (attempts < 50) {
-          attempts += 1;
-          setTimeout(navigate, 200);
-        }
-      };
-      navigate();
     };
 
     Notifications.getLastNotificationResponseAsync()
