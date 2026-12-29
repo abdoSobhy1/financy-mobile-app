@@ -15,6 +15,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - name: Check SQL query budgets (10k fixture)
+        run: node scripts/perf/checkQueryBudgets.cjs
 
   android-release-size:
     runs-on: ubuntu-latest
@@ -46,3 +48,28 @@ jobs:
           echo "### Android Release Artifact Sizes" >> "$GITHUB_STEP_SUMMARY"
           [ -f "$APK" ] && echo "- **APK (arm64-v8a)**: $(stat -c%s "$APK") bytes" >> "$GITHUB_STEP_SUMMARY"
           [ -f "$AAB" ] && echo "- **AAB (arm64-v8a)**: $(stat -c%s "$AAB") bytes" >> "$GITHUB_STEP_SUMMARY"
+
+  prebuild-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Regenerate android/ from config plugins
+        run: npx expo prebuild --platform android --clean --no-install
+      - name: Fail if committed android/ differs from prebuild output
+        run: |
+          if ! git diff --exit-code -- android; then
+            echo "::error::Committed android/ does not match expo prebuild output. Regenerate with: npx expo prebuild --platform android --clean --no-install"
+            git diff --stat -- android
+            exit 1
+          fi
+          untracked=$(git ls-files --others --exclude-standard -- android)
+          if [ -n "$untracked" ]; then
+            echo "::error::Prebuild generated untracked files under android/:"
+            echo "$untracked"
+            exit 1
+          fi

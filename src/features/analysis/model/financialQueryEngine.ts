@@ -567,18 +567,21 @@ export function executeFinancialQuery(
     }
 
     case "getBudgetAndDebtDetails": {
-      const activeWallets = dataset.wallets.filter((w) => !w.deleted && !w.archived);
+      // B1: archived wallets stay in balance totals, matching dashboard
+      // net worth (period totals above already include their history).
+      const nonDeletedWallets = dataset.wallets.filter((w) => !w.deleted);
       const balances = walletService.calculateWalletBalances(
-        activeWallets,
+        nonDeletedWallets,
         dataset.transactions.filter((tx) => !tx.deleted),
       );
-      const visibleWallets = activeWallets
+      const visibleWallets = nonDeletedWallets
         .filter((w) => dataset.includeSecretVaults || !isSecretWallet(w))
         .map((w) => ({
           name: w.name,
           type: w.type,
           balance: normalizeMoney(balances[w.id] ?? 0),
           isSecret: isSecretWallet(w),
+          archived: Boolean(w.archived),
         }));
 
       const safeBillingDay = Math.min(31, Math.max(1, Math.floor(dataset.billingPeriodStartDay || 1)));

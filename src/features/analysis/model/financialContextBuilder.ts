@@ -85,6 +85,7 @@ export interface WalletSnapshotItem {
   type: string;
   balance: number;
   isSecret: boolean;
+  archived?: boolean;
 }
 
 export interface NotableTransactionSnapshot {
@@ -283,7 +284,6 @@ export function buildFinancialContext(
   } = input;
 
   const nonDeletedWallets = wallets.filter((w) => !w.deleted);
-  const activeWallets = nonDeletedWallets.filter((w) => !w.archived);
   // Secret wallet set includes ALL secret wallets (including deleted/archived) so their
   // historical transactions can NEVER leak into public analytics.
   const secretWalletIds = new Set(
@@ -367,13 +367,15 @@ export function buildFinancialContext(
     differenceInCalendarDays(startOfDay(paydayRange.end), todayStart) + 1,
   );
 
-  // Wallet balances
+  // Wallet balances — B1: archived wallets stay in totals (matching the
+  // dashboard's net worth); archiving hides a wallet from pickers, it does
+  // not remove its money or history from aggregates.
   const allActiveTransactions = transactions.filter((tx) => !tx.deleted);
   const walletBalanceMap = walletService.calculateWalletBalances(
-    activeWallets,
+    nonDeletedWallets,
     allActiveTransactions,
   );
-  const visibleWallets = activeWallets.filter(
+  const visibleWallets = nonDeletedWallets.filter(
     (w) => includeSecretVaults || !isSecretWallet(w),
   );
   const walletItems: WalletSnapshotItem[] = visibleWallets
@@ -382,6 +384,7 @@ export function buildFinancialContext(
       type: w.type,
       balance: normalizeMoney(walletBalanceMap[w.id] ?? 0),
       isSecret: isSecretWallet(w),
+      archived: Boolean(w.archived),
     }))
     .sort((a, b) => b.balance - a.balance);
 

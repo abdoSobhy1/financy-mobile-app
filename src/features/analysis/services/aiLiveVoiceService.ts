@@ -37,6 +37,10 @@ import {
 } from "./aiSqlAnalyticsService";
 
 const { VoicePlayerModule } = NativeModules;
+import {
+  buildDirectLiveVoiceConnection,
+  isLiveVoiceSupportedFor,
+} from "./liveVoiceSupport";
 
 export type LiveVoiceStatus =
   | "idle"
@@ -667,12 +671,7 @@ function toWebSocketUrl(httpUrl: string): string {
 }
 
 export function isLiveVoiceSupported(): boolean {
-  return (
-    Platform.OS === "android" &&
-    Boolean(VoicePlayerModule?.startLiveMicStream) &&
-    Boolean(VoicePlayerModule?.startLiveAudioPlayback) &&
-    Boolean(VoicePlayerModule?.feedLiveAudioChunk)
-  );
+  return isLiveVoiceSupportedFor(Platform.OS, VoicePlayerModule);
 }
 
 export class AiLiveVoiceController {
@@ -1032,11 +1031,14 @@ export class AiLiveVoiceController {
     );
 
     let wsUrl = "";
+    let wsHeaders: Record<string, string> = {};
     let firebaseToken = "";
 
     if (customApiKey) {
       this.usingDirectApi = true;
-      wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(customApiKey)}`;
+      const connection = buildDirectLiveVoiceConnection(customApiKey);
+      wsUrl = connection.url;
+      wsHeaders = connection.headers;
     } else {
       this.usingDirectApi = false;
       const endpoint = process.env.EXPO_PUBLIC_GEMINI_WORKER_URL?.trim();
@@ -1073,7 +1075,9 @@ export class AiLiveVoiceController {
         }
       }, 15000);
 
-      const ws = new WebSocket(wsUrl);
+      // React Native WebSocket accepts headers as the third argument; the
+      // API key must never ride in the URL.
+      const ws: WebSocket = new (WebSocket as any)(wsUrl, undefined, { headers: wsHeaders });
       this.ws = ws;
 
       const isStale = () => this.isClosed || this.sessionSeq !== mySeq || this.ws !== ws;

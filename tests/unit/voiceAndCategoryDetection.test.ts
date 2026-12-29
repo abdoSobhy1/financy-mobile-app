@@ -84,4 +84,13 @@ assert.strictEqual(geminiParsed.transactions[1].budgetId, undefined, "Expected d
 assert.strictEqual(geminiParsed.transactions[1].date instanceof Date && !Number.isNaN(geminiParsed.transactions[1].date.getTime()), true, "Expected valid Date object");
 console.log("✓ Test 6: Gemini voice parsing resolves categories, localized amounts, and skips deleted budgets/categories");
 
+// Test 7: Local parser confidence is capped below instant-save (verify screen
+// unless an exact learned rule matches); amount+category tops out at 0.85.
+assert.ok(
+  parsed.every((tx) => tx.confidence <= 0.85),
+  `Local voice parse confidence must cap at 0.85, got ${parsed.map((tx) => tx.confidence)}`,
+);
+assert.strictEqual(parsed[0].confidence, 0.85, "Amount+category+description must cap at 0.85");
+console.log("✓ Test 7: Voice parser confidence capped at 0.85 passed");
+
 console.log("\nAll voiceAndCategoryDetection unit tests passed successfully! 🎙️✨\n");

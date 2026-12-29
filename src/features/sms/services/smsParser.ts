@@ -124,14 +124,26 @@ export function detectNonTransactionReason(text: string): string | null {
     return "Pending payment request (not yet paid)";
   }
 
-  // 4. Promotional / marketing offers (no actual debit/credit occurred)
+  // 4. Balance-only / pending money-request notices (no money moved yet)
+  if (
+    /\b(?:available\s+balance\s+is|balance\s+is|pending\s+money\s+request|money\s+request\s+of)\b/i.test(
+      normalized,
+    ) &&
+    !/(?:تم\s*(?:خصم|إضافة|اضافة|إيداع|ايداع|استلام|دفع)|debited|credited|deposited|received|paid\s+\d|purchase\s+of)/i.test(
+      text,
+    )
+  ) {
+    return "Balance-only or pending request notice";
+  }
+
+  // 5. Promotional / marketing offers (no actual debit/credit occurred)
   const hasCompletedAction =
     /(?:تم\s*(?:خصم|إضافة|اضافة|تنفيذ|سحب|إيداع|ايداع|دفع|شراء|تحويل|استلام)|debited|credited|withdrawn|purchased|received|sent\s+\d|paid\s+\d)/i.test(
       text,
     );
   if (
     !hasCompletedAction &&
-    /(?:كاش\s*باك|cashback|احصل\s*على|عرض\s*خاص|خصم\s*يصل|قسط\s*مشترياتك|استمتع\s*ب|special\s*offer|promo\s*code|apply\s*now|installment\s*plan)/i.test(
+    /(?:كاش\s*باك|cashback|احصل\s*على|عرض\s*خاص|خصم\s*يصل|خصم\s*\d+\s*%|\d+\s*%\s*(?:خصم|off)|قسط\s*مشترياتك|استمتع\s*ب|special\s*offer|promo\s*code|apply\s*now|installment\s*plan)/i.test(
       text,
     )
   ) {

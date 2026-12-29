@@ -474,6 +474,7 @@ export class TransactionRepository {
 
     const [
       currentTotals,
+      todayTotals,
       prevTotals,
       walletBalances,
       dailyNetRows,
@@ -486,19 +487,30 @@ export class TransactionRepository {
         total_income_minor: number;
         total_expenses_minor: number;
         budgeted_expenses_minor: number;
-        today_expenses_minor: number;
       }>(
         `SELECT
            COALESCE(SUM(CASE WHEN type = 'income' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS total_income_minor,
            COALESCE(SUM(CASE WHEN type = 'expense' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS total_expenses_minor,
-           COALESCE(SUM(CASE WHEN type = 'expense' AND budget_id IS NOT NULL AND TRIM(budget_id) != '' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS budgeted_expenses_minor,
-           COALESCE(SUM(CASE WHEN type = 'expense' AND date >= ? AND date <= ? THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS today_expenses_minor
+           COALESCE(SUM(CASE WHEN type = 'expense' AND budget_id IS NOT NULL AND TRIM(budget_id) != '' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS budgeted_expenses_minor
          FROM transactions
          WHERE COALESCE(deleted, 0) = 0
            AND date >= ? AND date <= ?
            AND ${NOT_ADJUSTMENT_CLAUSE}
            AND ${PUBLIC_TX_WALLET_CLAUSE}`,
-        [todayStartIso, todayEndIso, startIso, endIso],
+        [startIso, endIso],
+      ),
+      // Today is queried on its own range: a selected/stale cycle range that
+      // does not include today must not zero out today's spending.
+      database.getFirstAsync<{ today_expenses_minor: number }>(
+        `SELECT
+           COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) AS today_expenses_minor
+         FROM transactions
+         WHERE COALESCE(deleted, 0) = 0
+           AND type = 'expense'
+           AND date >= ? AND date <= ?
+           AND ${NOT_ADJUSTMENT_CLAUSE}
+           AND ${PUBLIC_TX_WALLET_CLAUSE}`,
+        [todayStartIso, todayEndIso],
       ),
       database.getFirstAsync<{
         prev_income_minor: number;
@@ -599,7 +611,7 @@ export class TransactionRepository {
     const totalIncome = fromMinorUnits(Number(currentTotals?.total_income_minor ?? 0));
     const totalExpenses = fromMinorUnits(Number(currentTotals?.total_expenses_minor ?? 0));
     const budgetedExpenses = fromMinorUnits(Number(currentTotals?.budgeted_expenses_minor ?? 0));
-    const todayExpenses = fromMinorUnits(Number(currentTotals?.today_expenses_minor ?? 0));
+    const todayExpenses = fromMinorUnits(Number(todayTotals?.today_expenses_minor ?? 0));
     const balance = subtractMoney(totalIncome, totalExpenses);
 
     const prevIncome = fromMinorUnits(Number(prevTotals?.prev_income_minor ?? 0));
@@ -761,13 +773,19 @@ export class TransactionRepository {
         }>(
           `SELECT
              category_id,
-             type,
-             COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) AS total_minor,
-             COUNT(*) AS tx_count
+             (SELECT c.type FROM categories c WHERE c.id = transactions.category_id) AS type,
+             COALESCE(SUM(CASE
+               WHEN type = (SELECT c.type FROM categories c WHERE c.id = transactions.category_id)
+               THEN CAST(ROUND(amount * 100) AS INTEGER)
+               ELSE 0 END), 0) AS total_minor,
+             COALESCE(SUM(CASE
+               WHEN type = (SELECT c.type FROM categories c WHERE c.id = transactions.category_id)
+               THEN 1 ELSE 0 END), 0) AS tx_count
            FROM transactions
            WHERE ${periodFilter.sql}
              AND category_id IS NOT NULL
-           GROUP BY category_id, type
+           GROUP BY category_id
+           HAVING tx_count > 0
            ORDER BY total_minor DESC`,
           periodFilter.args,
         ),

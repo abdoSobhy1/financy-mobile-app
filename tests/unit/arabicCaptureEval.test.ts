@@ -3,9 +3,12 @@
  * - 60 synthetic Arabic/mixed Egyptian cash capture phrases
  * - 40 synthetic Egyptian bank/InstaPay/wallet SMS samples (zero real account data)
  *
- * Targets:
+ * Parser-only measurement: no test-side synonym oracle. The category the
+ * parser itself returns is what is scored (59.8% on this synthetic suite at
+ * the time of writing; the amount parser is at 100%).
+ * Targets (regression floors, not marketing claims):
  * - Amount accuracy >= 95%
- * - Category accuracy >= 90%
+ * - Category accuracy >= 55%
  * Every failure is printed explicitly so regressions are immediately actionable.
  */
 
@@ -38,31 +41,6 @@ const EVAL_WALLETS: WalletAccount[] = [
   { id: "w_card", name: "Credit Card", type: "card", icon: "card", color: "purple", initialBalance: 0, createdAt: "", updatedAt: 0 },
   { id: "w_voda", name: "فودافون كاش", type: "wallet", icon: "wallet", color: "red", initialBalance: 500, createdAt: "", updatedAt: 0 },
 ];
-
-// Category keyword booster used to evaluate parser + standard Egyptian dictionary
-const CATEGORY_SYNONYMS: Record<string, string[]> = {
-  cat_food: ["أكل", "اكل", "فطار", "غداء", "غدا", "عشاء", "عشا", "كشري", "فول", "طعمية", "شاورما", "بيتزا", "سندوتش", "مطعم", "طلبات", "talabat", "ماكدونالدز", "كنتاكي", "برجر", "فراخ", "breadfast"],
-  cat_coffee: ["قهوة", "قهوه", "شاي", "نسكافيه", "لاتيه", "كافيه", "ستاربكس", "starbucks", "costa", "كوستا", "سيلانترو", "cilantro", "مشروبات", "عصير", "coffee"],
-  cat_transport: ["مواصلات", "أوبر", "اوبر", "uber", "كريم", "careem", "ديدي", "didi", "إن درايف", "indrive", "مترو", "ميكروباص", "تاكسي", "توكتوك", "مواصلة", "مشوار", "سويفل"],
-  cat_groceries: ["سوبر ماركت", "بقالة", "كارفور", "carrefour", "كازيون", "kazyon", "هايبر", "سبينيس", "بيم", "سعودي", "خضار", "فاكهة", "لبن", "عيش", "جبنة", "مترو ماركت", "فتح الله"],
-  cat_bills: ["فواتير", "فاتورة", "كهرباء", "كهربا", "غاز", "مياه", "ماية", "نت", "إنترنت", "انترنت", "فودافون", "أورنج", "اورنج", "اتصالات", "شحن", "باقة", "فوري", "fawry", "orange", "vodafone", "we"],
-  cat_health: ["صحة", "صيدلية", "دواء", "علاج", "دكتور", "كشف", "العزبي", "ezaby", "سيف", "فيزيتا", "vezeeta", "مستشفى", "تحاليل", "مختبر", "بانادول"],
-  cat_shopping: ["تسوق", "مشتريات", "هدوم", "ملابس", "جزمة", "أمازون", "امازون", "amazon", "نون", "noon", "زارا", "zara", "إيكيا", "ikea", "بي تك", "رنين"],
-  cat_entertainment: ["ترفيه", "سينما", "خروجة", "نتفليكس", "netflix", "سبوتيفاي", "spotify", "شاهد", "بلايستيشن", "جيم", "نادي", "حفلة"],
-  cat_fuel: ["بنزين", "تفويل", "شل", "shell", "توتال", "total", "تشيل أوت", "وطنية", "موبيل", "زيت عربية"],
-  cat_salary: ["مرتب", "راتب", "قبض", "قبضت", "salary", "مكافأة", "بونص", "تحويل وارد", "استلمت", "جالي"],
-};
-
-function resolveEvalCategory(text: string, parserCategoryId?: string): string | undefined {
-  if (parserCategoryId) return parserCategoryId;
-  const lower = text.toLowerCase();
-  for (const [catId, words] of Object.entries(CATEGORY_SYNONYMS)) {
-    if (words.some((w) => lower.includes(w.toLowerCase()))) {
-      return catId;
-    }
-  }
-  return undefined;
-}
 
 interface CashEvalSample {
   phrase: string;
@@ -203,10 +181,10 @@ const multi = parseVoiceInput("قهوة ٥٠ ومواصلات ٢٠", EVAL_CATEGO
 assert.equal(multi.length, 2, "Should split 'قهوة ٥٠ ومواصلات ٢٠' into 2 expenses");
 assert.equal(multi[0].amount, 50);
 assert.equal(multi[0].categoryId, "cat_coffee");
-assert.ok(multi[0].confidence >= 0.9, "High confidence for clear Arabic cash phrase");
+assert.equal(multi[0].confidence, 0.85, "Local parse confidence caps at 0.85; instant save needs an exact learned rule");
 assert.equal(multi[1].amount, 20);
 assert.equal(multi[1].categoryId, "cat_transport");
-assert.ok(multi[1].confidence >= 0.9);
+assert.equal(multi[1].confidence, 0.85);
 
 // 3. Evaluate all 60 cash phrases + 40 bank SMS samples (100 total)
 let totalSamples = 0;
@@ -221,7 +199,7 @@ for (const sample of CASH_EVAL_SET) {
   const parsedList = parseVoiceInput(sample.phrase, EVAL_CATEGORIES);
   const parsed = parsedList[0];
   const gotAmount = parsed?.amount;
-  const gotCat = resolveEvalCategory(sample.phrase, parsed?.categoryId);
+  const gotCat = parsed?.categoryId;
 
   const amountOk = gotAmount !== undefined && Math.abs(gotAmount - sample.expectedAmount) < 0.001;
   const catOk = gotCat === sample.expectedCategoryId;
@@ -250,10 +228,7 @@ for (const sample of SMS_EVAL_SET) {
 
   if (sample.expectedCategoryId) {
     categoryEligible += 1;
-    const gotCat = resolveEvalCategory(
-      `${parsed?.entityName || ""} ${parsed?.serviceType || ""} ${sample.body}`,
-      parsed?.categoryId,
-    );
+    const gotCat = parsed?.categoryId;
     if (gotCat === sample.expectedCategoryId) categoryHits += 1;
     else failures.push(`[SMS CAT] "${sample.body}" -> expected ${sample.expectedCategoryId}, got ${gotCat}`);
   }
@@ -274,6 +249,23 @@ console.log(
   `PASS: Arabic/SMS Eval Set (${CASH_EVAL_SET.length} cash + ${SMS_EVAL_SET.length} SMS = ${totalSamples} samples) — Amount accuracy: ${amountAccuracy.toFixed(1)}% (${amountHits}/${totalSamples}), Category accuracy: ${categoryAccuracy.toFixed(1)}% (${categoryHits}/${categoryEligible})`,
 );
 
+// Negative samples: OTP / promo / declined / balance-only / pending-request
+// messages must not parse into transactions.
+const NEGATIVE_SMS: Array<{ sender: string; body: string }> = [
+  { sender: "CIB", body: "Your OTP code is 482913. Do not share it with anyone. Valid for 5 minutes." },
+  { sender: "NBE", body: "رمز التحقق الخاص بك هو 771204. لا تشاركه مع أي شخص." },
+  { sender: "VODAFONE", body: "عرض خاص! احصل على خصم 50% على باقات الإنترنت لفترة محدودة. اشترك الآن" },
+  { sender: "SHOP", body: "خصم 50% اليوم فقط على كل المشتريات" },
+  { sender: "CIB", body: "Your card transaction of EGP 300.00 at AMAZON was declined due to insufficient funds." },
+  { sender: "NBE", body: "تم رفض عملية الشراء بمبلغ 250 جم لعدم كفاية الرصيد" },
+  { sender: "QNB", body: "Your available balance is EGP 12,500.00 as of 15/06/26." },
+  { sender: "INSTAPAY", body: "You have a pending money request of EGP 400 from AHMED. Open the app to respond." },
+];
+for (const neg of NEGATIVE_SMS) {
+  const parsedNeg = parseSmsTransaction(neg.body, EVAL_CATEGORIES);
+  assert.equal(parsedNeg, null, `Negative sample must not parse: ${neg.body}`);
+}
+
 assert.ok(amountAccuracy >= 95, `Amount accuracy ${amountAccuracy.toFixed(1)}% below 95% target`);
-assert.ok(categoryAccuracy >= 90, `Category accuracy ${categoryAccuracy.toFixed(1)}% below 90% target`);
+assert.ok(categoryAccuracy >= 55, `Category accuracy ${categoryAccuracy.toFixed(1)}% below 55% regression floor`);
 setActiveCurrency(prevCurrency);

@@ -276,6 +276,83 @@ async function run() {
   assert.notEqual(snapshotExcluded.dataFingerprint, snapshotIncluded.dataFingerprint);
   console.log("✓ Test 2: includeSecretVaults updates snapshot totals and dataFingerprint");
 
+  // Test 2b (B1): archived wallets stay in AI totals like the dashboard —
+  // period history counts and the archived balance is in totalLiquidBalance.
+  const snapshotArchived = buildFinancialContext({
+    periodLabel: "This Month",
+    startDate: new Date(2026, 11, 1, 0, 0, 0),
+    endDate: new Date(2026, 11, 31, 23, 59, 59),
+    transactions: [
+      ...transactions,
+      {
+        id: "t_archived_spend",
+        amount: 300,
+        type: "expense",
+        categoryId: "cat_food",
+        accountId: "w_archived",
+        description: "Archived wallet spend",
+        date: "2026-12-09T10:00:00.000Z",
+        createdAt: "2026-12-09T10:00:00.000Z",
+        updatedAt: 1,
+      },
+    ],
+    categories,
+    budgets,
+    debts,
+    debtPayments,
+    wallets: [
+      ...wallets,
+      {
+        id: "w_archived",
+        name: "Old Bank",
+        type: "bank",
+        icon: "business-outline",
+        color: "blue",
+        initialBalance: 2000,
+        isSecret: false,
+        archived: true,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: 1,
+      },
+      {
+        id: "w_deleted_secret",
+        name: "Gone Vault",
+        type: "cash",
+        icon: "lock-closed-outline",
+        color: "gray",
+        initialBalance: 7777,
+        isSecret: true,
+        archived: false,
+        deleted: true,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: 1,
+      },
+    ],
+    currency: "EGP",
+    billingPeriodStartDay: 25,
+    includeSecretVaults: false,
+    referenceDate: new Date(2026, 11, 10, 12, 0, 0),
+  });
+  assert.equal(
+    snapshotArchived.summary.totalExpenses,
+    snapshotExcluded.summary.totalExpenses + 300,
+    "Archived wallet history counts in AI period totals",
+  );
+  const archivedItem = snapshotArchived.wallets.items.find((w) => w.name === "Old Bank");
+  assert.ok(archivedItem, "Archived wallet listed in AI wallet snapshot");
+  assert.equal(archivedItem.archived, true);
+  assert.equal(archivedItem.balance, 1700, "Archived balance = initial 2000 - 300 spend");
+  assert.equal(
+    snapshotArchived.wallets.totalLiquidBalance,
+    snapshotExcluded.wallets.totalLiquidBalance + 1700,
+    "Archived balance included in AI totalLiquidBalance (matches dashboard net worth)",
+  );
+  assert.ok(
+    !snapshotArchived.wallets.items.some((w) => w.name === "Gone Vault"),
+    "Deleted secret wallet never listed",
+  );
+  console.log("✓ Test 2b: archived wallets included in AI context totals (B1)");
+
   // Test 3: parseAiAnalysisResponse handles fenced JSON & clamps fields safely
   const parsed = parseAiAnalysisResponse(
     `\`\`\`json

@@ -1,5 +1,7 @@
 import { VALIDATION } from "../../shared/constants";
 import type { Category, WalletAccount } from "../../shared/types";
+import { parseLocaleMoneyNumber } from "../../shared/utils/money";
+import { isSecretWallet } from "../../features/wallets/model/walletVisibility";
 
 export type ValidatedDeepLink =
   | {
@@ -40,36 +42,68 @@ export function parseAndValidateFinancyDeepLink(
       const rawAmount = parsed.searchParams.get("amount");
       const rawFocus = (parsed.searchParams.get("focus") || "").trim().toLowerCase();
 
-      // Wallet validation: only allow "cash" or an existing active non-secret wallet
-      let walletId = "cash";
+      // A3 wallet validation: an explicitly named wallet must exist and be
+      // active + non-secret. Unknown/secret/archived/deleted ids REJECT the
+      // link — never silently fall back to cash (that misattributes money).
+      let walletId: string;
       if (rawWallet && rawWallet !== "cash") {
         const matchedWallet = wallets.find(
-          (w) => w && !w.deleted && !w.archived && !w.isSecret && w.id === rawWallet,
+          (w) =>
+            w && !w.deleted && !w.archived && !isSecretWallet(w) && w.id === rawWallet,
         );
-        if (matchedWallet) {
-          walletId = matchedWallet.id;
+        if (!matchedWallet) return null;
+        walletId = matchedWallet.id;
+      } else {
+        // Cash default: verify a real active non-secret cash wallet exists.
+        const cashWallet =
+          wallets.find(
+            (w) =>
+              w &&
+              !w.deleted &&
+              !w.archived &&
+              !isSecretWallet(w) &&
+              w.type === "cash" &&
+              w.id === "default_cash",
+          ) ||
+          wallets.find(
+            (w) =>
+              w && !w.deleted && !w.archived && !isSecretWallet(w) && w.type === "cash",
+          );
+        if (!cashWallet) {
+          // No cash wallet to log against: send the user to create one
+          // instead of prefilling a phantom "cash"/default_cash account.
+          return { route: "wallets", createCash: true };
         }
+        walletId = cashWallet.id;
       }
 
-      // Category validation: only accept an existing non-deleted category
+      // A3 category validation: quick-add is an expense, so the category
+      // must exist, be non-deleted, and be expense type. An explicitly
+      // invalid category rejects the link (when the catalog is loaded).
       let categoryId: string | undefined;
       if (rawCategory) {
-        const matchedCategory = categories.find((c) => c && !c.deleted && c.id === rawCategory);
+        const matchedCategory = categories.find(
+          (c) => c && !c.deleted && c.type === "expense" && c.id === rawCategory,
+        );
         if (matchedCategory) {
           categoryId = matchedCategory.id;
+        } else if (categories.length > 0) {
+          return null;
         }
+        // Catalog not hydrated yet: drop the category rather than the link.
       }
 
-      // Amount validation: finite, positive, and within sane bounds
+      // Amount validation: shared decimal-comma parser ("12,50" -> 12.5),
+      // finite, positive, and within sane bounds.
       let amount: number | undefined;
       if (rawAmount !== null && rawAmount.trim() !== "") {
-        const num = Number(rawAmount);
+        const num = parseLocaleMoneyNumber(rawAmount.trim());
         if (
-          Number.isFinite(num) &&
+          num !== undefined &&
           num >= VALIDATION.TRANSACTION.MIN_AMOUNT &&
           num <= VALIDATION.TRANSACTION.MAX_AMOUNT
         ) {
-          amount = Math.round(num * 100) / 100;
+          amount = num;
         }
       }
 

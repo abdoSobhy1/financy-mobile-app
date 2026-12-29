@@ -302,7 +302,7 @@ export const NUDGE_TEMPLATES: ReadonlyArray<NudgeTemplate> = [
     intent: "positive_reinforcement",
     tone: "playful",
     title: "Great rhythm",
-    body: "Spending is {diff}% off last cycle's pace and your top spot is {top}. You've got this!",
+    body: "Spending is {diff}% less than last cycle's pace and your top spot is {top}. You've got this!",
     minimalBody: "You're keeping a great financial rhythm this cycle!",
   },
   {
@@ -350,7 +350,7 @@ export const NUDGE_TEMPLATES: ReadonlyArray<NudgeTemplate> = [
     intent: "positive_reinforcement",
     tone: "direct",
     title: "Pace update",
-    body: "{diff}% change vs last cycle · {safe} {cur}/day safe for {daysLeft} days.",
+    body: "{diff}% less spending vs last cycle · {safe} {cur}/day safe for {daysLeft} days.",
     minimalBody: "Spending pace updated—right on target.",
   },
   {
@@ -362,78 +362,78 @@ export const NUDGE_TEMPLATES: ReadonlyArray<NudgeTemplate> = [
     minimalBody: "Budget status is healthy today.",
   },
 
-  // ── 5. WEEKLY REVIEW (9 variants: 3 per tone) ────────────────────────
+  // ── 5. CYCLE REVIEW (triggered on the weekly review weekday; numbers are cycle totals) (9 variants: 3 per tone) ────────────────────────
   {
     id: "wr_playful_1",
     intent: "weekly_review",
     tone: "playful",
-    title: "Weekly money pulse",
+    title: "Cycle money pulse",
     body: "{top} took the #1 spot so far ({cycle} {cur} this cycle). Worth a 10-second peek!",
-    minimalBody: "Your weekly spending pulse is ready—worth a 10-second peek!",
+    minimalBody: "Your cycle spending pulse is ready—worth a 10-second peek!",
   },
   {
     id: "wr_playful_2",
     intent: "weekly_review",
     tone: "playful",
-    title: "Weekend check-in",
-    body: "Quick weekly snapshot: {cycle} {cur} spent this cycle and {safe} {cur}/day safe ahead.",
-    minimalBody: "Your weekend money snapshot is ready in Financy.",
+    title: "Cycle check-in",
+    body: "Quick cycle snapshot: {cycle} {cur} spent this cycle and {safe} {cur}/day safe ahead.",
+    minimalBody: "Your cycle money snapshot is ready in Financy.",
   },
   {
     id: "wr_playful_3",
     intent: "weekly_review",
     tone: "playful",
-    title: "How's the week looking?",
+    title: "How is the cycle looking?",
     body: "Top category: {top}. {daysLeft} days left in the cycle with {safe} {cur}/day to play with.",
-    minimalBody: "Take a quick glance at how your week shaped up.",
+    minimalBody: "Take a quick glance at how your cycle shaped up.",
   },
   {
     id: "wr_calm_1",
     intent: "weekly_review",
     tone: "calm",
-    title: "Weekly summary",
+    title: "Cycle summary",
     body: "This cycle stands at {cycle} {cur}, led by {top}, with {safe} {cur}/day safe remaining.",
-    minimalBody: "Your weekly spending summary is ready to review.",
+    minimalBody: "Your cycle spending summary is ready to review.",
   },
   {
     id: "wr_calm_2",
     intent: "weekly_review",
     tone: "calm",
-    title: "End-of-week check-in",
-    body: "A calm look at your week: {cycle} {cur} total and {cash} {cur} in Cash.",
-    minimalBody: "Take a calm moment to glance at this week's overview.",
+    title: "Cycle check-in",
+    body: "A calm look at your cycle: {cycle} {cur} total and {cash} {cur} in Cash.",
+    minimalBody: "Take a calm moment to glance at this cycle's overview.",
   },
   {
     id: "wr_calm_3",
     intent: "weekly_review",
     tone: "calm",
-    title: "Weekly category highlight",
+    title: "Cycle category highlight",
     body: "{top} leads your spending this cycle, with {daysLeft} days left until reset.",
-    minimalBody: "Your weekly category highlights are ready.",
+    minimalBody: "Your cycle category highlights are ready.",
   },
   {
     id: "wr_direct_1",
     intent: "weekly_review",
     tone: "direct",
-    title: "Weekly recap",
+    title: "Cycle recap",
     body: "Cycle: {cycle} {cur} · Top: {top} · Safe/day: {safe} {cur}.",
-    minimalBody: "Weekly recap ready in Analytics.",
+    minimalBody: "Cycle recap ready in Analytics.",
   },
   {
     id: "wr_direct_2",
     intent: "weekly_review",
     tone: "direct",
-    title: "7-day snapshot",
+    title: "Cycle snapshot",
     body: "Spent: {cycle} {cur} · Cash: {cash} {cur} · {daysLeft}d to reset.",
-    minimalBody: "Your 7-day financial snapshot is ready.",
+    minimalBody: "Your cycle financial snapshot is ready.",
   },
   {
     id: "wr_direct_3",
     intent: "weekly_review",
     tone: "direct",
-    title: "Weekly numbers",
-    body: "Top category: {top} · {diff}% vs prior cycle · Safe: {safe} {cur}/day.",
-    minimalBody: "Review your weekly numbers in Financy.",
+    title: "Cycle numbers",
+    body: "Top category: {top} · {diff}% less than prior cycle · Safe: {safe} {cur}/day.",
+    minimalBody: "Review your cycle numbers in Financy.",
   },
 
   // ── 6. PAYDAY / UPCOMING / HIGH SPEND DAY (9 variants: 3 per tone) ───
@@ -673,11 +673,21 @@ export function templateUsesMissingToken(
   params: NudgeTemplateParams,
 ): boolean {
   const combined = `${template.title} ${template.body}`;
-  if (combined.includes("{diff}") && (!params.diff || !params.diff.trim())) {
-    return true;
-  }
-  if (combined.includes("{top}") && (!params.top || !params.top.trim())) {
-    return true;
+  const values: Record<string, string | undefined> = {
+    today: params.today,
+    safe: params.safe,
+    cash: params.cash,
+    cycle: params.cycle,
+    diff: params.diff,
+    top: params.top,
+    days: params.days,
+    daysLeft: params.daysLeft ?? params.days,
+    silentDays: params.silentDays ?? params.days,
+  };
+  for (const [token, value] of Object.entries(values)) {
+    if (combined.includes(`{${token}}`) && (!value || !value.trim())) {
+      return true;
+    }
   }
   return false;
 }
@@ -706,7 +716,7 @@ export function renderNudgeTemplate(
 
   const rawBody = detailLevel === "minimal" ? template.minimalBody : template.body;
   return {
-    title: detailLevel === "minimal" ? template.title.replace(/\{[^}]+\}/g, "").trim() : replaceTokens(template.title),
+    title: replaceTokens(template.title).replace(/\{[^}]+\}/g, "").replace(/\s+/g, " ").trim(),
     body: detailLevel === "minimal" ? rawBody : replaceTokens(rawBody),
   };
 }

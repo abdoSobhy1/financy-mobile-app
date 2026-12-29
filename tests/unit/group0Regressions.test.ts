@@ -182,6 +182,40 @@ export async function runGroup0RegressionTests(): Promise<void> {
     assert.equal(failQueue.length, 1, "Failed drain must NOT delete the pending log entry");
     rawDb.exec("UPDATE wallets SET archived = 0 WHERE id = 'default_cash';");
 
+    // 0.3: keyless legacy entries are acked (ack("") removes one keyless
+    // entry natively) after one drain — no re-log loop. Invalid amounts are
+    // acked/dropped instead of retrying forever.
+    resetWidgetDebounceForTests();
+    let legacyQueue: any[] = [
+      { amount: 40, categoryId: catFood.id, categoryName: "Food" },
+      { amount: 0, categoryId: catFood.id, categoryName: "Food" },
+      { idempotencyKey: "idem-bad", amount: -5, categoryId: catFood.id, categoryName: "Food" },
+    ];
+    const legacyAcked: string[] = [];
+    const legacyBridge = {
+      getPendingWidgetLogs: async () => JSON.stringify(legacyQueue),
+      acknowledgePendingWidgetLog: async (k: string) => {
+        legacyAcked.push(k);
+        if (k === "") {
+          const idx = legacyQueue.findIndex((q) => !q.idempotencyKey);
+          if (idx >= 0) legacyQueue.splice(idx, 1);
+        } else {
+          legacyQueue = legacyQueue.filter((q) => q.idempotencyKey !== k);
+        }
+        return true;
+      },
+    };
+    const txBeforeLegacy = (rawDb.prepare("SELECT COUNT(*) as c FROM transactions").get() as any).c;
+    const legacyDrain = await drainPendingWidgetLogs(legacyBridge);
+    assert.equal(legacyDrain.processed, 1, "Keyless legacy entry logs once");
+    assert.equal(legacyDrain.dropped, 2, "Invalid amounts are dropped, not retried");
+    assert.deepEqual(legacyAcked, ["", "", "idem-bad"], "Keyless entries acked with empty key");
+    assert.equal(legacyQueue.length, 0, "Queue fully drained");
+    const legacyDrain2 = await drainPendingWidgetLogs(legacyBridge);
+    assert.equal(legacyDrain2.processed, 0, "Second drain does not re-log keyless entry");
+    const txAfterLegacy = (rawDb.prepare("SELECT COUNT(*) as c FROM transactions").get() as any).c;
+    assert.equal(txAfterLegacy, txBeforeLegacy + 1);
+
     // ── 0.4 ShareIntentModule clears pendingIntent atomically on emit ──
     const shareKotlin = fs.readFileSync(
       path.join(repoRoot, "android", "app", "src", "main", "java", "com", "sobhy", "financy", "ShareIntentModule.kt"),

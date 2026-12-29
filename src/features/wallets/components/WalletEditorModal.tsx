@@ -25,6 +25,8 @@ interface WalletEditorModalProps {
   visible: boolean;
   editingWallet?: WalletAccount | null;
   currentBalance?: number;
+  initialType?: WalletType;
+  initialName?: string;
   onClose: () => void;
   onSave: (values: WalletEditorFormValues) => Promise<void> | void;
 }
@@ -33,6 +35,8 @@ export const WalletEditorModal: React.FC<WalletEditorModalProps> = ({
   visible,
   editingWallet = null,
   currentBalance = 0,
+  initialType,
+  initialName,
   onClose,
   onSave,
 }) => {
@@ -56,7 +60,7 @@ export const WalletEditorModal: React.FC<WalletEditorModalProps> = ({
     balanceInputRef,
     handleSave,
     confirmExit,
-  } = useWalletEditorModal({ visible, editingWallet, currentBalance, onClose, onSave });
+  } = useWalletEditorModal({ visible, editingWallet, currentBalance, initialType, initialName, onClose, onSave });
   const { colors, spacing, currencySymbol } = useAppTheme();
 
   return (

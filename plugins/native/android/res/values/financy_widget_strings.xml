@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="widget_cash_description">Log cash expenses in 2 taps right from your home screen</string>
+    <string name="widget_cash_description">Glance at today\'s spending and log expenses in 1 tap</string>
     <string name="shortcut_cash_short">Log Cash</string>
     <string name="shortcut_cash_long">Quick Cash Expense</string>
     <string name="shortcut_voice_short">Voice</string>

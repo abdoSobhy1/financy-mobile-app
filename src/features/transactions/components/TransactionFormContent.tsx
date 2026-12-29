@@ -7,6 +7,7 @@ import { styles } from "./AddTransactionForm.styles";
 import type { AddTransactionScreenController } from "../hooks/useAddTransactionScreen";
 
 import { View, ScrollView, Text, TouchableOpacity } from "react-native";
+import { useRef } from "react";
 
 import { Ionicons } from "@expo/vector-icons";
 import { TransactionType } from "../../../shared/types";
@@ -17,6 +18,7 @@ interface TransactionFormContentProps {
   form: AddTransactionScreenController;
 }
 export function TransactionFormContent({ form }: TransactionFormContentProps) {
+  const formOffsetYRef = useRef(0);
   const { colors, glass, glow, radius, spacing, typography, resolveCategoryColor } = useAppTheme();
   const {
     type,
@@ -53,6 +55,7 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
     aiSmsMeta,
     editTransaction,
     setOptionsCardY,
+    setCategorySectionY,
     descriptionInputRef,
     description,
     setIsKeypadMounted,
@@ -76,7 +79,7 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
     ? ["income", "expense"]
     : ["income", "expense", "transfer"];
 
-  return (<View>
+  return (<View onLayout={(e) => { formOffsetYRef.current = e.nativeEvent.layout.y; }}>
     {!editTransaction && lastTransaction ? (
       <TouchableOpacity
         accessibilityRole="button"
@@ -223,6 +226,7 @@ export function TransactionFormContent({ form }: TransactionFormContentProps) {
     {type !== "transfer" ? (
       <>
         <Text
+          onLayout={(e) => setCategorySectionY(formOffsetYRef.current + e.nativeEvent.layout.y)}
           style={[
             typography.label,
             {

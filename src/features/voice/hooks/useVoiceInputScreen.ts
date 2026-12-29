@@ -17,6 +17,12 @@ import { useToast } from "../../../shared/ui";
 import { formatMoneyInput, triggerHaptic } from "../../../shared/utils";
 import { findPrimaryCashWallet } from "../../wallets/services/widgetDataService";
 import { walletService } from "../../wallets/services/walletService";
+import {
+  exactRuleCategoryId,
+  learnFromUserCorrection,
+  recordCapturePattern,
+  resolveWithLearnedRules,
+} from "../../transactions/services/learningRulesService";
 
 type NavigationProp = StackNavigationProp<TransactionStackParamList>;
 
@@ -143,73 +149,132 @@ export function useVoiceInputScreen() {
             "",
         }));
 
-        // High-confidence cash voice expenses log instantly without a verify screen (with Undo)
+        // Instant save requires an exact learned rule for every entry.
+        // Local regex confidence alone (max 0.85 after calibration) goes
+        // to the verify screen: speech recognition can mishear amounts.
         const cashWallet = findPrimaryCashWallet(walletService.getCachedWallets());
-        const allInstantCashReady =
-          Boolean(cashWallet) &&
-          existingTransactions.length === 0 &&
-          normalizedParsed.every(
-            (tx) =>
-              tx.type === "expense" &&
-              tx.confidence >= 0.9 &&
-              !tx.isForeignCurrency &&
-              typeof tx.amount === "number" &&
-              tx.amount > 0 &&
-              Boolean(tx.categoryId),
+        void (async () => {
+          const withRules = await Promise.all(
+            normalizedParsed.map(async (tx, i) => {
+              const originalDescription = parsed[i]?.description?.trim() || "";
+              try {
+                const [decision, exactCategoryId] = await Promise.all([
+                  resolveWithLearnedRules({
+                    description: originalDescription || tx.description,
+                    isForeignCurrency: tx.isForeignCurrency,
+                    parsedCategoryId: tx.categoryId,
+                    parsedWalletId: cashWallet?.id,
+                    type: tx.type,
+                  }),
+                  exactRuleCategoryId({
+                    description: originalDescription || tx.description,
+                    parsedCategoryId: tx.categoryId,
+                    parsedWalletId: cashWallet?.id,
+                  }),
+                ]);
+                return {
+                  tx: {
+                    ...tx,
+                    categoryId: exactCategoryId || decision.categoryId || tx.categoryId,
+                    accountId: decision.walletId || cashWallet?.id,
+                    confidence: Math.max(tx.confidence, decision.confidence),
+                  },
+                  originalDescription,
+                  decision,
+                  exactCategoryId,
+                };
+              } catch {
+                return { tx, originalDescription, decision: null, exactCategoryId: undefined };
+              }
+            }),
           );
 
-        if (allInstantCashReady && cashWallet) {
-          const targetWalletId = cashWallet.id;
-          Promise.all(
-            normalizedParsed.map((tx) =>
-              dispatch(
-                addTransaction({
-                  amount: formatMoneyInput(tx.amount!),
-                  type: "expense",
-                  categoryId: tx.categoryId!,
-                  budgetId: tx.budgetId,
-                  accountId: targetWalletId,
-                  description: tx.description || "Voice expense",
-                  note: "Quick voice capture",
+          const allInstantReady =
+            existingTransactions.length === 0 &&
+            withRules.every(
+              ({ tx, decision, exactCategoryId }) =>
+                tx.type === "expense" &&
+                decision?.tier === "high" &&
+                decision.reason === "exact_merchant_rule" &&
+                Boolean(exactCategoryId) &&
+                !tx.isForeignCurrency &&
+                typeof tx.amount === "number" &&
+                tx.amount > 0 &&
+                Boolean(tx.categoryId) &&
+                Boolean(tx.accountId),
+            );
+
+          if (!allInstantReady) {
+            navigation.replace("VoiceVerify", {
+              parsedTransactions: [
+                ...existingTransactions,
+                ...withRules.map(({ tx }) => tx),
+              ],
+              source: "voice",
+              rawText: textToProcess,
+              audioUri: audioUri || undefined,
+              parsedByAI: false,
+            });
+            return;
+          }
+
+          try {
+            const savedList = await Promise.all(
+              withRules.map(({ tx }) =>
+                dispatch(
+                  addTransaction({
+                    amount: formatMoneyInput(tx.amount!),
+                    type: "expense",
+                    categoryId: tx.categoryId!,
+                    budgetId: tx.budgetId,
+                    accountId: tx.accountId!,
+                    description: tx.description || "Voice expense",
+                    note: "Quick voice capture",
+                    date: tx.date instanceof Date ? tx.date : new Date(),
+                  }),
+                ).unwrap(),
+              ),
+            );
+            // Reinforce the confirmed rule + capture pattern.
+            for (const { tx, originalDescription } of withRules) {
+              learnFromUserCorrection({
+                merchant: originalDescription || tx.description,
+                categoryId: tx.categoryId,
+                walletId: tx.accountId,
+                categoryName: tx.categoryId
+                  ? categoriesMap[tx.categoryId]?.name
+                  : undefined,
+              }).catch(() => {});
+              if (tx.categoryId && tx.amount) {
+                recordCapturePattern({
+                  categoryId: tx.categoryId,
+                  amount: tx.amount,
                   date: tx.date instanceof Date ? tx.date : new Date(),
-                }),
-              ).unwrap(),
-            ),
-          )
-            .then((savedList) => {
-              triggerHaptic("confirm");
-              const ids = savedList.map((s) => s.id);
-              const label =
-                savedList.length === 1
-                  ? `Logged ${savedList[0].amount} · ${savedList[0].description} ✓`
-                  : `Logged ${savedList.length} cash expenses ✓`;
-              showSuccess(label, 6000, () => {
-                ids.forEach((id) => {
-                  dispatch(deleteTransaction(id));
-                });
-              });
-              navigation.goBack();
-            })
-            .catch(() => {
-              navigation.replace("VoiceVerify", {
-                parsedTransactions: normalizedParsed,
-                source: "voice",
-                rawText: textToProcess,
-                audioUri: audioUri || undefined,
-                parsedByAI: false,
+                }).catch(() => {});
+              }
+            }
+            triggerHaptic("confirm");
+            const ids = savedList.map((saved) => saved.id);
+            const label =
+              savedList.length === 1
+                ? `Logged ${savedList[0].amount} - ${savedList[0].description}`
+                : `Logged ${savedList.length} cash expenses`;
+            showSuccess(label, 6000, () => {
+              ids.forEach((id) => {
+                dispatch(deleteTransaction(id));
               });
             });
-          return;
-        }
-
-        const merged = [...existingTransactions, ...normalizedParsed];
-        navigation.replace("VoiceVerify", {
-          parsedTransactions: merged,
-          source: "voice",
-          rawText: textToProcess,
-          audioUri: audioUri || undefined,
-          parsedByAI: false,
-        });
+            navigation.goBack();
+          } catch {
+            navigation.replace("VoiceVerify", {
+              parsedTransactions: withRules.map(({ tx }) => tx),
+              source: "voice",
+              rawText: textToProcess,
+              audioUri: audioUri || undefined,
+              parsedByAI: false,
+            });
+          }
+        })();
         return;
       }
 

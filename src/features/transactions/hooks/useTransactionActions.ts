@@ -1,4 +1,5 @@
 import { Platform, ActionSheetIOS } from "react-native";
+import { useCallback } from "react";
 import { useDispatch } from "react-redux";
 import { useNavigation } from "@react-navigation/native";
 import { AppDispatch } from "../../../app/store";
@@ -18,7 +19,7 @@ export const useTransactionActions = () => {
   const dispatch = useDispatch<AppDispatch>();
   const navigation = useNavigation<any>();
 
-  const handleEdit = (transaction: Transaction) => {
+  const handleEdit = useCallback((transaction: Transaction) => {
     if (isWalletRelatedTransaction(transaction)) {
       AlertService.alert("Notice", "Wallet-related transactions cannot be edited directly.");
       return;
@@ -26,9 +27,9 @@ export const useTransactionActions = () => {
     navigation.navigate("AddTransaction" as never, {
       editTransaction: transaction,
     } as never);
-  };
+  }, [navigation]);
 
-  const handleDuplicate = async (transaction: Transaction) => {
+  const handleDuplicate = useCallback(async (transaction: Transaction) => {
     if (isWalletRelatedTransaction(transaction)) {
       AlertService.alert("Notice", "Wallet-related transactions cannot be duplicated.");
       return;
@@ -38,9 +39,9 @@ export const useTransactionActions = () => {
     } catch (err) {
       console.error("Failed to duplicate transaction:", err);
     }
-  };
+  }, [dispatch]);
 
-  const handleDelete = (transaction: Transaction) => {
+  const handleDelete = useCallback((transaction: Transaction) => {
     AlertService.alert(
       "Delete Transaction",
       "Are you sure you want to delete this transaction?",
@@ -59,9 +60,10 @@ export const useTransactionActions = () => {
         },
       ],
     );
-  };
+  }, [dispatch]);
 
-  const handleTransactionPress = (transaction: Transaction) => {
+  // Stable identity so memoized transaction rows bail out on parent renders.
+  const handleTransactionPress = useCallback((transaction: Transaction) => {
     const isWalletRelated = isWalletRelatedTransaction(transaction);
 
     if (Platform.OS === "ios") {
@@ -106,7 +108,7 @@ export const useTransactionActions = () => {
         alertButtons,
       );
     }
-  };
+  }, [handleDelete, handleDuplicate, handleEdit]);
 
   return {
     handleTransactionPress,

@@ -21,6 +21,7 @@ import {
   type AnalysisPeriodFilter,
 } from "../model/financialContextBuilder";
 import { db } from "../../../infrastructure/database/repositories";
+import { loadFreshAiDataset } from "../services/freshAiDataset";
 import {
   generateAiFinancialAnalysis,
   getAiAnalysisPreferences,
@@ -108,7 +109,7 @@ export function useAiAnalysis({
   useEffect(() => {
     let active = true;
     walletService
-      .getWallets()
+      .getWallets({ includeArchived: true, includeDeleted: true })
       .then((list) => {
         if (active) setWallets(list);
       })
@@ -231,7 +232,36 @@ export function useAiAnalysis({
     setIsGenerating(true);
     setError(null);
     try {
-      const result = await generateAiFinancialAnalysis(snapshot, language);
+      // Fresh dataset at generate time: in-memory transactions start []
+      // and load async, so a fast tap could analyze an empty context.
+      const fresh = await loadFreshAiDataset({
+        transactions,
+        categories,
+        budgets,
+        debts,
+        debtPayments,
+        wallets,
+        currency: settingsData?.currency || getActiveCurrency(),
+        billingPeriodStartDay: settingsData?.billingPeriodStartDay || 1,
+        includeSecretVaults,
+      });
+      setTransactions(fresh.transactions);
+      setWallets(fresh.wallets);
+      const freshSnapshot = buildFinancialContext({
+        periodLabel: filter,
+        startDate,
+        endDate,
+        transactions: fresh.transactions,
+        categories: fresh.categories,
+        budgets: fresh.budgets,
+        debts: fresh.debts,
+        debtPayments: fresh.debtPayments,
+        wallets: fresh.wallets,
+        currency: fresh.currency,
+        billingPeriodStartDay: fresh.billingPeriodStartDay,
+        includeSecretVaults,
+      });
+      const result = await generateAiFinancialAnalysis(freshSnapshot, language);
       if (
         requestSeqRef.current === mySeq &&
         activeScopeKeyRef.current === myScopeKey
@@ -255,7 +285,24 @@ export function useAiAnalysis({
         setIsGenerating(false);
       }
     }
-  }, [isGenerating, scopeKey, snapshot, language]);
+  }, [
+    isGenerating,
+    scopeKey,
+    snapshot,
+    language,
+    transactions,
+    categories,
+    budgets,
+    debts,
+    debtPayments,
+    wallets,
+    settingsData?.currency,
+    settingsData?.billingPeriodStartDay,
+    includeSecretVaults,
+    filter,
+    startDate,
+    endDate,
+  ]);
 
   const clearError = useCallback(() => setError(null), []);
 

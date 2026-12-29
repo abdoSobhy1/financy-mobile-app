@@ -31,6 +31,11 @@ import { getDeviceId } from "../device/deviceId";
 import { addDeviceTracking } from "../device/deviceTracking";
 import NetInfo from "@react-native-community/netinfo";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+  CollectionMarkerStore,
+  SerialQueue,
+  createSingleFlight,
+} from "./syncGuards";
 
 // Callback type for data change notifications
 type DataChangeCallback = (
@@ -64,6 +69,9 @@ export class SyncService {
   private syncInitializedAt: number = 0;
   // Bumped every time sync is stopped; in-flight polls compare against it and drop their results
   private syncGeneration: number = 0;
+  private markers = new CollectionMarkerStore(AsyncStorage);
+  private snapshotQueues = new Map<CollectionName, SerialQueue>();
+  private initializeFlight: (() => Promise<void>) | null = null;
 
   private constructor() {
     this.deviceId = ""; // Will be initialized async
@@ -75,41 +83,46 @@ export class SyncService {
   }
 
   // Initialize sync for all collections
-  public async initializeSync(): Promise<void> {
+  public initializeSync(): Promise<void> {
+    // Concurrent callers share one initialization instead of stacking listeners.
+    if (!this.initializeFlight) {
+      this.initializeFlight = createSingleFlight(() => this.initializeSyncOnce());
+    }
+    return this.initializeFlight();
+  }
+
+  private async initializeSyncOnce(): Promise<void> {
+    const generation = this.syncGeneration;
     const canSync = await authService.isCloudSyncAllowedAsync();
-    if (!canSync) {
+    if (!canSync || generation !== this.syncGeneration) {
       return;
     }
 
-
     try {
-      // Ensure device ID is initialized
       if (!this.deviceId) {
         this.deviceId = await getDeviceId();
+        if (generation !== this.syncGeneration) return;
       }
 
-      // Test Firebase connection
       const db = this.getDb();
 
-      // Test authentication
       const user = await authService.getCurrentAuthenticatedUser();
+      if (generation !== this.syncGeneration) return;
 
       if (user) {
-        // Ensure user document exists (for existing users who might be missing it)
         await this.ensureUserDocument(user);
+        if (generation !== this.syncGeneration) return;
       }
 
-      // Mark when sync was initialized
       this.syncInitializedAt = Date.now();
 
-      // Start listeners for all collections (this will only listen for NEW changes)
+      // startSyncListeners bumps the generation itself via stopSync, so the
+      // checks above are the last comparison against the captured value.
       await this.startSyncListeners();
 
-      // Process any pending operations
       await this.processSyncQueue();
-
     } catch (error) {
-      console.error("🔥 Failed to initialize sync:", error);
+      console.error("Failed to initialize sync:", error);
       throw error;
     }
   }
@@ -356,7 +369,11 @@ export class SyncService {
     collectionName: CollectionName,
   ): Promise<void> {
     const generation = this.syncGeneration;
-    const lastSyncTime = await this.getLastSyncTimestamp();
+    const globalMarker = await this.getLastSyncTimestamp();
+    // Sign-out/stop during the await must not subscribe a stale listener.
+    if (generation !== this.syncGeneration) return;
+    const lastSyncTime = await this.markers.get(collectionName, globalMarker);
+    if (generation !== this.syncGeneration) return;
     const collectionRef = collection(
       this.getDb(),
       "users",
@@ -372,29 +389,44 @@ export class SyncService {
 
     this.unsubscribers.get(collectionName)?.();
 
+    const queue = this.snapshotQueues.get(collectionName) || new SerialQueue();
+    this.snapshotQueues.set(collectionName, queue);
+
     const unsubscribe = onSnapshot(
       changesQuery,
-      async (snapshot) => {
-        if (generation !== this.syncGeneration) return;
-        const changes = snapshot.docChanges();
-        if (changes.length === 0) return;
-
-        let stillCurrent = generation === this.syncGeneration;
-        if (stillCurrent) {
-          try {
-            stillCurrent = (await authService.requireUserIdAsync()) === userId;
-          } catch {
-            stillCurrent = false;
-          }
-        }
-        if (!stillCurrent) return;
-
-        for (const change of changes) {
+      (snapshot) => {
+        // Serialize snapshot handling so overlapping snapshots cannot
+        // interleave writes and marker updates.
+        void queue.enqueue(async () => {
           if (generation !== this.syncGeneration) return;
-          await this.handleDocumentChangeWithErrorHandling(collectionName, change);
-        }
+          const changes = snapshot.docChanges();
+          if (changes.length === 0) return;
 
-        await this.updateLastSyncTimestamp();
+          let stillCurrent = generation === this.syncGeneration;
+          if (stillCurrent) {
+            try {
+              stillCurrent = (await authService.requireUserIdAsync()) === userId;
+            } catch {
+              stillCurrent = false;
+            }
+          }
+          if (!stillCurrent) return;
+
+          let maxRemoteTime = 0;
+          for (const change of changes) {
+            if (generation !== this.syncGeneration) return;
+            await this.handleDocumentChangeWithErrorHandling(collectionName, change);
+            const updatedAt = Number((change.doc.data() as any)?.updatedAt || 0);
+            if (Number.isFinite(updatedAt)) {
+              maxRemoteTime = Math.max(maxRemoteTime, updatedAt);
+            }
+          }
+
+          await this.updateLastSyncTimestamp(
+            collectionName,
+            maxRemoteTime > 0 ? maxRemoteTime : undefined,
+          );
+        });
       },
       (error) => {
         console.warn(`⚠️ Firestore listener error for ${collectionName}:`, error);
@@ -418,8 +450,11 @@ export class SyncService {
         collectionName,
       );
 
-      // Get last sync timestamp from settings or use a reasonable default
-      const lastSyncTime = await this.getLastSyncTimestamp();
+      // Per-collection marker (global settings value is only the fallback)
+      const globalMarker = await this.getLastSyncTimestamp();
+      if (generation !== this.syncGeneration) return;
+      const lastSyncTime = await this.markers.get(collectionName, globalMarker);
+      if (generation !== this.syncGeneration) return;
 
 
       // Query only documents modified after last sync
@@ -468,8 +503,8 @@ export class SyncService {
           );
         }
 
-        // Update last sync timestamp
-        await this.updateLastSyncTimestamp();
+        // Update last sync timestamp for this collection only
+        await this.updateLastSyncTimestamp(collectionName);
       } else {
       }
     } catch (error) {
@@ -490,16 +525,21 @@ export class SyncService {
     }
   }
 
-  // Update the last sync timestamp
-  private async updateLastSyncTimestamp(): Promise<void> {
+  // Update the last sync timestamp. The per-collection marker advances only
+  // for the collection that succeeded; the global settings value is kept as
+  // a fallback/display timestamp.
+  private async updateLastSyncTimestamp(
+    collectionName?: CollectionName,
+    markerTimestamp?: number,
+  ): Promise<void> {
     try {
+      if (collectionName) {
+        await this.markers.advance(collectionName, markerTimestamp ?? Date.now());
+      }
       const { SettingsRepository } =
         require("../../features/settings/repositories/settingsRepository");
       const settingsRepo = new SettingsRepository();
-
-      // Update the sync timestamp in settings
-      await settingsRepo.setLastSyncAttempt(Date.now()); // Don't trigger sync for settings update
-
+      await settingsRepo.setLastSyncAttempt(Date.now());
       this.lastSyncTimestamp = Date.now();
     } catch (error) {
       console.warn("Could not update last sync timestamp:", error);
@@ -1706,9 +1746,18 @@ export class SyncService {
 
       const db = this.getDb();
 
-      // For each collection, query documents where updatedAt > lastAttempt
+      // For each collection, query documents where updatedAt > its marker.
+      // A failed collection keeps its marker; others still advance.
+      let anyCollectionFailed = false;
       for (const collectionName of Object.values(COLLECTIONS)) {
+        let collectionMarker = lastAttempt || 0;
+        let maxProcessedRemoteTime = 0;
+        let collectionFailed = false;
         try {
+          collectionMarker = await this.markers.get(
+            collectionName,
+            lastAttempt || 0,
+          );
           const collectionRef = collection(
             db,
             "users",
@@ -1718,7 +1767,7 @@ export class SyncService {
 
 
           // Prefer top-level updatedAt field for querying. Firestore requires indexed fields
-          const q = query(collectionRef, where("updatedAt", ">", lastAttempt));
+          const q = query(collectionRef, where("updatedAt", ">", collectionMarker));
           const snapshot = await getDocs(q);
 
 
@@ -1754,7 +1803,7 @@ export class SyncService {
             }
 
             // Only process documents whose remote updatedAt is newer than our lastAttempt marker
-            if (remoteTime <= (lastAttempt || 0)) {
+            if (remoteTime <= collectionMarker) {
               continue;
             }
 
@@ -1777,26 +1826,38 @@ export class SyncService {
                   docData,
                 );
               }
+              maxProcessedRemoteTime = Math.max(maxProcessedRemoteTime, remoteTime);
             } catch (innerErr) {
+              collectionFailed = true;
               console.error(
-                `❌ Error processing delta doc ${collectionName}/${docId}:`,
+                `Error processing delta doc ${collectionName}/${docId}:`,
                 innerErr,
               );
             }
           }
         } catch (colErr) {
+          collectionFailed = true;
           console.error(
-            `❌ Error querying collection ${collectionName} during delta sync:`,
+            `Error querying collection ${collectionName} during delta sync:`,
             colErr,
           );
           // Continue with other collections even if one fails
         }
+        if (collectionFailed) {
+          anyCollectionFailed = true;
+        } else if (maxProcessedRemoteTime > 0) {
+          // Advance only to the newest processed document, never to now,
+          // so later-arriving docs with older timestamps are not skipped.
+          await this.markers.advance(collectionName, maxProcessedRemoteTime);
+        }
       }
 
-      // After attempting to contact Firestore successfully, update the local marker
+      // Global marker advances only when every collection succeeded.
       const now = Date.now();
       try {
-        await settingsRepo.setLastSyncAttempt(now);
+        if (!anyCollectionFailed) {
+          await settingsRepo.setLastSyncAttempt(now);
+        }
       } catch (sErr) {
         console.warn("Failed to update local last sync attempt marker:", sErr);
       }

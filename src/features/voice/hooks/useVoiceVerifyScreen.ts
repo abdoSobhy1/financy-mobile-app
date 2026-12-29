@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { useMemo, useRef, useState, useEffect } from "react";
 
 import { useNavigation, useRoute, RouteProp } from "@react-navigation/native";
 import { StackNavigationProp } from "@react-navigation/stack";
@@ -6,6 +6,7 @@ import { TransactionStackParamList, ParsedTransaction } from "../../../shared/ty
 
 import {
   formatCurrency,
+  formatMoneyInput,
   parseMoneyInput,
   parseTransactionDate,
   subtractMoney,
@@ -14,6 +15,7 @@ import {
 import {
   learnFromUserCorrection,
   recordCapturePattern,
+  resolveWithLearnedRules,
 } from "../../transactions/services/learningRulesService";
 import { useToast } from "../../../shared/ui";
 import { useSelector, useDispatch } from "react-redux";
@@ -64,6 +66,47 @@ export function useVoiceVerifyScreen() {
   useEffect(() => {
     dispatch(fetchCategories());
   }, [dispatch]);
+
+  // Consult learned rules once on mount so a known merchant/sender
+  // prefills its taught category/wallet instead of the parse guess.
+  const rulesAppliedRef = useRef(false);
+  useEffect(() => {
+    if (rulesAppliedRef.current) return;
+    rulesAppliedRef.current = true;
+    let active = true;
+    (async () => {
+      const initial = restoreTransactionDates(route.params.parsedTransactions || []);
+      const withRules = await Promise.all(
+        initial.map(async (tx) => {
+          try {
+            const decision = await resolveWithLearnedRules({
+              description: tx.entityName || tx.description,
+              sender: tx.sender,
+              isForeignCurrency: tx.isForeignCurrency,
+              parsedCategoryId: tx.categoryId,
+              parsedWalletId: tx.accountId,
+              fromAiOnly: Boolean(tx.parsedByAI),
+              type: tx.type,
+              toAccountId: tx.toAccountId,
+            });
+            if (decision.tier === "low") return tx;
+            return {
+              ...tx,
+              categoryId: decision.categoryId || tx.categoryId,
+              accountId: decision.walletId || tx.accountId,
+            };
+          } catch {
+            return tx;
+          }
+        }),
+      );
+      if (active) setParsedTransactions(withRules);
+    })();
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Sync state when navigating back with updated list
   useEffect(() => {
@@ -213,6 +256,9 @@ export function useVoiceVerifyScreen() {
       categoryId: string;
       budgetId?: string;
       note: string;
+      merchant?: string;
+      sender?: string;
+      accountId?: string;
     }> = [];
     const now = new Date();
 
@@ -234,13 +280,16 @@ export function useVoiceVerifyScreen() {
         now,
       );
       preparedPayloads.push({
-        amount: Number(t.amount).toString(),
+        amount: formatMoneyInput(t.amount),
         type: txType,
         description: resolvedDesc,
         date: safeDate,
         categoryId: resolvedCategoryId,
         budgetId: resolveValidBudgetId(t.budgetId, txType),
         note: t.note || (summary?.merchant ? `From: ${summary.merchant}` : ""),
+        merchant: t.entityName || t.description,
+        sender: t.sender,
+        accountId: t.accountId,
       });
     }
 
@@ -248,19 +297,22 @@ export function useVoiceVerifyScreen() {
     let savedCount = 0;
     try {
       for (const payload of preparedPayloads) {
-        await dispatch(addTransaction(payload)).unwrap();
+        const { merchant, sender, accountId, ...txPayload } = payload;
+        await dispatch(
+          addTransaction({ ...txPayload, ...(accountId ? { accountId } : {}) } as any),
+        ).unwrap();
         savedCount += 1;
-        // Learn from confirmed voice / receipt transactions (C2), skipping category-name duplicates
-        const catName = (categoriesMap[payload.categoryId]?.name || "").trim().toLowerCase();
-        const cleanDesc = (payload.description || "").trim();
-        if (cleanDesc && cleanDesc.toLowerCase() !== catName) {
-          learnFromUserCorrection({
-            merchant: cleanDesc,
-            categoryId: payload.categoryId,
-            walletId: "default_cash",
-            source: "learned",
-          }).catch(() => {});
-        }
+        // Learn from the user's confirmation, threading the real
+        // sender/account instead of assuming cash. Category-name
+        // descriptions are skipped inside learnFromUserCorrection.
+        learnFromUserCorrection({
+          merchant: merchant || payload.description,
+          sender,
+          categoryId: payload.categoryId,
+          walletId: accountId,
+          categoryName: categoriesMap[payload.categoryId]?.name,
+          source: "learned",
+        }).catch(() => {});
         const amt = parseMoneyInput(payload.amount);
         if (payload.type === "expense" && amt > 0) {
           recordCapturePattern({
@@ -318,28 +370,38 @@ export function useVoiceVerifyScreen() {
         })
         .join("\n");
 
+      const singleDate = parseTransactionDate(
+        source === "ocr" ? now : (summary?.date || parsedTransactions[0]?.date || now),
+        undefined,
+        now,
+      );
       await dispatch(
         addTransaction({
-          amount: singleAmount.toString(),
+          amount: formatMoneyInput(singleAmount),
           type: txType,
           description: merchant,
-          date: parseTransactionDate(
-            source === "ocr" ? now : (summary?.date || parsedTransactions[0]?.date || now),
-            undefined,
-            now,
-          ),
+          date: singleDate,
           categoryId: firstCatId,
+          ...(parsedTransactions[0]?.accountId
+            ? { accountId: parsedTransactions[0].accountId }
+            : {}),
           note: `Receipt items (${parsedTransactions.length}):\n${itemsListNote}`,
-        })
+        } as any)
       ).unwrap();
 
-      const firstCatName = (categoriesMap[firstCatId]?.name || "").trim().toLowerCase();
-      if (merchant && merchant.toLowerCase() !== firstCatName) {
-        learnFromUserCorrection({
-          merchant,
+      learnFromUserCorrection({
+        merchant: summary?.merchant || parsedTransactions[0]?.entityName || merchant,
+        sender: parsedTransactions[0]?.sender,
+        categoryId: firstCatId,
+        walletId: parsedTransactions[0]?.accountId,
+        categoryName: categoriesMap[firstCatId]?.name,
+        source: "learned",
+      }).catch(() => {});
+      if (txType === "expense") {
+        recordCapturePattern({
           categoryId: firstCatId,
-          walletId: "default_cash",
-          source: "learned",
+          amount: singleAmount,
+          date: singleDate,
         }).catch(() => {});
       }
 
@@ -467,7 +529,28 @@ export function useVoiceVerifyScreen() {
 
         if (newParsed && newParsed.length > 0) {
           geminiSucceeded = usesGeminiQuota;
-          setParsedTransactions(newParsed);
+          const ruledParsed = await Promise.all(
+            newParsed.map(async (tx) => {
+              try {
+                const decision = await resolveWithLearnedRules({
+                  description: tx.entityName || tx.description,
+                  sender: tx.sender,
+                  isForeignCurrency: tx.isForeignCurrency,
+                  parsedCategoryId: tx.categoryId,
+                  parsedWalletId: tx.accountId,
+                  fromAiOnly: true,
+                  type: tx.type,
+                  toAccountId: tx.toAccountId,
+                });
+                return decision.tier === "high" && decision.categoryId
+                  ? { ...tx, categoryId: decision.categoryId, accountId: decision.walletId || tx.accountId }
+                  : tx;
+              } catch {
+                return tx;
+              }
+            }),
+          );
+          setParsedTransactions(ruledParsed);
           setIsAiParsed(true);
           showSuccess(`AI extracted ${newParsed.length} transaction${newParsed.length !== 1 ? "s" : ""}!`);
         } else {

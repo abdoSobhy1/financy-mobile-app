@@ -3,6 +3,7 @@ package com.sobhy.financy
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.Promise
@@ -26,7 +27,11 @@ object WidgetPrefsStore {
   const val KEY_LAST_LOG_FINGERPRINT = "last_log_fingerprint"
   const val KEY_LAST_LOG_AT = "last_log_at"
   const val KEY_PENDING_LOG_QUEUE = "pending_log_queue"
-  private const val MAX_PENDING_QUEUE = 20
+  const val KEY_WIDGET_MESSAGE = "widget_message"
+  const val KEY_WIDGET_MESSAGE_EXPIRES_AT = "widget_message_expires_at"
+  // 0.3: raised from 20 — trimming silently destroyed the oldest unlogged
+  // expenses. Entries are tiny; 200 is still bounded.
+  private const val MAX_PENDING_QUEUE = 200
 
   val QUEUE_LOCK = Any()
 
@@ -48,6 +53,12 @@ object WidgetPrefsStore {
       arr.put(entry)
       val trimmed = JSONArray()
       val start = maxOf(0, arr.length() - MAX_PENDING_QUEUE)
+      if (start > 0) {
+        Log.w(
+          "FinancyWidget",
+          "Pending widget queue full: dropping $start oldest unlogged entries"
+        )
+      }
       for (i in start until arr.length()) {
         trimmed.put(arr.get(i))
       }
@@ -62,18 +73,35 @@ object WidgetPrefsStore {
   }
 
   fun removePendingLog(context: Context, idempotencyKey: String) {
-    if (idempotencyKey.isBlank()) return
     synchronized(QUEUE_LOCK) {
       val p = prefs(context)
       val arr = readPendingQueueLocked(p)
       val next = JSONArray()
+      // 0.3: a blank key acks ONE keyless legacy entry (entries written
+      // before idempotency keys existed), so they drain exactly once
+      // instead of re-logging on every drain.
+      var removedKeyless = false
       for (i in 0 until arr.length()) {
         val item = arr.optJSONObject(i) ?: continue
-        if (item.optString("idempotencyKey") != idempotencyKey) {
+        val itemKey = item.optString("idempotencyKey")
+        if (idempotencyKey.isBlank()) {
+          if (itemKey.isBlank() && !removedKeyless) {
+            removedKeyless = true
+            continue
+          }
+          next.put(item)
+        } else if (itemKey != idempotencyKey) {
           next.put(item)
         }
       }
       p.edit().putString(KEY_PENDING_LOG_QUEUE, next.toString()).commit()
+    }
+  }
+
+  /** B7: wipe every widget pref (snapshot, selection, undo, pending queue). */
+  fun clearAll(context: Context) {
+    synchronized(QUEUE_LOCK) {
+      prefs(context).edit().clear().commit()
     }
   }
 
@@ -156,6 +184,32 @@ class WidgetBridgeModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
+  /**
+   * Shows a transient feedback message on the widget (e.g. no Cash wallet),
+   * so a tap is never a silent no-op.
+   */
+  @ReactMethod
+  fun showWidgetMessage(message: String, snapshotJson: String, promise: Promise) {
+    try {
+      WidgetPrefsStore.prefs(reactContext)
+        .edit()
+        .putString(WidgetPrefsStore.KEY_SNAPSHOT_JSON, snapshotJson)
+        .putString(WidgetPrefsStore.KEY_WIDGET_MESSAGE, message)
+        .putLong(
+          WidgetPrefsStore.KEY_WIDGET_MESSAGE_EXPIRES_AT,
+          System.currentTimeMillis() + 6_000L
+        )
+        .apply()
+      FinancyCashWidgetProvider.updateAllWidgets(reactContext)
+      mainHandler.postDelayed({
+        FinancyCashWidgetProvider.updateAllWidgets(reactContext)
+      }, 6_200L)
+      promise.resolve(true)
+    } catch (e: Exception) {
+      promise.reject("ERR_WIDGET_MESSAGE", e)
+    }
+  }
+
   @ReactMethod
   fun clearWidgetConfirmation(snapshotJson: String, promise: Promise) {
     try {
@@ -190,6 +244,23 @@ class WidgetBridgeModule(private val reactContext: ReactApplicationContext) :
   /**
    * Atomically removes a single persisted quick-log from the durable pending queue by idempotencyKey.
    */
+  /**
+   * B7: sign-out / account switch — clears snapshot, selection, undo state,
+   * and the pending quick-log queue so no balances or unlogged amounts from
+   * the outgoing user survive on the home screen or drain into the next user.
+   */
+  @ReactMethod
+  fun clearWidgetState(promise: Promise) {
+    try {
+      clearUndoRunnable?.let { mainHandler.removeCallbacks(it) }
+      WidgetPrefsStore.clearAll(reactContext)
+      FinancyCashWidgetProvider.updateAllWidgets(reactContext)
+      promise.resolve(true)
+    } catch (e: Exception) {
+      promise.reject("ERR_WIDGET_CLEAR_STATE", e)
+    }
+  }
+
   @ReactMethod
   fun acknowledgePendingWidgetLog(idempotencyKey: String, promise: Promise) {
     try {

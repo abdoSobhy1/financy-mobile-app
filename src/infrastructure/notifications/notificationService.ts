@@ -4,6 +4,7 @@ import { addDays, endOfDay, startOfDay, subDays } from "date-fns";
 import {
   applyCleanDay,
   applyDismissal,
+  buildTomorrowNudgeParams,
   applyNudgeAction,
   applyTransactionLoggedFeedback,
   computeMaxSchedulableNudges,
@@ -20,6 +21,7 @@ import {
   saveNudgeRuntimeState,
   saveSmartNudgeSettings,
   selectTemplateWithoutRepeat,
+  shouldReplanToday,
   SmartNudgeSettings,
 } from "./nudgeEngine";
 import { NudgeIntent, renderNudgeTemplate } from "./nudgeMessages";
@@ -39,6 +41,11 @@ export const NUDGE_ACTION_QUICK_CASH = "NUDGE_QUICK_CASH";
 export const NUDGE_ACTION_VOICE = "NUDGE_VOICE";
 export const NUDGE_ACTION_CLEAN_DAY = "NUDGE_CLEAN_DAY";
 export const NUDGE_ACTION_SNOOZE = "NUDGE_SNOOZE";
+/** Dismissal identifiers delivered when customDismissAction is enabled. */
+export const NUDGE_DISMISS_ACTION_IDS = new Set([
+  "com.apple.UNNotificationDismissActionIdentifier",
+  "expo.modules.notifications.actions.DISMISS",
+]);
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -174,7 +181,7 @@ class NotificationService {
             buttonTitle: "Snooze 2h",
             options: { opensAppToForeground: false },
           },
-        ]);
+        ], { customDismissAction: true });
       }
     } catch (err) {
       console.warn("[NotificationService] Could not register action category:", err);
@@ -196,7 +203,7 @@ class NotificationService {
     if (updates.lockScreenDetail !== undefined) {
       await this.ensureNudgeChannel();
     }
-    await this.replanSmartNudges();
+    await this.replanSmartNudges(new Date(), { force: true });
     return { ...this.smartSettings };
   }
 
@@ -246,6 +253,15 @@ class NotificationService {
       lockScreenDetail: current.lockScreenDetail,
       enabled: current.enabled,
     };
+  }
+
+  async hasNotificationPermission(): Promise<boolean> {
+    try {
+      const { status, granted } = (await Notifications.getPermissionsAsync()) as any;
+      return status === "granted" || Boolean(granted);
+    } catch {
+      return false;
+    }
   }
 
   async requestPermissions(): Promise<boolean> {
@@ -439,17 +455,26 @@ class NotificationService {
    * records template/cooldown usage once a previously scheduled nudge has actually fired
    * (so reopening the app never burns 14-day templates or 2-20 day trigger cooldowns).
    */
-  async replanSmartNudges(now: Date = new Date()): Promise<PlannedNudge[]> {
+  async replanSmartNudges(
+    now: Date = new Date(),
+    options?: { force?: boolean },
+  ): Promise<PlannedNudge[]> {
     if (this.replanInFlight) {
       return this.replanInFlight;
     }
-    this.replanInFlight = this._replanSmartNudgesInternal(now).finally(() => {
+    this.replanInFlight = this._replanSmartNudgesInternal(
+      now,
+      Boolean(options?.force),
+    ).finally(() => {
       this.replanInFlight = null;
     });
     return this.replanInFlight;
   }
 
-  private async _replanSmartNudgesInternal(now: Date): Promise<PlannedNudge[]> {
+  private async _replanSmartNudgesInternal(
+    now: Date,
+    force: boolean,
+  ): Promise<PlannedNudge[]> {
     try {
       const permissions = await Notifications.getPermissionsAsync();
       if (permissions.status !== "granted" && !(permissions as any).granted) {
@@ -470,6 +495,16 @@ class NotificationService {
         ) <= 0
       ) {
         return [];
+      }
+
+      // Once-per-day discipline: foreground resumes and widget refreshes
+      // (non-forced) do not churn the schedule. Forced replans come from
+      // transaction logging, settings changes, clean day/dismissal, boot.
+      if (!force) {
+        const gateState = await loadNudgeRuntimeState();
+        if (!shouldReplanToday(gateState, now, false)) {
+          return [];
+        }
       }
 
       const [loadedState, signals] = await Promise.all([
@@ -567,13 +602,13 @@ class NotificationService {
         signals: {
           ...signals,
           logsToday: 0,
+          daysSinceLastLog: signals.daysSinceLastLog + 1,
           isHighSpendDay: false,
           isWeeklyReviewDay: tomorrow.getDay() === this.smartSettings.weeklyReviewWeekday,
-          params: {
-            ...signals.params,
-            today: "0",
-          },
+          // No stale numbers tomorrow: amounts blanked, day counts recomputed.
+          params: buildTomorrowNudgeParams(signals.params),
         },
+        detailLevelOverride: "minimal",
       });
 
       const allPlanned = [...todayPlan.planned, ...tomorrowPlan.planned];
@@ -581,22 +616,42 @@ class NotificationService {
         await this.schedulePlannedNudge(nudge);
       }
 
+      // Preserve a still-pending snooze in the meta so it counts as shown
+      // on its scheduled date when it fires.
+      const preservedSnoozeMeta = (() => {
+        try {
+          const prev = pendingMetaRaw ? JSON.parse(pendingMetaRaw) : [];
+          return (Array.isArray(prev) ? prev : []).filter(
+            (item: any) =>
+              item &&
+              typeof item.identifier === "string" &&
+              item.identifier.startsWith("smart-nudge-snooze-") &&
+              typeof item.scheduledAtMs === "number" &&
+              item.scheduledAtMs > nowMs,
+          );
+        } catch {
+          return [];
+        }
+      })();
       await AsyncStorage.setItem(
         "@financy_pending_nudge_meta_v1",
-        JSON.stringify(
-          allPlanned.map((p) => ({
+        JSON.stringify([
+          ...allPlanned.map((p) => ({
             identifier: p.identifier,
             templateId: p.templateId,
             intent: p.intent,
             trigger: p.trigger,
             scheduledAtMs: p.scheduledAt.getTime(),
           })),
-        ),
+          ...preservedSnoozeMeta,
+        ]),
       ).catch(() => {});
 
       if (todayPlan.planned.length > 0) {
         state.lastScheduledMinutes = todayPlan.planned.map((p) => p.minuteOfDay);
       }
+      state.lastReplanDateKey = todayKey;
+      state.lastTimezoneOffsetMinutes = now.getTimezoneOffset();
       await saveNudgeRuntimeState(state);
       return allPlanned;
     } catch (error) {
@@ -711,14 +766,53 @@ class NotificationService {
       state = applyCleanDay(state, now, nudgeId);
       await saveNudgeRuntimeState(state);
       await this.cancelScheduledSmartNudges({ includeSnooze: true });
-      await this.replanSmartNudges(now);
+      await this.replanSmartNudges(now, { force: true });
       return { route: null, cleanDay: true };
     }
 
     if (actionIdentifier === NUDGE_ACTION_SNOOZE) {
       const settings = await loadSmartNudgeSettings();
-      const snooze = computeSnoozeSchedule(now, settings, state);
-      state = applyNudgeAction(state, "snooze", now, nudgeId);
+      // Count pending nudges scheduled on the snooze's target date so the
+      // snooze cannot push the day over maxPerDay.
+      const targetKey = getLocalDateKey(new Date(now.getTime() + 2 * 60 * 60 * 1000));
+      let pendingOnScheduledDay = 0;
+      try {
+        if (typeof Notifications.getAllScheduledNotificationsAsync === "function") {
+          const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+          for (const item of scheduled) {
+            const id = item.identifier || "";
+            if (!id.startsWith("smart-nudge-") || id.startsWith("smart-nudge-test-")) continue;
+            const trigger: any = (item as any).trigger;
+            const triggerMs =
+              typeof trigger?.date === "number"
+                ? trigger.date
+                : trigger?.date instanceof Date
+                  ? trigger.date.getTime()
+                  : typeof trigger?.value === "number"
+                    ? trigger.value
+                    : NaN;
+            const scheduledKey = Number.isFinite(triggerMs)
+              ? getLocalDateKey(new Date(triggerMs))
+              : id.startsWith(`smart-nudge-${targetKey}-`) ||
+                  id === `smart-nudge-snooze-${targetKey}`
+                ? targetKey
+                : null;
+            if (scheduledKey === targetKey) pendingOnScheduledDay += 1;
+          }
+        }
+      } catch {
+        // Non-fatal in mock environments; shown-count cap still applies.
+      }
+      const snooze = computeSnoozeSchedule(now, settings, state, {
+        pendingOnScheduledDay,
+      });
+      state = applyNudgeAction(
+        state,
+        "snooze",
+        now,
+        nudgeId,
+        snooze.allowed ? snooze.scheduledAt : null,
+      );
       await saveNudgeRuntimeState(state);
       if (snooze.allowed && snooze.scheduledAt) {
         const signals = await this.buildLiveNudgeSignals(now);
@@ -736,8 +830,9 @@ class NotificationService {
           signals.params,
         );
         const rendered = renderNudgeTemplate(template, signals.params, settings.lockScreenDetail);
+        const snoozeIdentifier = `smart-nudge-snooze-${getLocalDateKey(snooze.scheduledAt)}`;
         await this.schedulePlannedNudge({
-          identifier: `smart-nudge-snooze-${getLocalDateKey(now)}`,
+          identifier: snoozeIdentifier,
           scheduledAt: snooze.scheduledAt,
           minuteOfDay: snooze.scheduledAt.getHours() * 60 + snooze.scheduledAt.getMinutes(),
           intent: template.intent,
@@ -746,6 +841,24 @@ class NotificationService {
           title: rendered.title,
           body: rendered.body,
         });
+        // Record in pending meta so the snooze counts as shown on its
+        // scheduled date when a later replan reconciles fired nudges.
+        try {
+          const raw = await AsyncStorage.getItem("@financy_pending_nudge_meta_v1");
+          const prev = raw ? JSON.parse(raw) : [];
+          const next = (Array.isArray(prev) ? prev : []).filter(
+            (item: any) => item?.identifier !== snoozeIdentifier,
+          );
+          next.push({
+            identifier: snoozeIdentifier,
+            templateId: template.id,
+            intent: template.intent,
+            scheduledAtMs: snooze.scheduledAt.getTime(),
+          });
+          await AsyncStorage.setItem("@financy_pending_nudge_meta_v1", JSON.stringify(next));
+        } catch {
+          // Non-fatal
+        }
         return { route: null, snoozed: true };
       }
       return { route: null, snoozed: false };
@@ -768,10 +881,11 @@ class NotificationService {
       return { route: "quick_add" };
     }
 
-    // Dismissed
+    // Dismissed (customDismissAction identifier, or any unknown action:
+    // the dismissal signal feeding the 3-dismissal pause is never dropped)
     state = applyDismissal(state, now.getTime(), nudgeId);
     await saveNudgeRuntimeState(state);
-    await this.replanSmartNudges(now);
+    await this.replanSmartNudges(now, { force: true });
     return { route: null };
   }
 
@@ -783,7 +897,7 @@ class NotificationService {
       if (this.replanTimer) clearTimeout(this.replanTimer);
       this.replanTimer = setTimeout(() => {
         this.replanTimer = null;
-        this.replanSmartNudges().catch(() => {});
+        this.replanSmartNudges(new Date(), { force: true }).catch(() => {});
       }, 500);
       (this.replanTimer as any)?.unref?.();
     } catch {

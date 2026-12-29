@@ -35,6 +35,10 @@ export class AuthService {
   private static readonly GUEST_DATA_PENDING_KEY = AUTH_GUEST_DATA_PENDING_KEY;
   // True while signOut() is running, so the auth listener can't resurrect the stored session
   private signingOut = false;
+  // B7: guest data is adopted ONLY on explicit signUp intent. Set before the
+  // Firebase call so the auth listener racing signUp cannot wipe guest data,
+  // and so a plain sign-in with a stale guest flag never adopts it.
+  private pendingGuestAdoption = false;
   // Per-user leftovers that must NEVER survive sign-out or user switches
   private static readonly USER_SCOPED_KEYS = [
     "financy_user_profile_v1",
@@ -63,6 +67,22 @@ export class AuthService {
     "sms_detection_enabled",
     "@financy_smart_nudges_runtime_v1",
     "@financy_smart_nudges_settings_v1",
+    // B7: exact keys used by nudgeEngine / backfill / widget / notifications
+    // (the plural smart_nudges_* spellings above never matched real keys).
+    "@financy_smart_nudge_settings_v1",
+    "@financy_smart_nudge_state_v1",
+    "@financy_pending_nudge_meta_v1",
+    "@financy_handled_notif_responses_v1",
+    "budgetAlertNotificationsSentByDay",
+    "@financy_history_learning_backfill_v1",
+    "@financy_widget_seeded_amounts_v1",
+    "@financy_ai_chat_model_v1",
+    "@financy_ai_tts_reply_cache_v1",
+    "@financy_ai_voice_sample_cache_v1",
+    "@financy_ai_voice_catalog_v2",
+    "@financy_ai_voice_catalog_checked_at_v2",
+    "@financy_ai_voice_reply_enabled_v1",
+    "@financy_gemini_daily_usage",
     "@financy_pending_cloud_restore_v1",
     "financy_categories_seeded_v1_guest",
     "financy_wallets_seeded_v1_guest",
@@ -97,6 +117,11 @@ export class AuthService {
     } catch {}
 
     try {
+      const { clearAllAiChatSessions } = require("../../analysis/services/aiChatService");
+      await clearAllAiChatSessions().catch(() => {});
+    } catch {}
+
+    try {
       const { clearUserPreferences } = require("../../settings/utils/userPreferences");
       await clearUserPreferences().catch(() => {});
     } catch {}
@@ -109,6 +134,13 @@ export class AuthService {
     try {
       const { walletService } = require("../../wallets/services/walletService");
       walletService.clearCache();
+    } catch {}
+
+    // B7: native widget snapshot/selection/pending queue hold the outgoing
+    // user's balances and unlogged amounts — clear them too.
+    try {
+      const { clearNativeWidgetState } = require("../../wallets/services/widgetDataService");
+      await clearNativeWidgetState?.().catch(() => {});
     } catch {}
 
     try {
@@ -171,7 +203,10 @@ export class AuthService {
   private saveSessionPromise: Promise<void> | null = null;
   private savingUserId: string | null = null;
 
-  private async saveSession(user: User): Promise<void> {
+  private async saveSession(
+    user: User,
+    options?: { adoptGuestData?: boolean },
+  ): Promise<void> {
     if (this.saveSessionPromise && this.savingUserId === user.uid) {
       return this.saveSessionPromise;
     }
@@ -187,7 +222,15 @@ export class AuthService {
           lastUserId === "guest";
         const isGuestUser = Boolean(user.isGuest || user.uid === "guest");
         const switchingUsers = !lastUserId || lastUserId !== user.uid;
-        const preserveGuestData = switchingUsers && hasPendingGuestData;
+        const adoptGuestData = Boolean(
+          options?.adoptGuestData || this.pendingGuestAdoption,
+        );
+        // Preserve only for guest->guest identity upgrades or explicit
+        // signUp adoption; any other account switch wipes local data.
+        const preserveGuestData =
+          switchingUsers &&
+          hasPendingGuestData &&
+          (isGuestUser || adoptGuestData);
 
         const now = Date.now();
         const sessionData: SessionData = {
@@ -285,6 +328,7 @@ export class AuthService {
     password: string,
     displayName?: string,
   ): Promise<User> {
+    this.pendingGuestAdoption = true;
     try {
       const auth = this.getAuth();
       const currentUser = auth.currentUser;
@@ -327,8 +371,8 @@ export class AuthService {
         // but this should be handled (maybe by a cloud function or subsequent sync)
       }
 
-      // Save session to AsyncStorage
-      await this.saveSession(user);
+      // Save session to AsyncStorage (explicit signUp adopts guest data)
+      await this.saveSession(user, { adoptGuestData: true });
 
       // Defaults for first-time registration are managed by UserOnboardingService.
 
@@ -336,6 +380,8 @@ export class AuthService {
     } catch (error) {
       console.error("Sign up error:", error);
       throw this.handleAuthError(error as AuthError);
+    } finally {
+      this.pendingGuestAdoption = false;
     }
   }
 

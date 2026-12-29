@@ -1,62 +1,92 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:layoutDirection="ltr"
-    android:orientation="vertical"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
     android:background="@drawable/widget_container_bg"
-    android:padding="10dp">
+    android:clipToOutline="true"
+    android:paddingStart="14dp"
+    android:paddingEnd="12dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="8dp">
 
+    <!-- Left: Glanceable today spent + Safe pill (or transient message/undo) -->
     <LinearLayout
         android:id="@+id/widget_summary_row"
-        android:layout_width="match_parent"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:orientation="horizontal"
+        android:layout_weight="1"
+        android:orientation="vertical"
         android:gravity="center_vertical"
-        android:layout_marginBottom="6dp">
+        android:layout_marginEnd="10dp">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:id="@+id/widget_today_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Today"
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="11sp"
+                android:fontFamily="sans-serif-medium"
+                android:maxLines="1" />
+
+            <TextView
+                android:id="@+id/widget_safe_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/widget_safe_pill_bg"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
+                android:paddingTop="1dp"
+                android:paddingBottom="1dp"
+                android:text="Safe 0/d"
+                android:textColor="@color/widget_on_accent_container"
+                android:textSize="10sp"
+                android:fontFamily="sans-serif-medium"
+                android:fontFeatureSettings="tnum"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:layout_marginStart="6dp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/widget_today_text"
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="Today · 0 EGP"
+            android:text="0 EGP"
             android:textColor="@color/widget_text_primary"
-            android:textSize="12sp"
+            android:textSize="19sp"
+            android:fontFamily="sans-serif-medium"
             android:textStyle="bold"
-            android:maxLines="1"
-            android:ellipsize="end" />
-
-        <TextView
-            android:id="@+id/widget_safe_text"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/widget_safe_pill_bg"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
-            android:paddingTop="2dp"
-            android:paddingBottom="2dp"
-            android:text="Safe 0"
-            android:textColor="@color/widget_safe_accent"
-            android:textSize="11sp"
-            android:textStyle="bold"
+            android:fontFeatureSettings="tnum"
+            android:includeFontPadding="false"
             android:maxLines="1"
             android:ellipsize="end"
-            android:layout_marginStart="6dp" />
+            android:layout_marginTop="2dp" />
     </LinearLayout>
 
     <LinearLayout
         android:id="@+id/widget_undo_row"
-        android:layout_width="match_parent"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_weight="1"
         android:orientation="horizontal"
         android:gravity="center_vertical"
         android:background="@drawable/widget_undo_bg"
         android:paddingStart="10dp"
         android:paddingEnd="6dp"
-        android:paddingTop="3dp"
-        android:paddingBottom="3dp"
-        android:layout_marginBottom="6dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp"
+        android:layout_marginEnd="8dp"
         android:visibility="gone">
 
         <TextView
@@ -64,101 +94,62 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Logged ✓"
+            android:text="Logged"
             android:textColor="@color/widget_undo_text"
             android:textSize="11sp"
-            android:textStyle="bold"
+            android:fontFamily="sans-serif-medium"
             android:maxLines="1"
             android:ellipsize="end" />
 
         <TextView
             android:id="@+id/widget_undo_btn"
             android:layout_width="wrap_content"
-            android:layout_height="26dp"
+            android:layout_height="24dp"
             android:gravity="center"
             android:background="@drawable/widget_undo_btn_bg"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
             android:text="Undo"
             android:contentDescription="Undo last logged expense"
             android:textColor="@color/widget_undo_btn_text"
-            android:textSize="11sp"
+            android:textSize="10sp"
+            android:fontFamily="sans-serif-medium"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:orientation="horizontal"
-        android:gravity="center_vertical">
+    <!-- Right: Crisp Material You Voice + Quick Add action pills -->
+    <FrameLayout
+        android:id="@+id/widget_voice_btn"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:background="@drawable/widget_pill_action_bg"
+        android:contentDescription="Log expense by voice"
+        android:layout_marginEnd="8dp">
 
-        <TextView
-            android:id="@+id/widget_amt_1"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:background="@drawable/widget_chip_bg"
-            android:text="20"
-            android:contentDescription="Quick log 20"
-            android:textColor="@color/widget_text_primary"
-            android:textSize="13sp"
-            android:textStyle="bold"
-            android:layout_marginEnd="5dp" />
+        <ImageView
+            android:id="@+id/widget_voice_icon"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:layout_gravity="center"
+            android:src="@drawable/ic_widget_mic"
+            android:tint="@color/widget_on_accent_container"
+            android:importantForAccessibility="no" />
+    </FrameLayout>
 
-        <TextView
-            android:id="@+id/widget_amt_2"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:background="@drawable/widget_chip_bg"
-            android:text="50"
-            android:contentDescription="Quick log 50"
-            android:textColor="@color/widget_text_primary"
-            android:textSize="13sp"
-            android:textStyle="bold"
-            android:layout_marginEnd="5dp" />
+    <FrameLayout
+        android:id="@+id/widget_quick_add_btn"
+        android:layout_width="44dp"
+        android:layout_height="40dp"
+        android:background="@drawable/widget_pill_accent_bg"
+        android:contentDescription="Add expense">
 
-        <TextView
-            android:id="@+id/widget_amt_3"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:background="@drawable/widget_chip_bg"
-            android:text="100"
-            android:contentDescription="Quick log 100"
-            android:textColor="@color/widget_text_primary"
-            android:textSize="13sp"
-            android:textStyle="bold"
-            android:layout_marginEnd="5dp" />
-
-        <TextView
-            android:id="@+id/widget_amt_other"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="0.9"
-            android:gravity="center"
-            android:background="@drawable/widget_pill_accent_bg"
-            android:text="+"
-            android:contentDescription="Quick add expense"
-            android:textColor="@color/widget_selected_text"
-            android:textSize="16sp"
-            android:textStyle="bold"
-            android:layout_marginEnd="5dp" />
-
-        <TextView
-            android:id="@+id/widget_voice_btn"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="0.9"
-            android:gravity="center"
-            android:background="@drawable/widget_pill_action_bg"
-            android:text="🎤"
-            android:contentDescription="Log expense by voice"
-            android:textColor="@color/widget_text_primary"
-            android:textSize="14sp" />
-    </LinearLayout>
+        <ImageView
+            android:id="@+id/widget_add_icon"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_gravity="center"
+            android:src="@drawable/ic_widget_add"
+            android:tint="@color/widget_on_accent_primary"
+            android:importantForAccessibility="no" />
+    </FrameLayout>
 </LinearLayout>

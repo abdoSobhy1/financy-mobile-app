@@ -6,7 +6,8 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Platform } from "react-native";
+import { NativeModules, Platform } from "react-native";
+import { isLiveVoiceSupportedFor } from "../services/liveVoiceSupport";
 import type { LiveVoiceStatus, LiveTranscriptTurn } from "../services/aiLiveVoiceService";
 import type { AiAnalysisLanguage } from "../services/aiAnalysisService";
 import type { AnalysisPeriodFilter } from "../model/financialContextBuilder";
@@ -87,7 +88,8 @@ export const DeferredLiveVoiceProvider: React.FC<{ children: React.ReactNode }> 
 
   const stubValue = useMemo<LiveVoiceContextValue>(
     () => ({
-      isSupported: Platform.OS === "android" || Platform.OS === "ios",
+      // Reflect reality before the controller loads: Android + native module only.
+      isSupported: isLiveVoiceSupportedFor(Platform.OS, NativeModules.VoicePlayerModule),
       isActive: false,
       isMinimized: false,
       status: "idle",

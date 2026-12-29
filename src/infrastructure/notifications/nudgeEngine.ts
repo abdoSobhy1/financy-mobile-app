@@ -97,6 +97,10 @@ export interface NudgeRuntimeState {
   shouldAskFewerInApp: boolean;
   /** Per-day accounting of already-fired nudges so replans never exceed the daily cap */
   shownTodayByDate?: Record<string, ShownTodayRecord>;
+  /** Local date key of the last full replan (once-per-day discipline) */
+  lastReplanDateKey?: string | null;
+  /** UTC offset (minutes, Date.getTimezoneOffset) at last replan; a change forces a replan */
+  lastTimezoneOffsetMinutes?: number | null;
   /** Rolling feedback history (max 120 entries) */
   history: NudgeHistoryEntry[];
   /** Lifetime simple stats */
@@ -118,6 +122,8 @@ export const DEFAULT_NUDGE_STATE: NudgeRuntimeState = {
   pausedUntilMs: 0,
   shouldAskFewerInApp: false,
   shownTodayByDate: {},
+  lastReplanDateKey: null,
+  lastTimezoneOffsetMinutes: null,
   history: [],
   stats: { sent: 0, actedOn: 0, cleanDays: 0 },
 };
@@ -480,6 +486,8 @@ export function planNudgesForDay(input: {
   signals: NudgeContextSignals;
   rng?: () => number;
   pendingSnoozeCount?: number;
+  /** Force minimal copy (tomorrow/horizon days whose numbers would be stale). */
+  detailLevelOverride?: LockScreenDetailLevel;
 }): {
   planned: PlannedNudge[];
   suppressedReason?: string;
@@ -672,14 +680,16 @@ export function planNudgesForDay(input: {
       rng,
       usedTemplateIds,
       assignment.trigger,
-      signals.params,
+      // Minimal copy carries no amounts, so blanked horizon params must not
+      // filter out every template; full copy still requires real numbers.
+      input.detailLevelOverride === "minimal" ? undefined : signals.params,
     );
     usedTemplateIds.add(template.id);
 
     const rendered = renderNudgeTemplate(
       template,
       signals.params,
-      settings.lockScreenDetail,
+      input.detailLevelOverride ?? settings.lockScreenDetail,
     );
 
     const scheduledAt = new Date(
@@ -709,21 +719,83 @@ export function planNudgesForDay(input: {
 }
 
 /**
- * Computes a +2h snooze target respecting once-per-day cap and quiet hours.
+ * Replan discipline: a full replan runs at most once per local day unless
+ * forced (transaction logged, settings changed, clean day, dismissal, boot)
+ * or the timezone offset changed since the last replan. Foreground resumes
+ * and widget refreshes must not churn the schedule.
+ */
+export function shouldReplanToday(
+  state: NudgeRuntimeState,
+  now: Date,
+  force: boolean,
+): boolean {
+  if (force) return true;
+  if (state.lastReplanDateKey !== getLocalDateKey(now)) return true;
+  if (
+    state.lastTimezoneOffsetMinutes !== null &&
+    state.lastTimezoneOffsetMinutes !== undefined &&
+    state.lastTimezoneOffsetMinutes !== now.getTimezoneOffset()
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Params for a nudge scheduled tomorrow: amounts that would be stale by
+ * then are blanked (tomorrow renders minimal copy), day counts are
+ * recomputed for tomorrow. Never reuse today's numbers as tomorrow's.
+ */
+export function buildTomorrowNudgeParams(
+  params: NudgeTemplateParams,
+): NudgeTemplateParams {
+  const daysLeft = Number.parseInt(params.daysLeft ?? params.days, 10);
+  const silentDays = Number.parseInt(params.silentDays ?? params.days, 10);
+  const tomorrowDaysLeft = Number.isFinite(daysLeft)
+    ? String(Math.max(0, daysLeft - 1))
+    : "";
+  return {
+    today: "0",
+    safe: "",
+    cash: "",
+    cycle: "",
+    diff: "",
+    top: "",
+    days: tomorrowDaysLeft,
+    daysLeft: tomorrowDaysLeft,
+    silentDays: Number.isFinite(silentDays) ? String(silentDays + 1) : "",
+    currency: params.currency,
+  };
+}
+
+/**
+ * Computes a +2h snooze target respecting the once-per-day snooze, quiet
+ * hours, and the daily cap: shown + pending nudges on the *scheduled* date
+ * plus this snooze must not exceed maxPerDay.
  */
 export function computeSnoozeSchedule(
   now: Date,
   settings: SmartNudgeSettings,
   state: NudgeRuntimeState,
+  counts?: { shownOnScheduledDay?: number; pendingOnScheduledDay?: number },
 ): { allowed: boolean; scheduledAt?: Date; reason?: string } {
-  const todayKey = getLocalDateKey(now);
-  if (state.snoozedDateKey === todayKey) {
+  const target = new Date(now.getTime() + 2 * 60 * 60 * 1000);
+  const targetKey = getLocalDateKey(target);
+  if (state.snoozedDateKey === targetKey || state.snoozedDateKey === getLocalDateKey(now)) {
     return { allowed: false, reason: "snooze_already_used_today" };
   }
-  const target = new Date(now.getTime() + 2 * 60 * 60 * 1000);
   const targetMin = target.getHours() * 60 + target.getMinutes();
   if (isMinuteInQuietHours(targetMin, settings.quietStartHour, settings.quietEndHour)) {
     return { allowed: false, reason: "snooze_falls_in_quiet_hours" };
+  }
+  const cap = Math.max(0, Math.min(MAX_DAILY_NUDGE_CAP, settings.maxPerDay));
+  const shown =
+    counts?.shownOnScheduledDay ??
+    state.shownTodayByDate?.[targetKey]?.identifiers?.length ??
+    0;
+  const pending = Math.max(0, counts?.pendingOnScheduledDay ?? 0);
+  if (shown + pending >= cap) {
+    return { allowed: false, reason: "daily_cap_reached" };
   }
   return { allowed: true, scheduledAt: target };
 }
@@ -813,13 +885,19 @@ export function applyNudgeAction(
   action: Exclude<NudgeActionTaken, "dismissed" | "clean_day">,
   now: Date,
   entryId?: string,
+  snoozeScheduledAt?: Date | null,
 ): NudgeRuntimeState {
   const nextHistory = state.history.map((h) =>
     entryId && h.id === entryId ? { ...h, action } : h,
   );
   return {
     ...state,
-    snoozedDateKey: action === "snooze" ? getLocalDateKey(now) : state.snoozedDateKey,
+    // Count the snooze against its scheduled date, not the tap date; a
+    // denied snooze (null) does not burn the once-per-day allowance.
+    snoozedDateKey:
+      action === "snooze" && snoozeScheduledAt !== null
+        ? getLocalDateKey(snoozeScheduledAt ?? now)
+        : state.snoozedDateKey,
     consecutiveDismissals: 0,
     history: nextHistory,
     stats: {

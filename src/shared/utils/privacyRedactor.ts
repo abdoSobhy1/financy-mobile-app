@@ -21,7 +21,7 @@ export function redactFinancialText(raw: string): string {
   // 1. Redact post-transaction / available balances (Arabic & English, with or without colon)
   text = text.replace(
     new RegExp(
-      `(?:الرصيد\\s*(?:المتاح|الحالي)?|المتاح|رصيدك(?:\\s*الحالي)?|رصيد\\s*الحساب|available\\s*balance|avail\\.?\\s*bal\\.?|remaining\\s*balance|current\\s*balance|bal(?:ance)?)\\s*[:\\-]?\\s*[\\d٠-٩.,٫٬،]+\\s*${CURRENCY_SUFFIX}?`,
+      `(?:الرصيد\\s*(?:المتاح|الحالي)?|المتاح|رصيدك(?:\\s*الحالي)?|رصيد\\s*الحساب|رصيد|available\\s*balance|avail\\.?\\s*bal\\.?|remaining\\s*balance|current\\s*balance|bal(?:ance)?)\\s*[:\\-]?\\s*[\\d٠-٩.,٫٬،]+\\s*${CURRENCY_SUFFIX}?`,
       "gi",
     ),
     "[REDACTED_BALANCE]",
@@ -50,18 +50,47 @@ export function redactFinancialText(raw: string): string {
   text = text.replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]*)?\b/g, "[REDACTED_TOKEN]");
 
   // 6. Redact remaining digit sequences of length >= 4 (Western or Arabic-Indic)
-  //    EXCEPT legitimate transaction amounts explicitly paired with a currency marker
-  //    (e.g., "1500.00 EGP", "بمبلغ 2500 جم") so opt-in SMS/OCR parsing still sees >= 1000 amounts.
+  //    EXCEPT plausible transaction amounts, which the AI parser needs:
+  //    - amounts explicitly paired with a currency marker ("1500.00 EGP")
+  //    - amounts next to a transaction verb/marker with no currency word
+  //      ("دفعت 1500", "paid 2500 for rent", "بمبلغ 1750") — voice transcripts
+  //      rarely include the currency, and stripping these lost the amount.
+  //    Card fragments, balances, references, IBANs, and OTPs were already
+  //    redacted above; bare digit runs with no transaction context (codes,
+  //    account fragments) still redact, as do runs of 8+ digits anywhere.
+  const preservedAmounts: string[] = [];
+  const preserve = (value: string) => {
+    const idx = preservedAmounts.length;
+    preservedAmounts.push(value);
+    return `__FINANCY_AMT_${idx}__`;
+  };
+
   const amountWithCurrency = new RegExp(
-    `([\\d٠-٩۰-۹]{4,}(?:[.,][\\d٠-٩۰-۹]{1,2})?)(\\s*${CURRENCY_SUFFIX}\\b|\\s*(?:جم|جنيه|جنية))`,
+    `(?<![\\d٠-٩۰-۹])([\\d٠-٩۰-۹]{4,7}(?:[.,][\\d٠-٩۰-۹]{1,2})?)(?![\\d٠-٩۰-۹])(\\s*${CURRENCY_SUFFIX}\\b|\\s*(?:جم|جنيه|جنية))`,
     "gi",
   );
-  const preservedAmounts: string[] = [];
-  text = text.replace(amountWithCurrency, (_full, num, cur) => {
-    const idx = preservedAmounts.length;
-    preservedAmounts.push(`${num}${cur}`);
-    return `__FINANCY_AMT_${idx}__`;
-  });
+  text = text.replace(amountWithCurrency, (_full, num, cur) =>
+    preserve(`${num}${cur}`),
+  );
+
+  const TX_VERB =
+    "(?:دفعت|دفع|صرفت|اشتريت|خصم|تم\\s+خصم|حولت|تحويل|استلمت|قبضت|سحبت|سحب|أودعت|اودعت|إيداع|ايداع|بمبلغ|مبلغ|قيمة|paid|pay|spent|spend|bought|charged|debited|credited|received|withdrew|withdrawal|sent|transferred|amount)";
+  const amountAfterVerb = new RegExp(
+    `(${TX_VERB}\\s*[:\-]?\\s+(?:مبلغ\\s+)?)([\\d٠-٩۰-۹]{4,7}(?:[.,][\\d٠-٩۰-۹]{1,2})?)(?![\\d٠-٩۰-۹])`,
+    "gi",
+  );
+  text = text.replace(amountAfterVerb, (_full, verb, num) =>
+    `${verb}${preserve(num)}`,
+  );
+
+  // Amount directly before a merchant preposition: "1500 عند كارفور", "2500 at Carrefour"
+  const amountBeforeMerchant = new RegExp(
+    `(?<![\\d٠-٩۰-۹])([\\d٠-٩۰-۹]{4,7}(?:[.,][\\d٠-٩۰-۹]{1,2})?)(\\s+(?:عند|في|لدى|at|to|for)\\s+)`,
+    "gi",
+  );
+  text = text.replace(amountBeforeMerchant, (_full, num, prep) =>
+    `${preserve(num)}${prep}`,
+  );
 
   text = text.replace(/[\d٠-٩۰-۹]{4,}/g, "[REDACTED_NUM]");
 

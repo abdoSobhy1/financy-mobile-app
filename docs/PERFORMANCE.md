@@ -1,46 +1,81 @@
 # Financy Performance Report & Budgets
 
-All database measurements below were captured on a deterministic **10,000-transaction** SQLite fixture (`scripts/perf/seed10k.cjs`: 24 months, 8 wallets including 1 secret and 1 archived wallet, 20 categories, 4 monthly budgets).
+## Re-measured query benchmarks (2026-12-29)
 
-## Baseline vs Phase 1 vs Final (All 4 Phases)
+Deterministic **10,000-transaction** SQLite fixture (`scripts/perf/seed10k.cjs`:
+24 months, 8 wallets including 1 secret and 1 archived wallet, 20 categories,
+4 monthly budgets), median of 5 runs, Node v24.22.1 on x86_64 (development
+host, not a phone).
 
-| Metric | Baseline (`6aca707`) | Phase 1 (`bbd5dad`) | Final (All 4 Phases) | Change vs Baseline | CI Budget |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Dashboard aggregate query (10k seed, median of 5) | 333.12 ms | 34.85 ms | **17.34 ms** | **-94.8% (19.2x faster)** | <= 50 ms |
-| Transaction list first page (10k seed, median of 5) | 288.04 ms | 0.44 ms | **0.35 ms** | **-99.9% (823x faster)** | <= 10 ms |
-| Analysis screen aggregates (10k seed, median of 5) | 691.72 ms | 29.94 ms | **14.80 ms** | **-97.9% (46.7x faster)** | <= 50 ms |
-| Search keystroke query (10k seed, median of 5) | 431.95 ms | 1.61 ms | **0.80 ms** | **-99.8% (540x faster)** | <= 15 ms |
-| JS bundle size (Android prod minified) | 7.25 MB (`7,604,628` B, 2,764 sources) | 6.74 MB (`7,064,685` B, 2,395 sources) | **6.86 MB** (`7,191,858` B, 2,405 sources) | **-413 KB (-5.4%)** | <= 7.25 MB |
-| Release APK size (`arm64-v8a`) | 44.53 MB (`46,691,062` B) | 39.60 MB (`41,523,218` B) | **40.17 MB** (`42,117,032` B) | **-4.36 MB (-9.8%)** | <= +5% (`43.60 MB`) |
-| Release AAB size (`arm64-v8a`) | 54.50 MB (`57,152,236` B) | **44.64 MB** (`46,812,234` B) | *Skipped on final build per user request* | **-9.86 MB (-18.1% at P1)** | <= +5% (`49.15 MB`) |
-| Cold start `am start -W` (`Pixel_Tablet` AVD API 37, median of 5) | 7,627 ms (non-zero 8,722.5 ms) | *Emulator skipped per user request* | *Measure on physical phone* | — | <= 2,500 ms (device) |
-| Cold start -> interactive Dashboard (`Pixel_Tablet` AVD API 37, median of 5) | 14,351 ms | *Emulator skipped per user request* | *Measure on physical phone* | — | <= 3,000 ms (device) |
-| List scroll jank % (10k seed, 12 swipes) | 100.00% (89/89, SwiftShader) | *Emulator skipped per user request* | *One row/tx + `React.memo` verified in unit tests* | — | <= 5% (60Hz device) |
+- "JS baseline" (`--mode=baseline`) simulates the old load-everything-into-JS path.
+- "SQL" (`--mode=sql`) is a **hand-written approximation** of the repository
+  queries in `scripts/perf/benchQueries.cjs`; it is not the exact repository
+  SQL (it omits some clauses such as the full public-wallet clause and the
+  filtered net-total). Treat the numbers as order-of-magnitude and
+  host-specific. No speedup ratios are claimed: earlier ratio claims compared
+  runs from different hosts and have been removed.
 
-> **Note on emulator runs**: Baseline runtime timings were recorded on `Pixel_Tablet` AVD (`sdk_gphone16k_x86_64`, API 37, SwiftShader software GPU). Post-change emulator runs and final AAB packaging were skipped per user instruction; final `arm64-v8a` Release APK (`scripts/perf/final-arm64.apk`, `40.17 MB`) was built cleanly and verified against the `+5%` size budget (`+1.43%` vs Phase 1 baseline, `-9.8%` vs pre-overhaul baseline).
+| Metric (10k seed, median of 5) | JS baseline | SQL approximation | CI budget |
+| --- | ---: | ---: | ---: |
+| Dashboard aggregates | 65.35 ms | 10.35 ms | <= 50 ms |
+| Transaction list first page | 75.54 ms | 0.35 ms | <= 10 ms |
+| Analysis aggregates | 78.23 ms | 16.36 ms | <= 50 ms |
+| Search keystroke | 72.67 ms | 0.89 ms | <= 15 ms |
 
-## Proof of Zero Full-Table Transaction Loads in Startup & Tab-Switch Paths
+## Not re-measured in this pass (no current claim)
 
-Grepping startup and primary tab hooks for `getAllTransactions` or `fetchTransactions(` returns **0 matches**:
-- `src/app/bootstrap/useAppBootstrap.ts`: runs `dbManager.init()` + settings/categories/budgets/wallets + `fetchDashboardAggregates` only before hiding splash; defers fonts, Firebase, sync, notifications, widget sync, and SMS check to `InteractionManager.runAfterInteractions`.
-- `src/features/dashboard/hooks/useDashboardScreen.ts`: consumes SQL aggregates (`getDashboardAggregates`) with 30s staleness guard + write invalidation (`dataVersion`).
-- `src/features/transactions/hooks/useTransactionListScreen.ts`: keyset-paginated SQL (`LIMIT 50`) + 200ms debounced SQL `LIKE` search + one row per transaction with memoized `TransactionRowItem`.
-- `src/features/analysis/hooks/useAnalysisData.ts`: SQL `GROUP BY` category/month aggregates (`getAnalysisAggregates`), zero `parseISO`-per-row loops.
+JS bundle size, release APK/AAB size, cold start, and list scroll jank were
+not re-measured on 2026-12-29 (no Android build or device run in this pass),
+so this document makes no current claim for them. Historical baseline
+measurements live in `scripts/perf/BASELINE.md` and describe that older
+commit/host only. The APK/AAB `<= +5%` size budget is still enforced in CI
+against `scripts/perf/budgets.json` when CI builds the artifacts.
 
-## Firestore Read Behavior Change
+## Startup critical path (what actually runs before splash hides)
 
-- **Before**: `syncService.ts` ran an 8-collection `setInterval` poll every 10 minutes while idle, plus `OfflineFirstSync.ts` ran a duplicate delta sync timer.
-- **After**: `syncService.ts` uses Firestore `onSnapshot` listeners with zero idle periodic polling; `OfflineFirstSync.ts` is strictly pending-outbox driven (**0 periodic idle reads**).
+- `src/app/bootstrap/useAppBootstrap.ts`: runs `dbManager.init()` +
+  settings/categories/budgets/wallets + `fetchDashboardAggregates` before
+  hiding splash; fonts, Firebase, sync, notifications, widget sync, and the
+  SMS check are deferred to `InteractionManager.runAfterInteractions`.
+  Permission prompts are not shown during bootstrap; SMS/notification
+  permission is requested from Settings with an in-app explanation first.
+- `src/features/dashboard/hooks/useDashboardScreen.ts`: consumes SQL
+  aggregates (`getDashboardAggregates`) with a 30s staleness guard + write
+  invalidation (`dataVersion`).
+- `src/features/transactions/hooks/useTransactionListScreen.ts`:
+  keyset-paginated SQL (`LIMIT 50`) + 200ms debounced SQL `LIKE` search +
+  one row per transaction with memoized `TransactionRowItem` and stable
+  press callbacks.
+- Analysis aggregates come from SQL `GROUP BY` category/month queries
+  (`getAnalysisAggregates` in the transactions repository).
 
-## CI Enforcement
+## Firestore read behavior
 
-`.github/workflows/quality.yml` runs `android-release-size` on every push/PR and executes `node scripts/perf/checkBuildSize.cjs`, failing CI if `arm64-v8a` Release APK or AAB grows more than **5%** above `scripts/perf/budgets.json`.
+- `syncService.ts` uses Firestore `onSnapshot` listeners (no idle periodic
+  polling), single-flight initialization, serialized per-collection snapshot
+  handling, and per-collection delta markers.
+- `OfflineFirstSync.ts` is pending-outbox driven; network-restore sync is
+  debounced and runs push-then-pull sequentially.
 
-## Re-Running Benchmarks
+## CI enforcement
+
+`.github/workflows/quality.yml`:
+- `check` job runs `node scripts/perf/checkQueryBudgets.cjs`, failing if a
+  SQL-mode benchmark median exceeds `scripts/perf/budgets.json`
+  `queryBudgetsMs`.
+- `android-release-size` job runs `node scripts/perf/checkBuildSize.cjs`,
+  failing if the `arm64-v8a` release APK or AAB grows more than 5% above
+  `scripts/perf/budgets.json`.
+- `prebuild-diff` job regenerates `android/` with
+  `npx expo prebuild --platform android --clean --no-install` and fails if
+  the committed `android/` differs.
+
+## Re-running benchmarks
 
 ```bash
-node scripts/perf/seed10k.cjs
-node scripts/perf/benchQueries.cjs --mode=sql
-node scripts/perf/analyzeBundle.cjs
+node scripts/perf/seed10k.cjs /tmp/financy-10k.db
+node scripts/perf/benchQueries.cjs --mode=baseline /tmp/financy-10k.db
+node scripts/perf/benchQueries.cjs --mode=sql /tmp/financy-10k.db
+node scripts/perf/checkQueryBudgets.cjs
 node scripts/perf/checkBuildSize.cjs <apk-path> <aab-path>
 ```

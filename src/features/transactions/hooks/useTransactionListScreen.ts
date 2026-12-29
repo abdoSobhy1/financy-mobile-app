@@ -157,8 +157,13 @@ export function useTransactionListScreen() {
 
   const loadWallets = useCallback(async () => {
     try {
-      const loadedWallets = await walletService.getWallets();
-      setWallets(loadedWallets);
+      // B2: secret-ID set is built from ALL wallets (incl. deleted/archived
+      // tombstones) so a deleted secret wallet's history stays hidden.
+      const loadedWallets = await walletService.getWallets({
+        includeArchived: true,
+        includeDeleted: true,
+      });
+      setWallets(loadedWallets.filter((w) => !w.deleted && !w.archived));
       setSecretWalletIds(walletService.getSecretWalletIds(loadedWallets));
     } catch {
       // ignore

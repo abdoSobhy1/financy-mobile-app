@@ -29,11 +29,13 @@ import { SmsSettingsRepository } from "./smsSettingsRepository";
 import { DatabaseManager } from "../../../infrastructure/database";
 import { db } from "../../../infrastructure/database/repositories";
 import {
+  buildDedupeFingerprint,
+  checkAndRecordDedupe,
   enqueuePendingProposal,
   inspectDedupeStatus,
-  recordConfirmedDedupe,
   resolveWithLearnedRules,
 } from "../../transactions/services/learningRulesService";
+import { generateId, normalizeMoney } from "../../../shared/utils";
 
 export const SMS_AUTOSAVE_CATEGORY_ID = "financy_sms_autosave";
 export const SMS_ACTION_UNDO = "SMS_UNDO";
@@ -259,12 +261,16 @@ async function finalizeCapturedTransaction(params: {
       isForeignCurrency: parsed.isForeignCurrency,
       parsedCategoryId: parsed.categoryId,
       parsedWalletId: parsed.accountId,
-      fromAiOnly: Boolean(analyzedByAI && !parsed.categoryId),
+      // C1: AI-produced parses are AI-only unconditionally — an AI-guessed
+      // category must never upgrade the capture to an auto-save tier.
+      fromAiOnly: analyzedByAI,
     });
     if (decision.categoryId) parsed.categoryId = decision.categoryId;
     if (decision.walletId) parsed.accountId = decision.walletId;
     parsed.confidence = decision.confidence;
-    decisionTier = decision.tier;
+    // AI-only never auto-saves at high/medium, even if a merchant rule
+    // matched the AI-extracted entity name.
+    decisionTier = analyzedByAI ? "low" : decision.tier;
 
     if (parsed.amount && parsed.amount > 0) {
       const dedupe = await inspectDedupeStatus({
@@ -295,6 +301,28 @@ async function finalizeCapturedTransaction(params: {
 
   if (canDirectSave) {
     try {
+      // C4: claim the dedupe fingerprint atomically BEFORE saving. The
+      // read-only inspect above cannot stop two concurrent deliveries
+      // (foreground + headless) from both saving; INSERT OR IGNORE can.
+      const claimedTxId = generateId();
+      const claim = await checkAndRecordDedupe({
+        source,
+        sender,
+        reference: parsed.reference,
+        amount: parsed.amount!,
+        type: parsed.type || "expense",
+        merchant: parsed.entityName || parsed.description,
+        timestampMs,
+        transactionId: claimedTxId,
+      });
+      if (claim.decision === "exact_duplicate") {
+        return null;
+      }
+      if (claim.decision === "possible_duplicate") {
+        // A same-amount/merchant capture landed inside the race window:
+        // route to the Review Inbox instead of auto-saving a likely dup.
+        throw new Error("possible_duplicate_claim");
+      }
       const txDateIso =
         parsed.date instanceof Date
           ? parsed.date.toISOString()
@@ -310,18 +338,7 @@ async function finalizeCapturedTransaction(params: {
         note: parsed.note || `Auto-captured from ${sender}`,
         date: txDateIso,
         updatedAt: Date.now(),
-      });
-
-      await recordConfirmedDedupe({
-        source,
-        sender,
-        reference: parsed.reference,
-        amount: parsed.amount!,
-        type: parsed.type || "expense",
-        merchant: parsed.entityName || parsed.description,
-        timestampMs,
-        transactionId: savedTx.id,
-      }).catch(() => {});
+      }, { useProvidedId: claimedTxId });
 
       parsed.autoSavedTransactionId = savedTx.id;
       const sanitized: ParsedTransaction = { ...parsed, rawText: "" };
@@ -365,6 +382,43 @@ async function finalizeCapturedTransaction(params: {
   // Persist to SQLite Review Inbox so dismissing the notification NEVER loses the detection!
   try {
     if (DatabaseManager.getInstance().isReady() && parsed.amount && parsed.amount > 0) {
+      // C4: dedupe duplicate low-tier proposals by fingerprint identity
+      // (amount/type/merchant minute-bucket) without a schema change:
+      // pending_proposals has no fingerprint column, so match the stored
+      // proposal fields inside the same minute bucket the fingerprint
+      // would use. Re-delivery reuses the existing proposal and does not
+      // notify again.
+      const { minuteBucket } = buildDedupeFingerprint({
+        sender,
+        reference: parsed.reference,
+        amount: parsed.amount,
+        type: parsed.type || "expense",
+        merchant: parsed.entityName || parsed.description,
+        timestampMs,
+      });
+      const bucketStart = minuteBucket * 60000;
+      const proposalDescription = (parsed.entityName || parsed.description || "عملية للمراجعة").slice(0, 120);
+      const database = DatabaseManager.getInstance().getDatabase();
+      const existingProposal = (await database.getFirstAsync(
+        `SELECT id FROM pending_proposals
+         WHERE status = 'pending' AND amount = ? AND type = ?
+           AND description = ?
+           AND COALESCE(wallet_id, '') = COALESCE(?, '')
+           AND created_at >= ? AND created_at < ?
+         LIMIT 1`,
+        [
+          normalizeMoney(parsed.amount),
+          parsed.type || "expense",
+          proposalDescription,
+          parsed.accountId || null,
+          bucketStart,
+          bucketStart + 60000,
+        ],
+      ).catch(() => null)) as { id?: string } | null;
+      if (existingProposal?.id) {
+        parsed.proposalId = existingProposal.id;
+        return parsed;
+      }
       const proposal = await enqueuePendingProposal({
         source,
         parsed,

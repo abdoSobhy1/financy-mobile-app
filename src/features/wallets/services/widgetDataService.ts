@@ -1,4 +1,5 @@
 import { NativeModules, Platform } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { endOfDay, startOfDay, subDays } from "date-fns";
 import { DatabaseManager } from "../../../infrastructure/database";
 import { db } from "../../../infrastructure/database/repositories";
@@ -20,6 +21,90 @@ import {
   sumMoney,
   toMinorUnits,
 } from "../../../shared/utils";
+import {
+  deriveAccentDesignTokens,
+  getContrastText,
+  hexToRgb,
+  hslToHex,
+  rgbToHsl,
+} from "../../../shared/utils/colors";
+
+export interface WidgetColorPalette {
+  surface: string;
+  textPrimary: string;
+  textSecondary: string;
+  accentPrimary: string;
+  onAccentPrimary: string;
+  accentContainer: string;
+  onAccentContainer: string;
+  undoBg: string;
+  undoText: string;
+  undoBtnBg: string;
+  undoBtnText: string;
+}
+
+export interface WidgetThemeSnapshot {
+  /** Selected Financy preset hex, or null when Material 3 Dynamic wallpaper color is active. */
+  accentSeed: string | null;
+  light?: WidgetColorPalette;
+  dark?: WidgetColorPalette;
+}
+
+const ACCENT_STORAGE_KEY = "financy_theme_accent_v1";
+
+/**
+ * Derives clean Material 3 tonal Light & Dark widget palettes from a custom Financy
+ * accent seed hex so the home-screen widget matches in-app accent presets (Cobalt,
+ * Violet, Rose, Amber, Cyan, Emerald). When accentSeed is null, Android 12+ Material You
+ * native system_* colors are used directly without overrides.
+ */
+export function buildWidgetThemePalette(accentSeed: string): {
+  light: WidgetColorPalette;
+  dark: WidgetColorPalette;
+} {
+  const { h, s } = rgbToHsl(hexToRgb(accentSeed));
+  const sat = Math.min(82, Math.max(48, s));
+  const neutralSat = Math.min(24, Math.max(10, Math.round(s * 0.25)));
+  const darkTokens = deriveAccentDesignTokens(accentSeed, true);
+  const lightTokens = deriveAccentDesignTokens(accentSeed, false);
+
+  const lightAccentPrimary = lightTokens.glow.accentVibrant;
+  const lightAccentContainer = hslToHex({ h, s: Math.min(72, Math.max(38, sat)), l: 90 });
+  const lightOnAccentContainer = hslToHex({ h, s: Math.min(78, sat), l: 22 });
+
+  const darkAccentPrimary = hslToHex({ h, s: Math.min(84, Math.max(58, sat)), l: 74 });
+  const darkAccentContainer = hslToHex({ h, s: Math.min(54, Math.max(30, Math.round(sat * 0.65))), l: 24 });
+  const darkOnAccentContainer = hslToHex({ h, s: Math.min(86, Math.max(56, sat)), l: 88 });
+
+  return {
+    light: {
+      surface: hslToHex({ h, s: neutralSat, l: 96 }),
+      textPrimary: "#0F172A",
+      textSecondary: "#5A677B",
+      accentPrimary: lightAccentPrimary,
+      onAccentPrimary: getContrastText(lightAccentPrimary),
+      accentContainer: lightAccentContainer,
+      onAccentContainer: lightOnAccentContainer,
+      undoBg: "#1E293B",
+      undoText: "#F8FAFC",
+      undoBtnBg: darkAccentPrimary,
+      undoBtnText: getContrastText(darkAccentPrimary),
+    },
+    dark: {
+      surface: darkTokens.glow.canvasBase,
+      textPrimary: "#F8FAFC",
+      textSecondary: hslToHex({ h, s: Math.min(18, neutralSat), l: 68 }),
+      accentPrimary: darkAccentPrimary,
+      onAccentPrimary: getContrastText(darkAccentPrimary),
+      accentContainer: darkAccentContainer,
+      onAccentContainer: darkOnAccentContainer,
+      undoBg: "#E2E8F0",
+      undoText: "#0F172A",
+      undoBtnBg: lightAccentPrimary,
+      undoBtnText: getContrastText(lightAccentPrimary),
+    },
+  };
+}
 
 export interface WidgetCategoryChip {
   id: string;
@@ -47,6 +132,24 @@ export interface WidgetSnapshot {
   topCategories: WidgetCategoryChip[];
   updatedAt: number;
   dateKey: string;
+  /** Mirrors the dashboard hide-balances toggle; native render masks amounts. */
+  hideBalances: boolean;
+  /** Custom in-app accent theme palettes; accentSeed=null defers to native Material You. */
+  theme?: WidgetThemeSnapshot;
+}
+
+/** A widget amount/category selection older than this must never log. */
+export const WIDGET_SELECTION_TTL_MS = 60_000;
+
+export function isWidgetSelectionFresh(
+  selectedAtMs: number | null | undefined,
+  nowMs: number,
+): boolean {
+  return (
+    typeof selectedAtMs === "number" &&
+    selectedAtMs > 0 &&
+    nowMs - selectedAtMs <= WIDGET_SELECTION_TTL_MS
+  );
 }
 
 export interface WidgetQuickLogInput {
@@ -220,6 +323,18 @@ export async function computeWidgetSnapshot(now: Date = new Date()): Promise<Wid
   const topCategories = resolveTopCategoriesForWidget(topCashRows, allCategories);
 
   const todaySpent = normalizeMoney(aggregates.todayExpenses);
+  const [hideBalancesRaw, savedAccentRaw] = await Promise.all([
+    AsyncStorage.getItem("dashboardHideBalances").catch(() => null),
+    AsyncStorage.getItem(ACCENT_STORAGE_KEY).catch(() => null),
+  ]);
+  const hideBalances = hideBalancesRaw === "true";
+  const accentSeed =
+    savedAccentRaw && /^#[\da-f]{6}$/i.test(savedAccentRaw.trim())
+      ? savedAccentRaw.trim()
+      : null;
+  const theme: WidgetThemeSnapshot = accentSeed
+    ? { accentSeed, ...buildWidgetThemePalette(accentSeed) }
+    : { accentSeed: null };
 
   // Use history-seeded frequent cash amounts ONLY until real widget quick-log usage exists
   let presetAmounts = [...DEFAULT_WIDGET_AMOUNTS];
@@ -265,6 +380,8 @@ export async function computeWidgetSnapshot(now: Date = new Date()): Promise<Wid
     topCategories,
     updatedAt: now.getTime(),
     dateKey: getLocalDateKey(now),
+    hideBalances,
+    theme,
   };
 }
 
@@ -330,6 +447,17 @@ export async function handleWidgetQuickLog(
   const cashWallet = findPrimaryCashWallet(allWallets);
   if (!cashWallet) {
     const snapshot = await syncWidgetSnapshot(now);
+    // Visible feedback on the widget itself, never a silent no-op tap.
+    try {
+      if (Platform.OS === "android") {
+        await NativeModules.WidgetBridgeModule?.showWidgetMessage?.(
+          "Add a Cash wallet first",
+          JSON.stringify(snapshot),
+        );
+      }
+    } catch {
+      // Non-fatal in headless / test environments
+    }
     return { ok: false, error: "NO_CASH_WALLET", snapshot };
   }
 
@@ -475,6 +603,19 @@ export async function handleWidgetQuickLog(
     const created = newTx;
 
     lastQuickLogGuard = { key: guardKey, timestamp: nowMs, transactionId: created.id };
+    // Learn the capture pattern (category/amount/hour) from widget logs.
+    // Description is the category name, so no merchant rule is learned.
+    // Lazy require: learningRulesService imports this module.
+    try {
+      const { recordCapturePattern } = require("../../transactions/services/learningRulesService");
+      recordCapturePattern({
+        categoryId: resolvedCategory.id,
+        amount,
+        date: now,
+      }).catch(() => {});
+    } catch {
+      // Non-fatal in headless/test environments
+    }
     try {
       const { store } = require("../../../app/store");
       const { invalidateTransactions } = require("../../transactions/store/transactionsSlice");
@@ -533,14 +674,16 @@ export async function drainPendingWidgetLogs(
     getPendingWidgetLogs?: () => Promise<string | null>;
     acknowledgePendingWidgetLog?: (key: string) => Promise<boolean>;
   } = NativeModules.WidgetBridgeModule || {},
-): Promise<{ processed: number; failed: number }> {
+): Promise<{ processed: number; failed: number; dropped: number; noCashWallet: number }> {
   let processed = 0;
   let failed = 0;
+  let dropped = 0;
+  let noCashWallet = 0;
   if (typeof bridge.getPendingWidgetLogs !== "function") {
-    return { processed, failed };
+    return { processed, failed, dropped, noCashWallet };
   }
   const raw = await bridge.getPendingWidgetLogs();
-  if (!raw || typeof raw !== "string") return { processed, failed };
+  if (!raw || typeof raw !== "string") return { processed, failed, dropped, noCashWallet };
 
   let entries: Array<{
     idempotencyKey?: string;
@@ -552,14 +695,22 @@ export async function drainPendingWidgetLogs(
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) entries = parsed;
   } catch {
-    return { processed, failed };
+    return { processed, failed, dropped, noCashWallet };
   }
 
   for (const item of entries) {
     const amount = Number(item?.amount || 0);
     const key = String(item?.idempotencyKey || "").trim();
-    if (amount <= 0) {
-      if (key) await bridge.acknowledgePendingWidgetLog?.(key).catch(() => {});
+    if (amount <= 0 || !Number.isFinite(amount)) {
+      // 0.3: invalid entries are acked/dropped (keyless ones too — native
+      // ack("") removes one keyless entry) instead of retrying forever.
+      dropped += 1;
+      console.warn(
+        "[WidgetDataService] Dropping invalid pending widget log (amount:",
+        item?.amount,
+        ")",
+      );
+      await bridge.acknowledgePendingWidgetLog?.(key).catch(() => {});
       continue;
     }
     const res = await handleWidgetQuickLog({
@@ -570,15 +721,36 @@ export async function drainPendingWidgetLogs(
     });
     if (res.ok) {
       processed += 1;
-      if (key) {
-        await bridge.acknowledgePendingWidgetLog?.(key).catch(() => {});
-      }
+      // 0.3: ack keyless legacy entries too (ack("") removes one keyless
+      // entry natively); otherwise they re-log on every drain forever.
+      await bridge.acknowledgePendingWidgetLog?.(key).catch(() => {});
+    } else if (res.error === "INVALID_AMOUNT") {
+      dropped += 1;
+      console.warn("[WidgetDataService] Dropping invalid pending widget log:", item);
+      await bridge.acknowledgePendingWidgetLog?.(key).catch(() => {});
     } else {
       failed += 1;
-      // Leave entry in queue so next retry can recover it
+      if (res.error === "NO_CASH_WALLET") noCashWallet += 1;
+      // Leave entry in queue so next retry can recover it; the caller
+      // surfaces noCashWallet to the user instead of failing silently.
     }
   }
-  return { processed, failed };
+  return { processed, failed, dropped, noCashWallet };
+}
+
+
+/**
+ * B7: clears the native widget snapshot, selection, undo banner, and pending
+ * quick-log queue (sign-out / account switch). No-op off Android.
+ */
+export async function clearNativeWidgetState(): Promise<void> {
+  lastQuickLogGuard = null;
+  if (Platform.OS !== "android") return;
+  try {
+    await NativeModules.WidgetBridgeModule?.clearWidgetState?.();
+  } catch (err) {
+    console.warn("[WidgetDataService] Native widget clear skipped:", err);
+  }
 }
 
 /**

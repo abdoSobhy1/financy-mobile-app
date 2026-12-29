@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 
 import { useSelector, useDispatch } from "react-redux";
+import { useNavigation, useRoute } from "@react-navigation/native";
 import { RootState, AppDispatch } from "../../../app/store";
 import { WalletAccount, WalletType } from "../../../shared/types";
 import {
@@ -22,6 +23,12 @@ import { AlertService } from "../../../shared/services/AlertService";
 export function useWalletManagementScreen() {
 
   const dispatch = useDispatch<AppDispatch>();
+  const navigation = useNavigation<any>();
+  const route = useRoute<any>();
+  const [editorPreset, setEditorPreset] = useState<{
+    initialType?: WalletType;
+    initialName?: string;
+  }>({});
   const { showSuccess, showError, showInfo } = useToast();
 
   const dataVersion = useSelector(
@@ -86,8 +93,21 @@ export function useWalletManagementScreen() {
 
   const openAddModal = () => {
     setEditingWallet(null);
+    setEditorPreset({});
     setShowEditorModal(true);
   };
+
+  // Widget "Add Cash Wallet" deep link (financy://wallets?createCash=true):
+  // open the editor preset to a Cash wallet, then clear the param so a
+  // later visit does not reopen it.
+  useEffect(() => {
+    if (route.params?.createCash) {
+      setEditingWallet(null);
+      setEditorPreset({ initialType: "cash", initialName: "Cash" });
+      setShowEditorModal(true);
+      navigation.setParams?.({ createCash: undefined });
+    }
+  }, [route.params?.createCash, navigation]);
 
   const openEditModal = (wallet: WalletAccount) => {
     setEditingWallet(wallet);
@@ -225,11 +245,22 @@ export function useWalletManagementScreen() {
             text: "Move & Delete",
             style: "destructive",
             onPress: () => {
+              // B2: secret transactions must stay secret — a secret wallet's
+              // history may only move into another secret wallet, never a
+              // public one (that would leak it into public aggregates).
+              const sourceIsSecret = walletService.isSecretWallet(wallet);
               const otherWallets = wallets.filter(
-                (w) => w.id !== wallet.id && !w.archived,
+                (w) =>
+                  w.id !== wallet.id &&
+                  !w.archived &&
+                  (!sourceIsSecret || walletService.isSecretWallet(w)),
               );
               if (otherWallets.length === 0) {
-                showError("No other active account available to receive transactions.");
+                showError(
+                  sourceIsSecret
+                    ? "Secret wallet transactions can only move to another secret wallet. Create one first, or archive this wallet instead."
+                    : "No other active account available to receive transactions.",
+                );
                 return;
               }
               setWalletToMove(wallet);
@@ -262,6 +293,16 @@ export function useWalletManagementScreen() {
 
   const handleMoveAndDeleteWallet = async () => {
     if (!walletToMove || !destinationWalletId) return;
+    const destination = wallets.find((w) => w.id === destinationWalletId);
+    if (
+      walletService.isSecretWallet(walletToMove) &&
+      (!destination || !walletService.isSecretWallet(destination))
+    ) {
+      showError(
+        "Secret wallet transactions can only move to another secret wallet.",
+      );
+      return;
+    }
     try {
       await walletService.reassignTransactions(
         walletToMove.id,
@@ -296,6 +337,7 @@ export function useWalletManagementScreen() {
     setDestinationWalletId,
     showEditorModal,
     setShowEditorModal,
+    editorPreset,
     editingWallet,
     showTransferModal,
     setShowTransferModal,

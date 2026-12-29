@@ -81,6 +81,8 @@ export interface PendingProposal {
   status: "pending" | "approved" | "dismissed";
   date: string;
   createdAt: number;
+  sender: string | null;
+  reference: string | null;
 }
 
 export interface ConfidenceDecision {
@@ -154,6 +156,13 @@ export async function learnFromUserCorrection(input: {
   walletId?: string | null;
   source?: "learned" | "manual";
   now?: number;
+  /**
+   * Name of the chosen category. When the merchant text is just the category
+   * name (smart-template / widget / blank-description default), merchant
+   * learning is skipped: a category name is not a merchant. Sender learning
+   * still runs.
+   */
+  categoryName?: string;
 }): Promise<MerchantRule | null> {
   await DatabaseManager.getInstance().init();
   const database = DatabaseManager.getInstance().getDatabase();
@@ -174,22 +183,54 @@ export async function learnFromUserCorrection(input: {
   if (input.sender) {
     const normSender = normalizeSenderKey(input.sender);
     if (normSender.length >= 2) {
-      await database.runAsync(
-        `INSERT INTO sender_rules (id, normalized_sender, wallet_id, default_category_id, hit_count, updated_at)
-         VALUES (?, ?, ?, ?, 1, ?)
-         ON CONFLICT(normalized_sender) DO UPDATE SET
-           wallet_id = COALESCE(excluded.wallet_id, sender_rules.wallet_id),
-           default_category_id = COALESCE(excluded.default_category_id, sender_rules.default_category_id),
-           hit_count = sender_rules.hit_count + 1,
-           updated_at = excluded.updated_at`,
-        [generateId(), normSender, safeWalletId, input.categoryId || null, now],
-      );
+      const incomingSenderSource: RuleSource = input.source || "learned";
+      const existingSender = (await database.getFirstAsync(
+        "SELECT * FROM sender_rules WHERE normalized_sender = ?",
+        [normSender],
+      )) as any;
+      if (
+        existingSender &&
+        existingSender.source === "manual" &&
+        incomingSenderSource !== "manual"
+      ) {
+        // Never let automatic learning overwrite a user-authored manual
+        // sender rule; only reinforce its hit count.
+        await database.runAsync(
+          "UPDATE sender_rules SET hit_count = hit_count + 1, updated_at = ? WHERE id = ?",
+          [now, existingSender.id],
+        );
+      } else {
+        await database.runAsync(
+          `INSERT INTO sender_rules (id, normalized_sender, wallet_id, default_category_id, hit_count, source, updated_at)
+           VALUES (?, ?, ?, ?, 1, ?, ?)
+           ON CONFLICT(normalized_sender) DO UPDATE SET
+             wallet_id = COALESCE(excluded.wallet_id, sender_rules.wallet_id),
+             default_category_id = COALESCE(excluded.default_category_id, sender_rules.default_category_id),
+             hit_count = sender_rules.hit_count + 1,
+             source = excluded.source,
+             updated_at = excluded.updated_at`,
+          [
+            generateId(),
+            normSender,
+            safeWalletId,
+            input.categoryId || null,
+            incomingSenderSource,
+            now,
+          ],
+        );
+      }
     }
   }
 
   const display = (input.merchant || "").trim();
   const norm = normalizeMerchantKeyword(display);
   if (!norm || norm.length < 2) return null;
+  if (
+    input.categoryName &&
+    norm === normalizeMerchantKeyword(input.categoryName)
+  ) {
+    return null;
+  }
 
   if (input.source === "manual") {
     await database
@@ -378,6 +419,28 @@ export async function upsertSenderRule(input: {
     await database
       .runAsync("DELETE FROM rule_tombstones WHERE rule_type = 'sender' AND normalized_key = ?", [normSender])
       .catch(() => {});
+  }
+
+  // A non-manual upsert must never overwrite a manual sender rule.
+  if (incomingSource !== "manual") {
+    const existingManual = (await database.getFirstAsync(
+      input.id
+        ? "SELECT * FROM sender_rules WHERE id = ? OR normalized_sender = ?"
+        : "SELECT * FROM sender_rules WHERE normalized_sender = ?",
+      input.id ? [input.id, normSender] : [normSender],
+    )) as any;
+    if (existingManual && existingManual.source === "manual") {
+      return {
+        id: existingManual.id,
+        normalizedSender: existingManual.normalized_sender,
+        walletId: existingManual.wallet_id || null,
+        defaultCategoryId: existingManual.default_category_id || null,
+        hitCount: Number(existingManual.hit_count || 0),
+        evidenceCount: Number(existingManual.evidence_count || 0),
+        source: "manual",
+        updatedAt: Number(existingManual.updated_at || now),
+      };
+    }
   }
 
   if (input.id) {
@@ -1076,6 +1139,8 @@ export async function resolveWithLearnedRules(input: {
   parsedCategoryId?: string;
   parsedWalletId?: string;
   fromAiOnly?: boolean;
+  type?: TransactionType;
+  toAccountId?: string;
 }): Promise<ConfidenceDecision> {
   await DatabaseManager.getInstance().init();
   const database = DatabaseManager.getInstance().getDatabase();
@@ -1154,6 +1219,28 @@ export async function resolveWithLearnedRules(input: {
       categoryId: resolvedCategoryId,
       walletId: resolvedWalletId,
       reason: "foreign_currency_requires_review",
+    };
+  }
+
+  // Transfers have no category: a learned sender wallet may resolve the
+  // source wallet, but merchant/category rules must not apply.
+  if (input.type === "transfer") {
+    const walletId = senderWalletId || input.parsedWalletId;
+    if (walletId && input.toAccountId && walletId !== input.toAccountId) {
+      return {
+        tier: senderWalletId ? "high" : "medium",
+        confidence: senderWalletId ? 0.91 : 0.8,
+        action: senderWalletId ? "auto_save_with_undo" : "prefill_confirm",
+        walletId,
+        reason: senderWalletId ? "sender_rule_transfer" : "resolved_transfer_wallets",
+      };
+    }
+    return {
+      tier: "low",
+      confidence: 0.55,
+      action: "review_inbox",
+      walletId,
+      reason: "transfer_missing_wallet",
     };
   }
 
@@ -1549,12 +1636,115 @@ export async function checkAndRecordDedupe(input: {
  */
 export const recordConfirmedDedupe = checkAndRecordDedupe;
 
+/**
+ * Deletes a capture-dedupe claim (e.g. after Undo of an auto-saved capture)
+ * so the same detection can be delivered again instead of being suppressed
+ * forever. No-op for a missing fingerprint.
+ */
+export async function deleteCaptureDedupe(
+  fingerprint: string | null | undefined,
+): Promise<void> {
+  if (!fingerprint) return;
+  await DatabaseManager.getInstance().init();
+  const database = DatabaseManager.getInstance().getDatabase();
+  await database.runAsync("DELETE FROM capture_dedupe WHERE fingerprint = ?", [
+    fingerprint,
+  ]);
+}
+
+/** Releases every dedupe claim recorded against a transaction (Undo path). */
+export async function deleteCaptureDedupeByTransactionId(
+  transactionId: string | null | undefined,
+): Promise<void> {
+  if (!transactionId) return;
+  await DatabaseManager.getInstance().init();
+  const database = DatabaseManager.getInstance().getDatabase();
+  await database.runAsync(
+    "DELETE FROM capture_dedupe WHERE transaction_id = ?",
+    [transactionId],
+  );
+}
+
+/**
+ * Returns the category from an exact learned merchant rule, if one matches
+ * and the rule itself carries a category. AI proposal confirmation
+ * (chat/live) uses this so confirming an AI guess can never silently
+ * overwrite what the user already taught Financy.
+ */
+export async function exactRuleCategoryId(input: {
+  description?: string;
+  parsedCategoryId?: string;
+  parsedWalletId?: string;
+}): Promise<string | undefined> {
+  try {
+    const norm = normalizeMerchantKeyword(input.description || "");
+    if (norm.length < 2) return undefined;
+    await DatabaseManager.getInstance().init();
+    const database = DatabaseManager.getInstance().getDatabase();
+    const rule = (await database.getFirstAsync(
+      "SELECT category_id FROM merchant_rules WHERE normalized_keyword = ?",
+      [norm],
+    )) as { category_id?: string | null } | null;
+    return rule?.category_id || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * pending_proposals gained sender/reference columns after the v3 DDL
+ * shipped. Ensure them idempotently (migration-safe add-column) before
+ * use; existing rows keep NULLs and nothing is dropped or rewritten.
+ */
+let pendingProposalColumnsEnsured = false;
+export async function ensurePendingProposalColumns(): Promise<void> {
+  if (pendingProposalColumnsEnsured) return;
+  await DatabaseManager.getInstance().init();
+  const database = DatabaseManager.getInstance().getDatabase();
+  const cols = (await database.getAllAsync(
+    "PRAGMA table_info(pending_proposals)",
+  )) as Array<{ name: string }>;
+  if (!cols || cols.length === 0) return; // table not created yet (mock env)
+  const existing = new Set(cols.map((c) => c.name));
+  for (const name of ["sender", "reference"]) {
+    if (!existing.has(name)) {
+      await database.execAsync(
+        `ALTER TABLE pending_proposals ADD COLUMN ${name} TEXT`,
+      );
+    }
+  }
+  pendingProposalColumnsEnsured = true;
+}
+
+function mapPendingProposalRow(r: any): PendingProposal {
+  return {
+    id: r.id,
+    source: r.source,
+    amount: Number(r.amount || 0),
+    currency: r.currency || "EGP",
+    foreignCurrency: r.foreign_currency || null,
+    type: (r.type || "expense") as TransactionType,
+    description: r.description,
+    categoryId: r.category_id || null,
+    walletId: r.wallet_id || null,
+    toAccountId: r.to_account_id || null,
+    confidence: Number(r.confidence || 0.5),
+    possibleDuplicate: r.possible_duplicate === 1,
+    status: r.status,
+    date: r.date,
+    createdAt: Number(r.created_at || 0),
+    sender: r.sender || null,
+    reference: r.reference || null,
+  };
+}
+
 export async function enqueuePendingProposal(input: {
   source: string;
   parsed: ParsedTransaction;
   possibleDuplicate?: boolean;
   now?: number;
 }): Promise<PendingProposal> {
+  await ensurePendingProposalColumns();
   await DatabaseManager.getInstance().init();
   const database = DatabaseManager.getInstance().getDatabase();
   const id = generateId();
@@ -1569,8 +1759,8 @@ export async function enqueuePendingProposal(input: {
 
   await database.runAsync(
     `INSERT INTO pending_proposals
-      (id, source, amount, currency, foreign_currency, type, description, category_id, wallet_id, to_account_id, confidence, possible_duplicate, status, date, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      (id, source, amount, currency, foreign_currency, type, description, category_id, wallet_id, to_account_id, confidence, possible_duplicate, status, date, created_at, sender, reference)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
     [
       id,
       input.source,
@@ -1586,6 +1776,8 @@ export async function enqueuePendingProposal(input: {
       input.possibleDuplicate ? 1 : 0,
       dateIso,
       nowMs,
+      input.parsed.sender || null,
+      input.parsed.reference || null,
     ],
   );
 
@@ -1605,32 +1797,19 @@ export async function enqueuePendingProposal(input: {
     status: "pending",
     date: dateIso,
     createdAt: nowMs,
+    sender: input.parsed.sender || null,
+    reference: input.parsed.reference || null,
   };
 }
 
 export async function listPendingProposals(): Promise<PendingProposal[]> {
+  await ensurePendingProposalColumns();
   await DatabaseManager.getInstance().init();
   const database = DatabaseManager.getInstance().getDatabase();
   const rows = (await database.getAllAsync(
     "SELECT * FROM pending_proposals WHERE status = 'pending' ORDER BY created_at DESC LIMIT 50",
   )) as any[];
-  return rows.map((r) => ({
-    id: r.id,
-    source: r.source,
-    amount: Number(r.amount || 0),
-    currency: r.currency || "EGP",
-    foreignCurrency: r.foreign_currency || null,
-    type: (r.type || "expense") as TransactionType,
-    description: r.description,
-    categoryId: r.category_id || null,
-    walletId: r.wallet_id || null,
-    toAccountId: r.to_account_id || null,
-    confidence: Number(r.confidence || 0.5),
-    possibleDuplicate: r.possible_duplicate === 1,
-    status: r.status,
-    date: r.date,
-    createdAt: Number(r.created_at || 0),
-  }));
+  return rows.map(mapPendingProposalRow);
 }
 
 export async function resolvePendingProposal(

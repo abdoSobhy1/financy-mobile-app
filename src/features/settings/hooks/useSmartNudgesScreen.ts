@@ -9,6 +9,10 @@ import {
 } from "../../../infrastructure/notifications/nudgeEngine";
 import { LockScreenDetailLevel, NudgeTone } from "../../../infrastructure/notifications/nudgeMessages";
 import { useToast } from "../../../shared/ui";
+import {
+  confirmPermissionPriming,
+  NOTIFICATION_PERMISSION_PRIMING,
+} from "../../../shared/services/permissionPriming";
 
 /** Controller hook for SmartNudgesScreen — owns all notification service calls. */
 export function useSmartNudgesScreen() {
@@ -33,7 +37,11 @@ export function useSmartNudgesScreen() {
       try {
         const svc = NotificationService.getInstance();
         if (patch.enabled === true) {
-          const granted = await svc.requestPermissions();
+          let granted = await svc.hasNotificationPermission();
+          if (!granted) {
+            const proceed = await confirmPermissionPriming(NOTIFICATION_PERMISSION_PRIMING);
+            granted = proceed ? await svc.requestPermissions() : false;
+          }
           if (!granted) {
             showError("Please allow notifications in your device settings first");
             return;

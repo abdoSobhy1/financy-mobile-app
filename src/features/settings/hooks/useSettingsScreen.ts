@@ -31,6 +31,11 @@ import { authService } from "../../auth/services/authService";
 import { getSmsDetectionEnabled, setSmsDetectionEnabled, smsService } from "../../sms/services/smsService";
 import { subscribeSmsConfig } from "../../sms/services/smsConfigService";
 import { useAiSettings } from "./useAiSettings";
+import {
+  confirmPermissionPriming,
+  NOTIFICATION_PERMISSION_PRIMING,
+  SMS_PERMISSION_PRIMING,
+} from "../../../shared/services/permissionPriming";
 
 type SettingsScreenNavigationProp = StackNavigationProp<SettingsStackParamList>;
 
@@ -114,6 +119,18 @@ export function useSettingsScreen() {
 
   const handleReminderToggle = async (value: boolean) => {
     try {
+      if (value) {
+        const svc = NotificationService.getInstance();
+        if (!(await svc.hasNotificationPermission())) {
+          const proceed = await confirmPermissionPriming(NOTIFICATION_PERMISSION_PRIMING);
+          if (!proceed || !(await svc.requestPermissions())) {
+            // Toggle reflects the real grant state; no success toast.
+            setNotifSettings((prev) => ({ ...prev, transactionReminders: false }));
+            showError("Notifications are off. Allow them in device settings to enable reminders.");
+            return;
+          }
+        }
+      }
       setNotifSettings((prev) => ({
         ...prev,
         transactionReminders: value,
@@ -133,24 +150,33 @@ export function useSettingsScreen() {
   };
 
   const handleSmsToggle = async (value: boolean) => {
-    setSmsEnabled(value);
-    await setSmsDetectionEnabled(value);
     if (value) {
+      let granted = await smsService.hasPermissions();
+      if (!granted) {
+        const proceed = await confirmPermissionPriming(SMS_PERMISSION_PRIMING);
+        granted = proceed ? await smsService.requestPermissions() : false;
+      }
+      if (!granted) {
+        // Toggle reflects the real grant state; no success toast.
+        setSmsEnabled(false);
+        await setSmsDetectionEnabled(false);
+        showError("SMS permission was not granted, so SMS detection stays off.");
+        return;
+      }
+      setSmsEnabled(true);
+      await setSmsDetectionEnabled(true);
       const state = store.getState();
       const cats = Object.values(state.categories?.items || {});
       const currentBudgets = state.budgets?.items || {};
-      const granted =
-        (await smsService.hasPermissions()) ||
-        (await smsService.requestPermissions());
-      if (granted) {
-        smsService.stopListening();
-        smsService.startListening(
-          cats.map((c) => ({ id: c.id, name: c.name })),
-          currentBudgets,
-        );
-      }
+      smsService.stopListening();
+      smsService.startListening(
+        cats.map((c) => ({ id: c.id, name: c.name })),
+        currentBudgets,
+      );
       showSuccess("SMS detection enabled");
     } else {
+      setSmsEnabled(false);
+      await setSmsDetectionEnabled(false);
       smsService.stopListening();
       showSuccess("SMS detection disabled");
     }
@@ -202,6 +228,15 @@ export function useSettingsScreen() {
       showSuccess(`Switched to ${themeMode === "dark" ? "Dark" : "Light"} mode`);
     } catch {
       showError("Failed to update theme");
+    }
+  };
+
+  const handleRefreshWidgetTheme = () => {
+    try {
+      const { scheduleWidgetSnapshotRefresh } = require("../../wallets/services/widgetDataService");
+      scheduleWidgetSnapshotRefresh();
+    } catch {
+      // Non-fatal
     }
   };
 
@@ -274,7 +309,9 @@ export function useSettingsScreen() {
       // Secret wallets and their transactions are excluded from exports by default.
       const [allTransactions, walletsList, debtsList, debtPaymentsList] = await Promise.all([
         db.transactions.getAllTransactions(dateRange ? { dateRange } : undefined),
-        db.wallets.getAllWallets({ includeArchived: true }).catch(() => []),
+        db.wallets
+          .getAllWallets({ includeArchived: true, includeDeleted: true })
+          .catch(() => []),
         db.debts.getAllDebts().catch(() => []),
         db.debts.getPaymentHistory().catch(() => []),
       ]);
@@ -283,7 +320,9 @@ export function useSettingsScreen() {
       const filtered = allTransactions.filter(
         (t) => !t.deleted && !walletService.isSecretTransactionExcluded(t, secretWalletIds),
       );
-      const publicWallets = walletsList.filter((w) => !walletService.isSecretWallet(w));
+      const publicWallets = walletsList.filter(
+        (w) => !w.deleted && !walletService.isSecretWallet(w),
+      );
 
       const walletsMap = publicWallets.reduce((acc, w) => {
         acc[w.id] = w;
@@ -415,6 +454,7 @@ export function useSettingsScreen() {
     saveBillingDay,
     handleSelectCurrency,
     handleToggleTheme,
+    handleRefreshWidgetTheme,
     lastSyncSubtitle,
     handleSyncNow,
     handleExportData,

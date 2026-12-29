@@ -62,6 +62,10 @@ export const updateCurrency = createAsyncThunk("settings/updateCurrency", async 
 
 export const updateTheme = createAsyncThunk("settings/updateTheme", async (theme: "dark" | "light") => {
   await db.settings.updateTheme(theme);
+  try {
+    const { scheduleWidgetSnapshotRefresh } = require("../../wallets/services/widgetDataService");
+    scheduleWidgetSnapshotRefresh();
+  } catch {}
   return await db.settings.getSettings();
 });
 

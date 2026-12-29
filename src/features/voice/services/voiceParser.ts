@@ -639,12 +639,17 @@ function parseSingleTransaction(
 
   const { currency, isForeign } = detectVoiceCurrency(trimmed);
 
+  // Calibrated: a local regex/dictionary parse alone never reaches the
+  // instant-save threshold. Speech recognition can mishear the amount or
+  // merchant, so amount+category tops out at 0.85 (verify screen).
+  // Instant save requires an exact learned rule (see useVoiceInputScreen),
+  // which is evidence the user confirmed this merchant before.
   let confidence = 0;
   if (amount !== undefined && amount > 0) {
     if (categoryId && (description.length > 0 || Boolean(matchedText))) {
-      confidence = 0.92;
+      confidence = 0.85;
     } else if (description.length > 0 || type !== undefined) {
-      confidence = 0.78;
+      confidence = 0.72;
     } else {
       confidence = 0.5;
     }

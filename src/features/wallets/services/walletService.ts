@@ -146,11 +146,14 @@ export const walletService = {
     return this.isSecretTransaction(transaction, secretWalletIds);
   },
 
-  async getWallets(options?: { includeArchived?: boolean }): Promise<WalletAccount[]> {
+  async getWallets(options?: {
+    includeArchived?: boolean;
+    includeDeleted?: boolean;
+  }): Promise<WalletAccount[]> {
     try {
       const db = await getDb();
       const loaded = await db.wallets.getAllWallets(options);
-      if (!options?.includeArchived) {
+      if (!options?.includeArchived && !options?.includeDeleted) {
         cachedWallets = loaded;
       }
       return loaded;
@@ -195,8 +198,13 @@ export const walletService = {
     archived?: boolean;
   }): Promise<WalletAccount[]> {
     const trimmedName = data.name.trim();
-    const isSecret = Boolean(data.isSecret);
-    const safeType: WalletType = data.type;
+    const isSecret =
+      Boolean(data.isSecret) ||
+      String(data.type || "").trim().toLowerCase() === "secret";
+    const safeType: WalletType =
+      String(data.type || "").trim().toLowerCase() === "secret"
+        ? "cash"
+        : data.type;
 
     // Prevent rapid duplicate submissions for the same account name & type (within 1.5s)
     const now = Date.now();

@@ -52,6 +52,7 @@ export function useAddTransactionScreen() {
   const initialCategoryId = params?.categoryId;
   const initialWalletId = params?.initialWalletId;
   const focusAmount = params?.focusAmount;
+  const focusCategory = Boolean(params?.focusCategory);
   const openCreateCategory = params?.openCreateCategory;
 
   const dispatch = useDispatch<AppDispatch>();
@@ -96,8 +97,11 @@ export function useAddTransactionScreen() {
   const [lastTransaction, setLastTransaction] = useState<Transaction | null>(null);
   const [smartTemplates, setSmartTemplates] = useState<CaptureTemplate[]>([]);
 
-  const shouldInitialFocusAmount =
-    focusAmount !== undefined ? Boolean(focusAmount) : !openCreateCategory;
+  const shouldInitialFocusAmount = focusCategory
+    ? false
+    : focusAmount !== undefined
+      ? Boolean(focusAmount)
+      : !openCreateCategory;
   const {
     KEYPAD_HEIGHT,
     amountStr,
@@ -136,6 +140,19 @@ export function useAddTransactionScreen() {
   const noteInputRef = useRef<TextInput>(null);
 
   const [optionsCardY, setOptionsCardY] = useState(0);
+  const [categorySectionY, setCategorySectionY] = useState(0);
+  const focusCategoryScrolledRef = useRef(false);
+  useEffect(() => {
+    if (!focusCategory || focusCategoryScrolledRef.current || categorySectionY <= 0) return;
+    focusCategoryScrolledRef.current = true;
+    const timer = setTimeout(() => {
+      scrollViewRef.current?.scrollTo({
+        y: Math.max(0, categorySectionY - 24),
+        animated: true,
+      });
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [focusCategory, categorySectionY]);
   const [noteY, setNoteY] = useState(0);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
@@ -726,6 +743,8 @@ export function useAddTransactionScreen() {
     descriptionInputRef,
     noteInputRef,
     setOptionsCardY,
+    setCategorySectionY,
+    focusCategory,
     setNoteY,
     keyboardHeight,
     isKeyboardVisible,

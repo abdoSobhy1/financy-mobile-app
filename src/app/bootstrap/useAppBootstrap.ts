@@ -39,7 +39,10 @@ import { walletService } from "../../features/wallets/services/walletService";
 import { syncWidgetSnapshot } from "../../features/wallets/services/widgetDataService";
 import { parseAndValidateFinancyDeepLink } from "./deepLinkValidator";
 import { parseSharedText, processSharedImage } from "../../features/transactions/services/shareIntakeService";
-import { runHistoryLearningBackfill } from "../../features/transactions/services/learningRulesService";
+import {
+  deleteCaptureDedupeByTransactionId,
+  runHistoryLearningBackfill,
+} from "../../features/transactions/services/learningRulesService";
 import {
   offlineFirstSync,
   registerSyncDispatchListener,
@@ -60,6 +63,7 @@ import { subscribeSmsConfig } from "../../features/sms/services/smsConfigService
 import NotificationService from "../../infrastructure/notifications/notificationService";
 import { claimNotificationResponseKey } from "../../infrastructure/notifications/nudgeBackgroundTask";
 import { getDateRangeForBillingPeriod } from "../../shared/utils";
+import { AlertService } from "../../shared/services/AlertService";
 
 SplashScreen.preventAutoHideAsync();
 
@@ -268,7 +272,14 @@ export function useAppBootstrap() {
       if (Platform.OS !== "android") return;
       try {
         const { drainPendingWidgetLogs } = require("../../features/wallets/services/widgetDataService");
-        await drainPendingWidgetLogs();
+        const drainResult = await drainPendingWidgetLogs();
+        if (drainResult?.noCashWallet > 0) {
+          AlertService.alert(
+            "Add a Cash wallet first",
+            "Your widget tap could not be logged because there is no Cash wallet yet. Add one, then tap the widget again.",
+            [{ text: "OK" }],
+          );
+        }
       } catch (e) {
         console.warn("[Bootstrap] Could not recover pending widget logs:", e);
       }
@@ -345,6 +356,8 @@ export function useAppBootstrap() {
         const payloadNotifId = data?.smsNotifId ? String(data.smsNotifId) : null;
         if (response.actionIdentifier === SMS_ACTION_UNDO) {
           await db.transactions.deleteTransaction(txId).catch(() => {});
+          // C4: release the dedupe claim so the same SMS can re-deliver.
+          await deleteCaptureDedupeByTransactionId(txId).catch(() => {});
           if (payloadNotifId) await clearSmsTransaction(payloadNotifId);
           store.dispatch(invalidateTransactions());
           return;
@@ -489,7 +502,16 @@ export function useAppBootstrap() {
             ? parseSharedText(payload.text, { categories: cats, budgets, wallets })
             : await processSharedImage(payload.uri, { categories: cats, budgets });
 
-        if (result.status === "invalid" || result.transactions.length === 0) return;
+        if (result.status === "invalid" || result.transactions.length === 0) {
+          AlertService.alert(
+            "Could not read shared item",
+            payload.kind === "image"
+              ? "Financy could not find an amount in that image. Try a clearer receipt or InstaPay screenshot."
+              : "Financy could not find an amount in that text. Share a bank message or a phrase like \"Coffee 50\".",
+            [{ text: "OK" }],
+          );
+          return;
+        }
 
         if (result.transactions.length > 1) {
           navigateWhenReady(() => {

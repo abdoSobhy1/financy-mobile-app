@@ -324,11 +324,17 @@ export const fromDebtPaymentTable = (row: DebtPaymentTable): DebtPayment => ({
 export const transformWallet = (row: WalletTable): WalletAccount => ({
   id: row.id,
   name: row.name,
-  type: row.type as WalletType,
+  // B2: legacy type='secret' rows normalize to a cash wallet with
+  // isSecret=true, so JS and SQL agree on what is secret.
+  type: (String(row.type || "").trim().toLowerCase() === "secret"
+    ? "cash"
+    : row.type) as WalletType,
   icon: row.icon || "wallet-outline",
   color: row.color || "teal",
   initialBalance: normalizeMoney(row.initial_balance ?? 0),
-  isSecret: Boolean(row.is_secret),
+  isSecret:
+    Boolean(row.is_secret) ||
+    String(row.type || "").trim().toLowerCase() === "secret",
   archived: Boolean(row.archived),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -340,11 +346,18 @@ export const toWalletTable = (
   wallet: Omit<WalletAccount, "id" | "createdAt">,
 ): Omit<WalletTable, "id" | "created_at"> => ({
   name: wallet.name,
-  type: wallet.type,
+  type:
+    String(wallet.type || "").trim().toLowerCase() === "secret"
+      ? "cash"
+      : wallet.type,
   icon: wallet.icon || "wallet-outline",
   color: wallet.color || "teal",
   initial_balance: normalizeMoney(wallet.initialBalance ?? 0),
-  is_secret: wallet.isSecret ? 1 : 0,
+  is_secret:
+    wallet.isSecret ||
+    String(wallet.type || "").trim().toLowerCase() === "secret"
+      ? 1
+      : 0,
   archived: wallet.archived ? 1 : 0,
   updated_at: wallet.updatedAt || Date.now(),
   deleted: wallet.deleted ? 1 : 0,

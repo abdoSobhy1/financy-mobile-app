@@ -41,6 +41,7 @@ export function SettingsSections({ settings }: SettingsSectionsProps) {
     setBillingDayInput,
     setShowBillingDayPicker,
     handleToggleTheme,
+    handleRefreshWidgetTheme,
     navigation,
     notifSettings,
     handleReminderToggle,
@@ -161,7 +162,9 @@ export function SettingsSections({ settings }: SettingsSectionsProps) {
                 accessibilityRole="button"
                 accessibilityLabel={`Accent color ${preset.label}`}
                 accessibilityState={{ selected: isSelected }}
-                onPress={() => selectAccentColor(preset.color)}
+                onPress={() => {
+                  void selectAccentColor(preset.color).then(() => handleRefreshWidgetTheme());
+                }}
                 style={{
                   flexDirection: "row",
                   alignItems: "center",

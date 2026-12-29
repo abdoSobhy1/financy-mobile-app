@@ -6,6 +6,7 @@ import { View, Text, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { Button, Modal } from "../../../shared/ui";
+import { isSecretWallet } from "../model/walletVisibility";
 
 interface MoveWalletModalProps {
   showMoveModal: WalletManagementScreenController["showMoveModal"];
@@ -41,10 +42,18 @@ export function MoveWalletModal({
           { color: colors.onSurfaceVariant, marginBottom: spacing.md },
         ]}>
         Select the active wallet to receive all transactions from "{walletToMove?.name}" before deleting it:
+        {walletToMove && isSecretWallet(walletToMove)
+          ? " This is a secret wallet, so only other secret wallets can receive its transactions."
+          : ""}
       </Text>
       <View style={{ gap: 8, marginBottom: spacing.lg }}>
         {wallets
-          .filter((w) => w.id !== walletToMove?.id && !w.archived)
+          .filter(
+            (w) =>
+              w.id !== walletToMove?.id &&
+              !w.archived &&
+              (!walletToMove || !isSecretWallet(walletToMove) || isSecretWallet(w)),
+          )
           .map((w) => {
             const selected = destinationWalletId === w.id;
             return (

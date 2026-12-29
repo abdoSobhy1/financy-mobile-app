@@ -41,6 +41,7 @@ import {
   learnFromUserCorrection,
   listPendingProposals,
   PendingProposal,
+  recordCapturePattern,
   recordConfirmedDedupe,
   resolvePendingProposal,
 } from "../../transactions/services/learningRulesService";
@@ -411,7 +412,13 @@ export function useDashboardScreen() {
   const toggleHideBalances = useCallback(async () => {
     setHideBalances((prev) => {
       const next = !prev;
-      AsyncStorage.setItem("dashboardHideBalances", next ? "true" : "false").catch(() => {});
+      AsyncStorage.setItem("dashboardHideBalances", next ? "true" : "false")
+        .then(() => {
+          // Keep the home-screen widget masking in sync with the dashboard.
+          const { syncWidgetSnapshot } = require("../../wallets/services/widgetDataService");
+          return syncWidgetSnapshot();
+        })
+        .catch(() => {});
       return next;
     });
   }, []);
@@ -623,6 +630,8 @@ export function useDashboardScreen() {
           currency: proposal.currency,
           isForeignCurrency: Boolean(proposal.foreignCurrency),
           possibleDuplicate: proposal.possibleDuplicate,
+          sender: proposal.sender || undefined,
+          reference: proposal.reference || undefined,
           proposalId: proposal.id,
           date: new Date(proposal.date),
           confidence: proposal.confidence,
@@ -654,6 +663,8 @@ export function useDashboardScreen() {
         await resolvePendingProposal(proposal.id, "approved");
         await recordConfirmedDedupe({
           source: proposal.source,
+          sender: proposal.sender || undefined,
+          reference: proposal.reference || undefined,
           amount: proposal.amount,
           type: proposal.type,
           merchant: proposal.description,
@@ -661,12 +672,20 @@ export function useDashboardScreen() {
           transactionId: created.id,
           proposalId: proposal.id,
         }).catch(() => {});
-        if (proposal.categoryId && proposal.description) {
+        if (proposal.description || proposal.sender) {
           learnFromUserCorrection({
             merchant: proposal.description,
+            sender: proposal.sender || undefined,
             categoryId: proposal.categoryId,
-            walletId: proposal.walletId || "default_cash",
+            walletId: proposal.walletId || undefined,
             source: "learned",
+          }).catch(() => {});
+        }
+        if (proposal.type === "expense" && proposal.categoryId) {
+          recordCapturePattern({
+            categoryId: proposal.categoryId,
+            amount: proposal.amount,
+            date: new Date(proposal.date),
           }).catch(() => {});
         }
         setPendingProposals((prev) => prev.filter((p) => p.id !== proposal.id));

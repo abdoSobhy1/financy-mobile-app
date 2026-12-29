@@ -7,7 +7,9 @@ import { UserOnboardingService } from "../services/userOnboardingService";
 // Initial state
 const initialState: AuthState = {
   user: null,
-  loading: false,
+  // Start loading: until the stored session is checked, the navigator must
+  // show its loading screen instead of flashing SignIn at signed-in users.
+  loading: true,
   error: null,
   isAuthenticated: false,
 };
@@ -75,6 +77,7 @@ const authSlice = createSlice({
     setUser: (state, action: PayloadAction<User | null>) => {
       state.user = action.payload;
       state.isAuthenticated = !!action.payload;
+      state.loading = false;
       state.error = null;
     },
 

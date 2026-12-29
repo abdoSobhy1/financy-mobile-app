@@ -34,6 +34,11 @@ import {
   invalidateTransactions,
   updateTransaction,
 } from "../../transactions/store/transactionsSlice";
+import {
+  exactRuleCategoryId,
+  learnFromUserCorrection,
+  recordCapturePattern,
+} from "../../transactions/services/learningRulesService";
 import { walletService } from "../../wallets/services/walletService";
 import { AiLiveFloatingBubble } from "../components/AiLiveFloatingBubble";
 import { AiLiveVoiceModal } from "../components/AiLiveVoiceModal";
@@ -56,6 +61,7 @@ import {
   type LiveVoiceStatus,
 } from "../services/aiLiveVoiceService";
 import { getAiMemories, type AiMemoryItem } from "../services/aiMemoryService";
+import { loadFreshAiDataset } from "../services/freshAiDataset";
 import { cancelVoiceRecording, stopAiSpeech } from "../services/aiVoiceService";
 
 const { LiveOverlayModule } = NativeModules;
@@ -333,12 +339,27 @@ function useLiveVoiceControllerState() {
         );
       }
 
-      const [freshWallets, memories] = await Promise.all([
-        walletService.getWallets().catch(() => wallets),
+      // Await a fresh dataset before building context. On the first
+      // session after launch this lazily mounted host's transactions state
+      // is still [] while the async load is in flight; connecting then
+      // gave the model an empty financial context.
+      const [sessionDataset, memories] = await Promise.all([
+        loadFreshAiDataset({
+          transactions,
+          categories,
+          budgets,
+          debts,
+          debtPayments,
+          wallets,
+          currency,
+          billingPeriodStartDay,
+          includeSecretVaults: params.includeSecretVaults,
+        }),
         getAiMemories().catch(() => [] as AiMemoryItem[]),
       ]);
       if (sessionSeqRef.current !== mySeq) return;
-      setWallets(freshWallets);
+      setTransactions(sessionDataset.transactions);
+      setWallets(sessionDataset.wallets);
 
       const dateRange = getBillingCycleRangeForFilter(
         params.periodFilter,
@@ -348,28 +369,16 @@ function useLiveVoiceControllerState() {
         periodLabel: params.periodFilter,
         startDate: dateRange.startDate,
         endDate: dateRange.endDate,
-        transactions,
-        categories,
-        budgets,
-        debts,
-        debtPayments,
-        wallets: freshWallets,
+        transactions: sessionDataset.transactions,
+        categories: sessionDataset.categories,
+        budgets: sessionDataset.budgets,
+        debts: sessionDataset.debts,
+        debtPayments: sessionDataset.debtPayments,
+        wallets: sessionDataset.wallets,
         currency,
         billingPeriodStartDay,
         includeSecretVaults: params.includeSecretVaults,
       });
-
-      const sessionDataset = {
-        transactions,
-        categories,
-        budgets,
-        debts,
-        debtPayments,
-        wallets: freshWallets,
-        currency,
-        billingPeriodStartDay,
-        includeSecretVaults: params.includeSecretVaults,
-      };
 
       const controller =
         isFreshSession || !controllerRef.current
@@ -622,13 +631,25 @@ function useLiveVoiceControllerState() {
           const dateChanged = !existingDateKey || proposal.date !== existingDateKey;
           const shouldUpdateDate = dateChanged || Boolean(proposal.time);
 
+          const effectiveCategoryId =
+            (await exactRuleCategoryId({
+              description: proposal.description,
+              parsedCategoryId: proposal.categoryId,
+              parsedWalletId: proposal.accountId,
+            })) || proposal.categoryId;
+          learnFromUserCorrection({
+            merchant: proposal.description,
+            categoryId: effectiveCategoryId,
+            walletId: proposal.accountId,
+            categoryName: proposal.categoryName,
+          }).catch(() => {});
           await dispatch(
             updateTransaction({
               id: proposal.transactionId,
               updates: {
                 amount: String(proposal.amount),
                 type: proposal.type,
-                categoryId: proposal.categoryId || "",
+                categoryId: effectiveCategoryId || "",
                 budgetId: proposal.budgetId ?? "",
                 accountId: proposal.accountId || "default_cash",
                 description: proposal.description,
@@ -660,11 +681,32 @@ function useLiveVoiceControllerState() {
           const fallbackCategory = categories.find(
             (c) => c && !c.deleted && c.type === proposal.type,
           );
+          const effectiveCategoryId =
+            (await exactRuleCategoryId({
+              description: proposal.description,
+              parsedCategoryId: proposal.categoryId,
+              parsedWalletId: proposal.accountId,
+            })) ||
+            proposal.categoryId ||
+            fallbackCategory?.id;
+          learnFromUserCorrection({
+            merchant: proposal.description,
+            categoryId: effectiveCategoryId,
+            walletId: proposal.accountId || "default_cash",
+            categoryName: proposal.categoryName || fallbackCategory?.name,
+          }).catch(() => {});
+          if (proposal.type === "expense" && effectiveCategoryId) {
+            recordCapturePattern({
+              categoryId: effectiveCategoryId,
+              amount: proposal.amount,
+              date: parseLocalDateForTx(proposal.date, proposal.time),
+            }).catch(() => {});
+          }
           await dispatch(
             addTransaction({
               amount: String(proposal.amount),
               type: proposal.type,
-              categoryId: proposal.categoryId || fallbackCategory?.id || "",
+              categoryId: effectiveCategoryId || "",
               budgetId: proposal.budgetId || undefined,
               accountId: proposal.accountId || "default_cash",
               description: proposal.description,

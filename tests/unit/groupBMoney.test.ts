@@ -34,8 +34,12 @@ import { filterMemoriesForPrivacy, type AiMemoryItem } from "../../src/features/
 import { resolveLiveProposal } from "../../src/features/analysis/services/aiLiveVoiceService";
 import { offlineFirstSync } from "../../src/infrastructure/sync/OfflineFirstSync";
 import { authService } from "../../src/features/auth/services/authService";
-import { AUTH_GUEST_DATA_PENDING_KEY } from "../../src/features/auth/services/authSessionStorage";
+import {
+  AUTH_GUEST_DATA_PENDING_KEY,
+  AUTH_LAST_USER_KEY,
+} from "../../src/features/auth/services/authSessionStorage";
 import { getCachedOcrQuotaSync } from "../../src/features/receipts/services/ocrRateLimitService";
+import { transformWallet, toWalletTable } from "../../src/infrastructure/database/models";
 import type { Transaction, WalletAccount } from "../../src/shared/types";
 
 function wrapNodeSqlite(raw: DatabaseSync): SqliteLikeDatabase {
@@ -89,6 +93,32 @@ export async function runGroupBMoneyTests(): Promise<void> {
         ('secret_flag', 'Hidden Vault', 'cash', 5000, 1, 0),
         ('secret_legacy_type', 'Legacy Secret', 'secret', 3000, 0, 0);
     `);
+
+    // ── B2 (normalization). type='secret' <=> isSecret in both directions ──
+    {
+      const legacyRow: any = {
+        id: "w_legacy_secret", name: "Legacy", type: "secret", icon: "lock-closed",
+        color: "gray", initial_balance: 10, is_secret: 0, archived: 0,
+        created_at: "", updated_at: 0, deleted: 0, sync_status: "synced",
+      };
+      const transformed = transformWallet(legacyRow);
+      assert.equal(transformed.isSecret, true, "transformWallet: type='secret' implies isSecret");
+      assert.equal(transformed.type, "cash", "transformWallet: type='secret' normalizes to cash");
+      const table = toWalletTable({ ...transformed, type: "secret" as any, isSecret: false });
+      assert.equal(table.is_secret, 1, "toWalletTable: type='secret' implies is_secret=1");
+      assert.equal(table.type, "cash", "toWalletTable: type='secret' normalizes to cash");
+
+      const created = await walletRepo.createWallet(
+        { name: "Created Secret", type: "secret" as any, isSecret: false, initialBalance: 0, icon: "lock-closed", color: "gray", updatedAt: Date.now() },
+        { skipSync: true },
+      );
+      assert.equal(created.isSecret, true, "createWallet: type='secret' implies isSecret");
+      assert.equal(created.type, "cash");
+      const storedRow = rawDb.prepare("SELECT type, is_secret FROM wallets WHERE id = ?").get(created.id) as any;
+      assert.equal(storedRow.is_secret, 1, "createWallet stores is_secret=1 for type='secret'");
+      assert.equal(storedRow.type, "cash");
+      rawDb.exec(`DELETE FROM wallets WHERE id = '${created.id}';`);
+    }
 
     // ── B1. Archived wallets: period history, net worth, transfers in/out, unknown wallet ──
     {
@@ -445,6 +475,45 @@ export async function runGroupBMoneyTests(): Promise<void> {
       const hasMerchantRules = corruptRaw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='merchant_rules'").get();
       assert.ok(hasMerchantRules, "Missing table self-repaired");
 
+      // 3b) v3 DB missing merchant_rules entirely: v4 rebuild must not crash-loop
+      const v3Raw = new DatabaseSync(":memory:");
+      await runDatabaseMigrations(wrapNodeSqlite(v3Raw));
+      v3Raw.exec("DROP TABLE merchant_rules; PRAGMA user_version = 3;");
+      const v3Mig = await runDatabaseMigrations(wrapNodeSqlite(v3Raw));
+      assert.equal(v3Mig.toVersion, CURRENT_SCHEMA_VERSION, "v3 missing merchant_rules migrates to current");
+      assert.ok(
+        v3Raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='merchant_rules'").get(),
+        "merchant_rules recreated by v4 migration",
+      );
+      v3Raw.close();
+
+      // 3c) clearAllData is atomic and clears sync_log
+      const clearRaw = new DatabaseSync(":memory:");
+      const clearAdapter = wrapNodeSqlite(clearRaw);
+      await runDatabaseMigrations(clearAdapter);
+      clearRaw.exec(`
+        INSERT INTO transactions (id, amount, type, description, date) VALUES ('t_clear', 10, 'expense', 'x', '2026-01-01T00:00:00.000Z');
+        INSERT INTO sync_log (table_name, record_id, operation, payload, created_at) VALUES ('transactions', 't_clear', 'insert', '{}', 0);
+      `);
+      dbManager.db = clearAdapter;
+      dbManager.isInitialized = true;
+      await dbManager.clearAllData();
+      assert.equal((clearRaw.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c, 0, "clearAllData wipes transactions");
+      assert.equal((clearRaw.prepare("SELECT COUNT(*) AS c FROM sync_log").get() as any).c, 0, "clearAllData wipes sync_log outbox");
+      // Failure mid-wipe rolls back (drop a table the wipe deletes from)
+      clearRaw.exec(`
+        INSERT INTO transactions (id, amount, type, description, date) VALUES ('t_keep', 10, 'expense', 'x', '2026-01-01T00:00:00.000Z');
+        DROP TABLE pending_proposals;
+      `);
+      await assert.rejects(() => dbManager.clearAllData());
+      assert.equal(
+        (clearRaw.prepare("SELECT COUNT(*) AS c FROM transactions WHERE id='t_keep'").get() as any).c,
+        1,
+        "clearAllData rolls back on failure — no half-wiped state",
+      );
+      dbManager.db = adapter;
+      clearRaw.close();
+
       // 4) Interrupted-reset recovery + atomic resetDatabase rollback on error
       const atomicRaw = new DatabaseSync(":memory:");
       const atomicAdapter = wrapNodeSqlite(atomicRaw);
@@ -487,6 +556,21 @@ export async function runGroupBMoneyTests(): Promise<void> {
       await AsyncStorage.setItem("@financy_sms_detector_config_v1", JSON.stringify({ bankSenders: ["CUSTOM"] }));
       await AsyncStorage.setItem("sms_detection_enabled", "true");
       await AsyncStorage.setItem("financy_categories_seeded_v1_userA", "true");
+      const b7SurvivingKeys = [
+        "@financy_smart_nudge_settings_v1",
+        "@financy_smart_nudge_state_v1",
+        "@financy_pending_nudge_meta_v1",
+        "budgetAlertNotificationsSentByDay",
+        "@financy_history_learning_backfill_v1",
+        "@financy_widget_seeded_amounts_v1",
+        "@financy_ai_chat_model_v1",
+        "@financy_ai_tts_reply_cache_v1",
+        "@financy_ai_voice_sample_cache_v1",
+        "@financy_gemini_daily_usage",
+      ];
+      for (const key of b7SurvivingKeys) {
+        await AsyncStorage.setItem(key, JSON.stringify({ stale: true }));
+      }
 
       // Mock Firebase auth getAuth() to avoid network call in node test
       const origGetAuth = (authService as any).getAuth;
@@ -508,9 +592,54 @@ export async function runGroupBMoneyTests(): Promise<void> {
       assert.equal(await AsyncStorage.getItem("@financy_sms_detector_config_v1"), null, "SMS config cleared");
       assert.equal(await AsyncStorage.getItem("sms_detection_enabled"), null, "SMS enabled flag cleared");
       assert.equal(await AsyncStorage.getItem("financy_categories_seeded_v1_userA"), null, "User seeded flag cleared");
+      for (const key of b7SurvivingKeys) {
+        assert.equal(await AsyncStorage.getItem(key), null, `B7 surviving key cleared: ${key}`);
+      }
 
       const remainingTxs = (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c;
       assert.equal(remainingTxs, 0, "SQLite transactions wiped on sign-out");
+
+      // B7: guest adoption only on explicit signUp intent — a plain sign-in
+      // with a stale guest flag wipes local guest data instead of adopting it.
+      rawDb.exec(
+        "INSERT INTO transactions (id, amount, type, description, date) VALUES ('t_guest', 10, 'expense', 'guest spend', '2026-01-01T00:00:00.000Z');",
+      );
+      await AsyncStorage.setItem(AUTH_LAST_USER_KEY, "guest");
+      await AsyncStorage.setItem(AUTH_GUEST_DATA_PENDING_KEY, "true");
+      await (authService as any).saveSession({
+        uid: "user_signin",
+        email: "a@example.com",
+        displayName: "A",
+        emailVerified: true,
+        isGuest: false,
+      });
+      assert.equal(
+        (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions WHERE id='t_guest'").get() as any).c,
+        0,
+        "Plain sign-in must NOT adopt stale guest data",
+      );
+
+      // Explicit signUp adoption preserves it.
+      rawDb.exec(
+        "INSERT INTO transactions (id, amount, type, description, date) VALUES ('t_guest2', 10, 'expense', 'guest spend', '2026-01-01T00:00:00.000Z');",
+      );
+      await AsyncStorage.setItem(AUTH_LAST_USER_KEY, "guest");
+      await AsyncStorage.setItem(AUTH_GUEST_DATA_PENDING_KEY, "true");
+      await (authService as any).saveSession(
+        {
+          uid: "user_signup",
+          email: "b@example.com",
+          displayName: "B",
+          emailVerified: true,
+          isGuest: false,
+        },
+        { adoptGuestData: true },
+      );
+      assert.equal(
+        (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions WHERE id='t_guest2'").get() as any).c,
+        1,
+        "Explicit signUp adoption preserves guest data",
+      );
     }
 
     console.log("PASS: Group B money correctness regression tests (B1, B2, B3, B5, B6, B7) passed");

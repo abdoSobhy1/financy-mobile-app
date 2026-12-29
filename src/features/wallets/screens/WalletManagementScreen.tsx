@@ -40,6 +40,7 @@ export const WalletManagementScreen: React.FC = () => {
     setDestinationWalletId,
     showEditorModal,
     setShowEditorModal,
+    editorPreset,
     editingWallet,
     showTransferModal,
     setShowTransferModal,
@@ -144,6 +145,8 @@ export const WalletManagementScreen: React.FC = () => {
       <WalletEditorModal
         visible={showEditorModal}
         editingWallet={editingWallet}
+        initialType={editorPreset.initialType}
+        initialName={editorPreset.initialName}
         currentBalance={editingWallet ? walletBalances[editingWallet.id] || 0 : 0}
         onClose={() => setShowEditorModal(false)}
         onSave={handleSaveWallet}

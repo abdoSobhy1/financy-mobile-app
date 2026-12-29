@@ -10,6 +10,7 @@ import { hasRestoredCloudData, markCloudDataRestored, invalidateCloudRestore } f
 import { applyRestoreBatches, RestoreWrite, RestoreWriter } from "./restoreBatches";
 import { SmsSettingsRepository, validateSmsPreferences } from "../../features/sms/services/smsSettingsRepository";
 import { cleanDebtData } from "../../shared/utils/validation";
+import { debounce } from "./syncGuards";
 
 export type SyncDispatchListener = (tableName: string, recordId: string) => void;
 let syncDispatchListener: SyncDispatchListener | null = null;
@@ -635,25 +636,28 @@ class OfflineFirstSync {
    * Setup network listener to auto-sync when coming online
    */
   public setupNetworkListener(): () => void {
-    const unsubscribe = NetInfo.addEventListener(async (state) => {
-      if (state.isConnected) {
+    // Debounce flapping connectivity and run push then pull sequentially
+    // so they cannot race each other on every reconnect event.
+    const onNetworkRestored = debounce(() => {
+      void (async () => {
         if (!(await authService.isCloudSyncAllowedAsync())) return;
-
-        // Force local pending operations to cloud
-        this.forceSyncAll().catch((error) => {
+        try {
+          await this.forceSyncAll();
+        } catch (error) {
           console.error("Auto-sync on network restore failed:", error);
-        });
-
-        // Also perform a delta pull from cloud to update local DB
-        syncService
-          .performDeltaSync()
-          .catch((err) =>
-            console.error("Delta sync on network restore failed:", err),
-          );
-      } else {
+        }
+        try {
+          await syncService.performDeltaSync();
+        } catch (error) {
+          console.error("Delta sync on network restore failed:", error);
+        }
+      })();
+    }, 1500);
+    const unsubscribe = NetInfo.addEventListener((state) => {
+      if (state.isConnected) {
+        onNetworkRestored();
       }
     });
-
     return unsubscribe;
   }
 

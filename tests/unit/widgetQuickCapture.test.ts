@@ -156,6 +156,14 @@ export async function runWidgetQuickCaptureTests(): Promise<void> {
     assert.equal(logRes.snapshot?.todaySpent, 605);
     assert.equal(logRes.snapshot?.cashBalance, 950);
 
+    // Widget cash log records a capture pattern for smart suggestions
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const patternRow = rawDb
+      .prepare("SELECT * FROM capture_patterns WHERE category_id = ?")
+      .get(catCoffee.id) as any;
+    assert.ok(patternRow, "Widget quick log must record a capture pattern");
+    assert.equal(Number(patternRow.typical_amount_minor), 5000);
+
     const outboxRow = rawDb
       .prepare("SELECT * FROM sync_log WHERE table_name = 'transactions' AND record_id = ?")
       .get(logRes.transactionId!) as any;

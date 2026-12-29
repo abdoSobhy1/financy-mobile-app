@@ -15,6 +15,7 @@ import {
   applyDismissal,
   applyNudgeAction,
   applyTransactionLoggedFeedback,
+  buildTomorrowNudgeParams,
   computeIntentWeights,
   computeSnoozeSchedule,
   DEFAULT_NUDGE_STATE,
@@ -25,6 +26,7 @@ import {
   NudgeRuntimeState,
   planNudgesForDay,
   selectTemplateWithoutRepeat,
+  shouldReplanToday,
 } from "../../src/infrastructure/notifications/nudgeEngine";
 import {
   NUDGE_TEMPLATES,
@@ -32,6 +34,7 @@ import {
 } from "../../src/infrastructure/notifications/nudgeMessages";
 import NotificationService, {
   NUDGE_ACTION_CLEAN_DAY,
+  NUDGE_DISMISS_ACTION_IDS,
   NUDGE_ACTION_QUICK_CASH,
   NUDGE_ACTION_SNOOZE,
   NUDGE_ACTION_VOICE,
@@ -340,6 +343,77 @@ async function runSmartNudgeTests() {
     assert.ok(!seen14.has(tpl.id), `Template ${tpl.id} repeated within 14 days`);
     seen14.add(tpl.id);
     lastUsed[tpl.id] = ms;
+  }
+
+
+  // 12. Replan gate: once/day non-forced, force always, timezone change replans
+  const gateNow = new Date(2026, 5, 20, 12, 0, 0, 0);
+  const gateState: NudgeRuntimeState = {
+    ...DEFAULT_NUDGE_STATE,
+    lastReplanDateKey: "2026-06-20",
+    lastTimezoneOffsetMinutes: gateNow.getTimezoneOffset(),
+  };
+  assert.equal(shouldReplanToday(gateState, gateNow, false), false, "same-day foreground/widget replan is gated");
+  assert.equal(shouldReplanToday(gateState, gateNow, true), true, "forced replan (log/settings) always runs");
+  assert.equal(shouldReplanToday(gateState, new Date(2026, 5, 21, 8, 0, 0, 0), false), true, "new day replans");
+  assert.equal(
+    shouldReplanToday(
+      { ...gateState, lastTimezoneOffsetMinutes: gateNow.getTimezoneOffset() + 60 },
+      gateNow,
+      false,
+    ),
+    true,
+    "timezone change replans",
+  );
+
+  // 13. Tomorrow params: stale amounts blanked, day counts recomputed
+  const tomorrowParams = buildTomorrowNudgeParams({
+    ...SAMPLE_PARAMS,
+    daysLeft: "9",
+    silentDays: "2",
+    currency: "EGP",
+  });
+  assert.equal(tomorrowParams.today, "0");
+  assert.equal(tomorrowParams.safe, "");
+  assert.equal(tomorrowParams.cash, "");
+  assert.equal(tomorrowParams.cycle, "");
+  assert.equal(tomorrowParams.diff, "");
+  assert.equal(tomorrowParams.top, "");
+  assert.equal(tomorrowParams.daysLeft, "8");
+  assert.equal(tomorrowParams.silentDays, "3");
+
+  // 14. Snooze cap vs shown+pending on the scheduled date; denied snooze
+  // does not burn the once-per-day allowance
+  const capState: NudgeRuntimeState = {
+    ...DEFAULT_NUDGE_STATE,
+    shownTodayByDate: {
+      "2026-06-20": {
+        identifiers: ["a", "b", "c"],
+        templateIds: [],
+        intents: [],
+        minutes: [],
+      },
+    },
+  };
+  const snoozeCap = computeSnoozeSchedule(noon, DEFAULT_SMART_NUDGE_SETTINGS, capState, {
+    pendingOnScheduledDay: 2,
+  });
+  assert.equal(snoozeCap.allowed, false, "3 shown + 2 pending = 5/day cap, snooze denied");
+  assert.equal(snoozeCap.reason, "daily_cap_reached");
+  const deniedState = applyNudgeAction(capState, "snooze", noon, "cap1", null);
+  assert.equal(deniedState.snoozedDateKey, capState.snoozedDateKey ?? null);
+  const snoozeOk = computeSnoozeSchedule(noon, DEFAULT_SMART_NUDGE_SETTINGS, capState, {
+    pendingOnScheduledDay: 1,
+  });
+  assert.equal(snoozeOk.allowed, true, "3 shown + 1 pending + snooze = 5, allowed");
+
+  // 15. Dismissal identifiers + honest diff/weekly copy
+  assert.ok(NUDGE_DISMISS_ACTION_IDS.has("com.apple.UNNotificationDismissActionIdentifier"));
+  for (const tpl of NUDGE_TEMPLATES) {
+    if (tpl.body.includes("{diff}")) {
+      assert.ok(tpl.body.includes("{diff}% less"), `diff wording must say less: ${tpl.id}`);
+    }
+    assert.ok(!/weekly|7-day/i.test(`${tpl.title} ${tpl.body} ${tpl.minimalBody}`), `cycle copy must not claim weekly: ${tpl.id}`);
   }
 
   console.log("PASS: Phase 4 smart randomized nudges, 7-day schedule, suppressions, 54 templates x 3 tones, and action routing tests passed");

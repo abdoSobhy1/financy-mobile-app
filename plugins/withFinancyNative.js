@@ -9,11 +9,17 @@ const {
 } = require("@expo/config-plugins");
 const fs = require("fs");
 const path = require("path");
+const { replaceOrThrow } = require("./patchUtils");
 
 const NATIVE_ROOT = path.join(__dirname, "native", "android");
 
 function copyDirRecursive(src, dest) {
-  if (!fs.existsSync(src)) return;
+  if (!fs.existsSync(src)) {
+    throw new Error(
+      `[withFinancyNative] Native source directory missing: ${src}. ` +
+        `Refusing to prebuild without the Financy native modules.`,
+    );
+  }
   fs.mkdirSync(dest, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     const srcPath = path.join(src, entry.name);
@@ -60,7 +66,9 @@ function withFinancyNative(config) {
     }
 
     const app = manifest.application?.[0];
-    if (!app) return modConfig;
+    if (!app) {
+      throw new Error("[withFinancyNative] AndroidManifest has no <application> element to patch.");
+    }
 
     // ML Kit OCR + Barcode metadata
     if (!app["meta-data"]) app["meta-data"] = [];
@@ -78,6 +86,9 @@ function withFinancyNative(config) {
     const mainActivity = app.activity?.find(
       (a) => a.$?.["android:name"] === ".MainActivity",
     );
+    if (!mainActivity) {
+      throw new Error("[withFinancyNative] MainActivity not found in AndroidManifest; cannot register share/deep-link intents.");
+    }
     if (mainActivity) {
       if (!mainActivity["intent-filter"]) mainActivity["intent-filter"] = [];
 
@@ -263,9 +274,11 @@ function withFinancyNative(config) {
   config = withProjectBuildGradle(config, (modConfig) => {
     let contents = modConfig.modResults.contents;
     if (!contents.includes("https://www.jitpack.io")) {
-      contents = contents.replace(
+      contents = replaceOrThrow(
+        contents,
         /(allprojects\s*\{\s*repositories\s*\{[\s\S]*?mavenCentral\(\))/,
         `$1\n    maven { url 'https://www.jitpack.io' }`,
+        "android/build.gradle JitPack repository",
       );
       modConfig.modResults.contents = contents;
     }
@@ -276,15 +289,19 @@ function withFinancyNative(config) {
   config = withAppBuildGradle(config, (modConfig) => {
     let contents = modConfig.modResults.contents;
     if (!contents.includes("com.github.QWEA0:liquidglass")) {
-      contents = contents.replace(
+      contents = replaceOrThrow(
+        contents,
         /implementation\("com\.facebook\.react:react-android"\)/,
         `implementation("com.facebook.react:react-android")\n    implementation("com.github.QWEA0:liquidglass:v2.0.11")`,
+        "android/app/build.gradle LiquidGlass dependency",
       );
     }
     if (!contents.includes("abiFilters")) {
-      contents = contents.replace(
+      contents = replaceOrThrow(
+        contents,
         /(buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL"[^\n]*\n)/,
         `$1\n        ndk {\n            abiFilters (*((findProperty('reactNativeArchitectures') ?: 'arm64-v8a').split(',')))\n        }\n`,
+        "android/app/build.gradle abiFilters",
       );
     }
     modConfig.modResults.contents = contents;
@@ -306,9 +323,11 @@ function withFinancyNative(config) {
     ];
     for (const pkg of packagesToRegister) {
       if (!contents.includes(pkg)) {
-        contents = contents.replace(
+        contents = replaceOrThrow(
+          contents,
           /PackageList\(this\)\.packages\.apply\s*\{/,
           `PackageList(this).packages.apply {\n          add(${pkg})`,
+          `MainApplication.kt package registration (${pkg})`,
         );
       }
     }
@@ -320,21 +339,27 @@ function withFinancyNative(config) {
   config = withMainActivity(config, (modConfig) => {
     let contents = modConfig.modResults.contents;
     if (!contents.includes("import android.content.Intent")) {
-      contents = contents.replace(
+      contents = replaceOrThrow(
+        contents,
         "import android.os.Bundle",
         "import android.content.Intent\nimport android.os.Bundle",
+        "MainActivity.kt Intent import",
       );
     }
     if (!contents.includes("ShareIntentModule.captureIntent(this, intent)")) {
-      contents = contents.replace(
+      contents = replaceOrThrow(
+        contents,
         "super.onCreate(null)",
         "super.onCreate(null)\n    if (savedInstanceState == null) {\n      ShareIntentModule.captureIntent(this, intent)\n    }",
+        "MainActivity.kt captureIntent in onCreate",
       );
     }
     if (!contents.includes("override fun onNewIntent(")) {
-      contents = contents.replace(
+      contents = replaceOrThrow(
+        contents,
         /override fun getMainComponentName\(\): String = "main"/,
         `override fun onNewIntent(intent: Intent) {\n    super.onNewIntent(intent)\n    setIntent(intent)\n    ShareIntentModule.captureIntent(this, intent)\n  }\n\n  override fun getMainComponentName(): String = "main"`,
+        "MainActivity.kt onNewIntent",
       );
     }
     modConfig.modResults.contents = contents;
@@ -382,11 +407,14 @@ function withFinancyNative(config) {
       );
       const keepMarker = "-keep class com.sobhy.financy.** { *; }";
       const customProguard = `\n# Keep custom Financy native classes, Liquid Glass, Expo modules, and ML Kit OCR\n-keep class com.sobhy.financy.** { *; }\n-keep class com.example.liquidglass.** { *; }\n-keep class com.example.blur.** { *; }\n-keep class expo.modules.** { *; }\n-keep class com.google.mlkit.** { *; }\n-keep class com.google.android.gms.** { *; }\n-dontwarn com.google.mlkit.**\n-dontwarn com.google.android.odml.**\n-dontwarn com.gemalto.jp2.JP2Decoder\n`;
-      if (fs.existsSync(proguardPath)) {
-        const current = fs.readFileSync(proguardPath, "utf8");
-        if (!current.includes(keepMarker)) {
-          fs.writeFileSync(proguardPath, current + customProguard, "utf8");
-        }
+      if (!fs.existsSync(proguardPath)) {
+        throw new Error(
+          `[withFinancyNative] proguard-rules.pro missing at ${proguardPath}; cannot add Financy keep rules.`,
+        );
+      }
+      const current = fs.readFileSync(proguardPath, "utf8");
+      if (!current.includes(keepMarker)) {
+        fs.writeFileSync(proguardPath, current + customProguard, "utf8");
       }
       return modConfig;
     },

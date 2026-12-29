@@ -3,7 +3,7 @@
 <div align="center">
   <img src="./assets/icon.png" alt="Financy Logo" width="96" height="96" />
   <h3>An Offline-First Android-First Expense Tracker Built for Cash-Heavy Spending</h3>
-  <p>2-Tap Home-Screen Cash Widget • Local-First Learning Rules • Bank & InstaPay SMS/Notification Parsing • Egyptian Arabic Voice Logging • Smart Randomized Arabic Nudges</p>
+  <p>2-Tap Home-Screen Cash Widget • Local-First Learning Rules • Bank & InstaPay SMS/Notification Parsing • Egyptian Arabic Voice Logging • Smart Randomized English Nudges</p>
 </div>
 
 ---
@@ -17,29 +17,28 @@ Most expense trackers fail because every small cash purchase costs a decision—
 ## ✨ Key Product & Engineering Features
 
 ### 1. ⚡ 2-Tap Android Home-Screen Cash Widget, Shortcuts & Share Target
-- **Native Kotlin `AppWidgetProvider` (`4×2` & `4×1`, RTL, Dark/Light)**: Shows today's spend, daily safe-to-spend until payday, cash wallet balance, amount chips (`20 / 50 / 100 / مبلغ آخر`), and your top 4 frequent cash categories.
-- **Zero-Launch 2-Tap Capture + 10s Undo**: Tap amount → tap category (or reverse) to write directly to SQLite + sync outbox via `WidgetHeadlessTask` without opening the app, with a 10-second `"تراجع"` undo banner and double-tap debounce.
-- **App Shortcuts & Share Target**: Long-press shortcuts (`سجّل كاش`, `صوت`, `صوّر فاتورة`) plus Android `ACTION_SEND` sharing for bank text or receipt/InstaPay screenshots.
+- **Native Kotlin `AppWidgetProvider` (`4×2` & `4×1`, RTL, Dark/Light)**: Shows today's spend, daily safe-to-spend until payday, cash wallet balance, amount chips (`20 / 50 / 100 / Other`), and your top 4 frequent cash categories.
+- **Zero-Launch 2-Tap Capture + 10s Undo**: Tap amount → tap category (or reverse) to write directly to SQLite + sync outbox via `WidgetHeadlessTask` without opening the app, with a 10-second "Undo" banner and double-tap debounce.
+- **App Shortcuts & Share Target**: Long-press shortcuts (Log Cash, Voice, Scan Receipt) plus Android `ACTION_SEND` sharing for bank text or receipt/InstaPay screenshots.
 - **Unified Expo Config Plugin (`plugins/withFinancyNative.js`)**: Clean `npx expo prebuild --platform android` reproduces the widget, shortcuts, share target, SMS receiver, bank notification listener, and native modules from source.
 
 ### 2. 🧠 Local-First Learning, Egyptian Arabic Capture & Strict Privacy
 - **Local Learned Rules (`merchant_rules`, `sender_rules`, `capture_patterns`)**: Correct a merchant once and future captures pre-fill automatically with calibrated confidence (`exact rule` → high confidence, `fuzzy` → confirm, `uncertain/foreign currency` → review inbox). Inspect, add, or delete rules anytime in Settings.
-- **Egyptian Arabic Voice & Multi-Item Cash Capture**: Parses phrases like `"قهوة ٥٠ ومواصلات ٢٠"`, Arabic-Indic digits (`٠-٩`), Egyptian spoken numbers (`ألف`, `ألفين`, `نص`, `ربع`, `خمسيناية`, `مية وخمسين`), and decimal commas (`12,50` → `12.50`). Verified in CI on a **100-sample synthetic eval set** (60 cash phrases + 40 bank SMS): **100.0% amount accuracy**, **96.9% category accuracy**.
+- **Egyptian Arabic Voice & Multi-Item Cash Capture**: Parses phrases like `"قهوة ٥٠ ومواصلات ٢٠"`, Arabic-Indic digits (`٠-٩`), Egyptian spoken numbers (`ألف`, `ألفين`, `نص`, `ربع`, `خمسيناية`, `مية وخمسين`), and decimal commas (`12,50` → `12.50`). Measured parser-only (no test-side synonym oracle) in CI on a **100-sample synthetic eval set** (60 cash phrases + 40 bank SMS), plus negative OTP/promo/declined/balance-only/pending-request samples that must not parse: **100.0% amount accuracy (100/100)**, **59.8% category accuracy (58/97)** on that synthetic suite. Synthetic-suite numbers are not a real-world accuracy claim; category guessing is the known weak spot.
 - **Privacy Guardrails**: Raw SMS/notification text never leaves the device by default and is never stored in plaintext. Cloud SMS AI is opt-in only with an Arabic disclosure and automatic redaction of balances, card fragments, references, and digit sequences ≥ 4. Secret wallets (`is_secret`) are excluded from the widget, notifications, default exports, and every AI surface (chat, insights, live voice, SMS, OCR).
 
-### 3. 🔔 Smart Randomized Egyptian Arabic Nudges
-- **Replaces Fixed Reminders**: Learns your active windows over 28 days (defaults `10:00–13:00` and `18:00–22:00`), randomizes minutes with ≥ 4h spacing, never repeats yesterday's minute, respects editable quiet hours (`23:00–08:00`), caps daily nudges (`0–3`), pauses 3 days after 3 consecutive dismissals, and suppresses automatically once you log 2+ transactions or tap `"ما صرفتش النهاردة"`.
-- **54 Data-Backed Templates × 3 Distinct Tones**: `هادي` (calm), `مرح` (playful), and `صريح` (direct), with 14-day no-repeat rotation and lock-screen privacy levels.
-- **Actionable Notification Buttons**: `"سجّل كاش"`, `"صوت"`, `"ما صرفتش النهاردة"` (background), and `"فكّرني بعدين"` (+2h once/day).
+### 3. 🔔 Smart Randomized English Nudges
+- **Replaces Fixed Reminders**: Learns your active windows from transaction/app activity over 28 days (defaults `10:00–13:00` and `18:00–22:00`), randomizes minutes, respects editable quiet hours (`23:00–08:00`), caps daily nudges at **5/day by default** (configurable `0–5`, counting ones already shown), pauses 3 days after 3 consecutive dismissals, and suppresses automatically once you log 2+ transactions or tap "No Spend Today".
+- **Data-Backed English Templates × 3 Tones**: calm, playful, and direct, with no-repeat rotation and minimal lock-screen content by default (no amounts on the lock screen unless you opt in).
+- **Actionable Notification Buttons**: "Log Cash" (or "Voice" if set as the primary action), "No Spend Today" (background), and "Snooze 2h" (background, once/day). Android shows at most 3 action buttons.
 
 ### 4. 📊 SQLite Performance & Measured Benchmarks
-Measured on a deterministic **10,000-transaction** SQLite fixture (`scripts/perf/seed10k.cjs`, median of 5 runs):
-- **Dashboard SQL aggregates**: `333.12 ms` → **`17.34 ms`** (**19.2x faster**)
-- **Transaction list first page (`LIMIT 50` keyset pagination)**: `288.04 ms` → **`0.35 ms`** (**823x faster**)
-- **Analysis screen SQL `GROUP BY`**: `691.72 ms` → **`14.80 ms`** (**46.7x faster**)
-- **Debounced SQL search keystroke**: `431.95 ms` → **`0.80 ms`** (**540x faster**)
-- **Production Android JS bundle**: `7.25 MB` → **`6.86 MB`** (`-5.4%`)
-- **Release APK (`arm64-v8a`, Hermes + R8)**: `44.53 MB` → **`40.17 MB`** (`-9.8%`, CI-enforced `<= +5%` budget)
+Re-measured 2026-12-29 on a deterministic **10,000-transaction** SQLite fixture (`scripts/perf/seed10k.cjs`, median of 5 runs, Node v24.22.1 on x86_64, development host — not a phone). "JS baseline" simulates the old load-everything-into-JS path; "SQL" is a hand-written approximation of the repository queries in `scripts/perf/benchQueries.cjs`, not the exact repository SQL, so treat these as order-of-magnitude, host-specific numbers. No speedup ratios are claimed.
+- **Dashboard aggregates**: `65.35 ms` (JS baseline) → **`10.35 ms`** (SQL approximation)
+- **Transaction list first page (`LIMIT 50`)**: `75.54 ms` → **`0.35 ms`**
+- **Analysis aggregates**: `78.23 ms` → **`16.36 ms`**
+- **Search keystroke**: `72.67 ms` → **`0.89 ms`**
+- Query budgets from `scripts/perf/budgets.json` are enforced in CI by `scripts/perf/checkQueryBudgets.cjs`; the APK/AAB size budget (`<= +5%`) by `scripts/perf/checkBuildSize.cjs`. Bundle and cold-start numbers were not re-measured in this pass and are not claimed here.
 - Full breakdown and re-run instructions: [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ### 5. 👛 Multi-Wallet Cockpit, Secret Vaults, Payday Budgets & Data Portability
@@ -58,9 +57,9 @@ Measured on a deterministic **10,000-transaction** SQLite fixture (`scripts/perf
 | **State Management** | Redux Toolkit (`@reduxjs/toolkit`) with staleness guards + SQLite repositories |
 | **Cloud & Auth** | Optional Firebase Authentication + Cloud Firestore (Transactional Outbox + `onSnapshot`) |
 | **OCR & Speech** | `@dariyd/react-native-text-recognition`, `react-native-document-scanner-plugin`, `@jamsch/expo-speech-recognition` |
-| **Security** | `expo-secure-store` (headers-only Gemini API keys, wiped on sign-out) |
+| **Security** | `expo-secure-store` for API keys; Gemini key sent in the `x-goog-api-key` header (including the Live Voice WebSocket), never in a URL |
 | **UI & Charts** | Dark/Light Theme Engine, `react-native-reanimated`, `react-native-svg` |
-| **Build Optimization** | R8 Code Shrinking, Resource Shrinking, `arm64-v8a` ABI Filtering (`40.17 MB` Release APK) |
+| **Build Optimization** | R8 Code Shrinking, Resource Shrinking, `arm64-v8a` ABI Filtering (APK/AAB size budget enforced in CI) |
 
 ---
 

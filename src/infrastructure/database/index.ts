@@ -256,7 +256,9 @@ const V3_LEARNING_AND_PRIVACY_DDL = `
     possible_duplicate INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'dismissed')),
     date TEXT NOT NULL,
-    created_at INTEGER NOT NULL DEFAULT 0
+    created_at INTEGER NOT NULL DEFAULT 0,
+    sender TEXT,
+    reference TEXT
   );
 
   CREATE TABLE IF NOT EXISTS dismissed_insights (
@@ -353,6 +355,8 @@ const REQUIRED_COLUMNS: Record<string, Array<{ name: string; definition: string 
     { name: "foreign_currency", definition: "TEXT" },
     { name: "to_account_id", definition: "TEXT" },
     { name: "possible_duplicate", definition: "INTEGER NOT NULL DEFAULT 0" },
+    { name: "sender", definition: "TEXT" },
+    { name: "reference", definition: "TEXT" },
   ],
   merchant_rules: [
     { name: "evidence_count", definition: "INTEGER NOT NULL DEFAULT 0" },
@@ -500,6 +504,21 @@ export async function runDatabaseMigrations(database: SqliteLikeDatabase): Promi
   if (version < 4) {
     await database.execAsync("BEGIN IMMEDIATE;");
     try {
+      // B6: a v3 DB missing merchant_rules (partial/interrupted migration)
+      // must not crash the rebuild below and loop forever at version 3.
+      await database.execAsync(`
+        CREATE TABLE IF NOT EXISTS merchant_rules (
+          id TEXT PRIMARY KEY,
+          normalized_keyword TEXT NOT NULL UNIQUE,
+          display_keyword TEXT NOT NULL,
+          category_id TEXT,
+          wallet_id TEXT,
+          hit_count INTEGER NOT NULL DEFAULT 1,
+          evidence_count INTEGER NOT NULL DEFAULT 0,
+          last_used INTEGER NOT NULL DEFAULT 0,
+          source TEXT NOT NULL DEFAULT 'learned' CHECK (source IN ('learned', 'manual', 'history'))
+        );
+      `);
       // Rebuild merchant_rules to widen source CHECK constraint to include 'history' while preserving all rows
       const mrCols = (await database.getAllAsync<{ name: string }>("PRAGMA table_info(merchant_rules)")).map((c) => c.name);
       const hasEvidence = mrCols.includes("evidence_count");
@@ -713,6 +732,8 @@ export class DatabaseManager {
       clearSmsConfigCache?.();
       const { walletService } = require("../../features/wallets/services/walletService");
       walletService.clearCache();
+      const { clearAllChatImages } = require("../../features/analysis/services/aiChatMediaService");
+      await clearAllChatImages().catch(() => {});
     } catch (e) {
       console.warn("Could not clear guest seeded flags or wallet cache on resetDatabase:", e);
     }
@@ -723,28 +744,44 @@ export class DatabaseManager {
     if (!this.db) return;
     await invalidateCloudRestore();
 
-    await this.db.execAsync(`
-      DELETE FROM debt_payments;
-      DELETE FROM debts;
-      DELETE FROM transactions;
-      DELETE FROM budgets;
-      DELETE FROM merchant_rules;
-      DELETE FROM sender_rules;
-      DELETE FROM capture_patterns;
-      DELETE FROM capture_dedupe;
-      DELETE FROM pending_proposals;
-      DELETE FROM dismissed_insights;
-      DELETE FROM rule_tombstones;
-      UPDATE settings SET 
-        billing_period_start_day = 1,
-        currency = 'USD',
-        firebase_sync = 0,
-        theme = 'dark',
-        updated_at = '1970-01-01T00:00:00.000Z',
-        sync_updated_at = 0,
-        sync_status = 'synced'
-      WHERE id = 'default';
-    `);
+    // B6: atomic — a kill/failure mid-wipe rolls back instead of leaving
+    // half-cleared data. sync_log is cleared too so stale outbox rows can
+    // never resurrect wiped records into the next account/session.
+    await this.db.execAsync("BEGIN IMMEDIATE;");
+    try {
+      await this.db.execAsync(`
+        DELETE FROM debt_payments;
+        DELETE FROM debts;
+        DELETE FROM transactions;
+        DELETE FROM budgets;
+        DELETE FROM merchant_rules;
+        DELETE FROM sender_rules;
+        DELETE FROM capture_patterns;
+        DELETE FROM capture_dedupe;
+        DELETE FROM pending_proposals;
+        DELETE FROM dismissed_insights;
+        DELETE FROM rule_tombstones;
+        DELETE FROM sync_log;
+        UPDATE settings SET
+          billing_period_start_day = 1,
+          currency = 'USD',
+          firebase_sync = 0,
+          theme = 'dark',
+          updated_at = '1970-01-01T00:00:00.000Z',
+          sync_updated_at = 0,
+          sync_status = 'synced'
+        WHERE id = 'default';
+      `);
+      await this.db.execAsync("COMMIT;");
+    } catch (error) {
+      await this.db.execAsync("ROLLBACK;").catch(() => {});
+      throw error;
+    }
+
+    try {
+      const { clearAllAiChatSessions } = require("../../features/analysis/services/aiChatService");
+      await clearAllAiChatSessions().catch(() => {});
+    } catch {}
   }
 
   public async recalculateEntryCounts(): Promise<void> {

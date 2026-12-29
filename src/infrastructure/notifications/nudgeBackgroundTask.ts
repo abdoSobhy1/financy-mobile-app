@@ -4,6 +4,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import NotificationService, {
   NUDGE_ACTION_CLEAN_DAY,
   NUDGE_ACTION_SNOOZE,
+  NUDGE_DISMISS_ACTION_IDS,
 } from "./notificationService";
 
 export const SMART_NUDGE_BACKGROUND_TASK = "FINANCY_SMART_NUDGE_BG_RESPONSE";
@@ -45,8 +46,13 @@ if (typeof TaskManager.defineTask === "function") {
       const payload = (response.notification.request.content?.data || {}) as Record<string, any>;
       if (payload?.type !== "smart_nudge") return;
 
-      // Only background-safe non-UI actions execute while app is killed
-      if (actionId !== NUDGE_ACTION_CLEAN_DAY && actionId !== NUDGE_ACTION_SNOOZE) {
+      // Only background-safe non-UI actions execute while app is killed.
+      // Dismissal (customDismissAction) feeds the 3-dismissal pause.
+      if (
+        actionId !== NUDGE_ACTION_CLEAN_DAY &&
+        actionId !== NUDGE_ACTION_SNOOZE &&
+        !NUDGE_DISMISS_ACTION_IDS.has(actionId)
+      ) {
         return;
       }
 

@@ -23,6 +23,9 @@ interface WalletEditorModalProps {
   visible: boolean;
   editingWallet?: WalletAccount | null;
   currentBalance?: number;
+  /** Preset for a new wallet (widget "Add Cash Wallet" deep link). */
+  initialType?: WalletType;
+  initialName?: string;
   onClose: () => void;
   onSave: (values: WalletEditorFormValues) => Promise<void> | void;
 }
@@ -30,6 +33,8 @@ export function useWalletEditorModal({
   visible,
   editingWallet = null,
   currentBalance = 0,
+  initialType,
+  initialName,
   onClose,
   onSave,
 }: WalletEditorModalProps) {
@@ -60,10 +65,10 @@ export function useWalletEditorModal({
         setFormInitialBalance(formatMoneyInput(currentBalance));
         setFormIsSecret(Boolean(editingWallet.isSecret));
       } else {
-        setFormName("");
-        setFormType("bank");
-        setFormIcon("business-outline");
-        setFormColor("blue");
+        setFormName(initialName || "");
+        setFormType(initialType || "bank");
+        setFormIcon(initialType === "cash" ? "cash-outline" : "business-outline");
+        setFormColor(initialType === "cash" ? "teal" : "blue");
         setFormInitialBalance("");
         setFormIsSecret(false);
       }
@@ -71,7 +76,7 @@ export function useWalletEditorModal({
       isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
-  }, [visible, editingWallet, currentBalance]);
+  }, [visible, editingWallet, currentBalance, initialType, initialName]);
 
   const handleSave = async () => {
     if (isSubmittingRef.current) return;

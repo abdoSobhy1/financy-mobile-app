@@ -10,14 +10,15 @@ export interface SharePayload {
 }
 
 export interface ShareIntakeResult {
-  status: "auto_save_ready" | "needs_review" | "invalid";
+  // Shares always go through review: there is no auto-save path, so the
+  // result must not claim one exists.
+  status: "needs_review" | "invalid";
   transactions: ParsedTransaction[];
   reason?: string;
   source: "share_text" | "share_image";
 }
 
 const MAX_SHARED_TEXT_LENGTH = 4000;
-const HIGH_CONFIDENCE_AUTO_SAVE_THRESHOLD = 0.9;
 
 /**
  * Parses text shared into Financy (bank/InstaPay notification text, SMS copy, or cash phrase).
@@ -47,7 +48,7 @@ export function parseSharedText(
   const atm = parseAtmTransferSms("SHARED", trimmed, wallets);
   if (atm && atm.amount && atm.amount > 0) {
     return {
-      status: atm.confidence >= HIGH_CONFIDENCE_AUTO_SAVE_THRESHOLD ? "auto_save_ready" : "needs_review",
+      status: "needs_review",
       transactions: [atm],
       source: "share_text",
     };
@@ -56,10 +57,8 @@ export function parseSharedText(
   // 2. Try bank / InstaPay SMS parser
   const smsTx = parseSmsTransaction(trimmed, categories, budgets);
   if (smsTx && smsTx.amount && smsTx.amount > 0) {
-    const hasCategory = Boolean(smsTx.categoryId);
-    const highConf = smsTx.confidence >= HIGH_CONFIDENCE_AUTO_SAVE_THRESHOLD && hasCategory;
     return {
-      status: highConf ? "auto_save_ready" : "needs_review",
+      status: "needs_review",
       transactions: [smsTx],
       source: "share_text",
     };
@@ -69,11 +68,8 @@ export function parseSharedText(
   const voiceTxs = parseVoiceInput(trimmed, categories, undefined, budgets ? (Array.isArray(budgets) ? budgets : Object.values(budgets)) : undefined);
   const validVoice = voiceTxs.filter((tx) => typeof tx.amount === "number" && tx.amount > 0);
   if (validVoice.length > 0) {
-    const allHighConf = validVoice.every(
-      (tx) => tx.confidence >= HIGH_CONFIDENCE_AUTO_SAVE_THRESHOLD && Boolean(tx.categoryId),
-    );
     return {
-      status: allHighConf ? "auto_save_ready" : "needs_review",
+      status: "needs_review",
       transactions: validVoice,
       source: "share_text",
     };
@@ -157,13 +153,8 @@ export async function processSharedImage(
       };
     }
 
-    const allHigh =
-      validItems.length === 1 &&
-      validItems[0].confidence >= HIGH_CONFIDENCE_AUTO_SAVE_THRESHOLD &&
-      Boolean(validItems[0].categoryId);
-
     return {
-      status: allHigh ? "auto_save_ready" : "needs_review",
+      status: "needs_review",
       transactions: validItems,
       source: "share_image",
     };

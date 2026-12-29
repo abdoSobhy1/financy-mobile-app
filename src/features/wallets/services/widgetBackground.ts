@@ -26,8 +26,12 @@ export default async (taskData: any) => {
       return;
     }
     await syncWidgetSnapshot();
-    // Morning/date rollover, reboot, and timezone changes also replan fresh nudges in background
-    await NotificationService.getInstance().replanSmartNudges().catch(() => {});
+    // Replan discipline: ordinary widget refreshes are gated to once/day
+    // inside replanSmartNudges; boot/timezone/time-set force a replan
+    // (native refresh receiver sets forceReplan for those actions).
+    await NotificationService.getInstance()
+      .replanSmartNudges(new Date(), { force: Boolean(taskData?.forceReplan) })
+      .catch(() => {});
   } catch (error) {
     console.error("[WidgetHeadlessTask] Error:", error);
   }

@@ -30,7 +30,7 @@ import {
   setSmsDetectionEnabled,
   SMS_AUTOSAVE_CATEGORY_ID,
 } from "../../src/features/sms/services/smsService";
-import { DEFAULT_SMS_CONFIG } from "../../src/features/sms/services/smsConfigService";
+import { DEFAULT_SMS_CONFIG, saveSmsConfig } from "../../src/features/sms/services/smsConfigService";
 import {
   checkAndRecordDedupe,
   getAllMerchantRules,
@@ -213,6 +213,89 @@ export async function runGroupCAiTests(): Promise<void> {
       );
       assert.ok(appHighTx?.autoSavedTransactionId, `App notification must share the same learned-rule auto-save pipeline, got: ${JSON.stringify(appHighTx)}`);
       assert.equal(appHighTx?.sender, "INSTAPAY", "App notification threads sender label");
+
+      // C4: duplicate low-tier proposal (same amount/merchant/minute, different
+      // reference) reuses the existing proposal instead of enqueueing a second
+      const dupLowTx = await processIncomingSms(
+        {
+          originatingAddress: "NBE",
+          body: "Paid 220.00 EGP at QWERTY_UNKNOWN_SHOP on 15/06/26 Ref REF9999",
+          timestamp: Date.UTC(2026, 5, 15, 11, 0, 30),
+        },
+        { categories, wallets },
+      );
+      assert.equal(dupLowTx?.proposalId, lowTx!.proposalId, "Duplicate low proposal deduped by fingerprint identity");
+      const pending220 = (rawDb
+        .prepare("SELECT COUNT(*) AS c FROM pending_proposals WHERE status='pending' AND amount=220")
+        .get() as any).c;
+      assert.equal(pending220, 1, "Only one pending proposal for the duplicated capture");
+
+      // C4: exact-duplicate re-delivery (same bank reference) aborts, no second save
+      const txCountBeforeDup = (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c;
+      const exactDupTx = await processIncomingSms(
+        {
+          originatingAddress: "CIB",
+          body: "Paid 180.00 EGP at ZXY_BISTRO on 15/06/26 Ref REF9001.",
+          timestamp: Date.UTC(2026, 5, 15, 10, 2),
+        },
+        { categories, wallets },
+      );
+      assert.equal(exactDupTx, null, "Exact duplicate capture aborted");
+      assert.equal(
+        (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c,
+        txCountBeforeDup,
+        "Exact duplicate did not save a second transaction",
+      );
+
+      // C1: AI-only parse never auto-saves (even with an exact merchant rule
+      // match on the AI-extracted entity), and sender-rule wallet merges into
+      // the AI result even though the local parse was null.
+      const aiServiceMod2 = require("../../src/infrastructure/ai/aiService");
+      const origGen2 = aiServiceMod2.generateStructuredAIResponse;
+      const origOnline2 = aiServiceMod2.isOnline;
+      aiServiceMod2.isOnline = async () => true;
+      aiServiceMod2.generateStructuredAIResponse = async () =>
+        JSON.stringify({
+          isFinancialTransaction: true,
+          kind: "expense",
+          amount: 333,
+          currency: "EGP",
+          entityName: "ZXY_BISTRO",
+          categoryId: "cat_food",
+          sourceWalletId: "default_cash",
+          confidence: 0.97,
+        });
+      await saveSmsConfig(
+        { ...DEFAULT_SMS_CONFIG, aiAnalysisEnabled: true },
+        { skipSync: true },
+      );
+      try {
+        const txCountBeforeAi = (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c;
+        const aiTx = await processIncomingSms(
+          {
+            originatingAddress: "CIB",
+            body: "تنبيه: تم خصم مبلغ من بطاقتك لدى ZXY_BISTRO",
+            timestamp: Date.UTC(2026, 5, 15, 13, 0),
+          },
+          { categories, wallets },
+        );
+        assert.ok(aiTx?.proposalId, "AI-only capture goes to Review Inbox");
+        assert.equal(aiTx?.autoSavedTransactionId, undefined, "AI-only capture must NOT auto-save at high/medium");
+        assert.equal(
+          (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c,
+          txCountBeforeAi,
+          "AI-only capture did not insert a transaction",
+        );
+        const aiProposal = rawDb
+          .prepare("SELECT * FROM pending_proposals WHERE id = ?")
+          .get(aiTx!.proposalId!) as any;
+        assert.equal(aiProposal?.wallet_id, "w_cib", "Sender-rule wallet merged into AI result");
+        assert.equal(aiProposal?.category_id, "cat_food");
+      } finally {
+        aiServiceMod2.generateStructuredAIResponse = origGen2;
+        aiServiceMod2.isOnline = origOnline2;
+        await saveSmsConfig({ ...DEFAULT_SMS_CONFIG }, { skipSync: true });
+      }
 
       // Verify UI wiring for Review Inbox & Proactive Insight
       const dashHookSrc = fs.readFileSync(

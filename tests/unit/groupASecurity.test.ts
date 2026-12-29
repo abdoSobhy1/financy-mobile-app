@@ -144,6 +144,7 @@ export async function runGroupASecurityTests(): Promise<void> {
   const sampleCats: Category[] = [
     { id: "cat_food", name: "Food", type: "expense", color: "teal", icon: "fast-food", entryCount: 1, createdAt: "", updatedAt: 0 },
     { id: "cat_deleted", name: "Deleted", type: "expense", color: "red", icon: "trash", entryCount: 0, deleted: true, createdAt: "", updatedAt: 0 },
+    { id: "cat_salary", name: "Salary", type: "income", color: "green", icon: "cash", entryCount: 0, createdAt: "", updatedAt: 0 },
   ];
 
   // Valid params pass
@@ -160,23 +161,73 @@ export async function runGroupASecurityTests(): Promise<void> {
     focusCategory: true,
   });
 
-  // Invalid / secret / archived wallet falls back to cash; deleted/unknown category dropped; insane/negative amount dropped
-  const hostileQa = parseAndValidateFinancyDeepLink(
-    "financy://quick-add?wallet=w_secret&categoryId=cat_deleted&amount=999999999",
-    { wallets: sampleWallets, categories: sampleCats },
+  // A3: unknown/secret/archived wallet REJECTS the link (no silent cash fallback)
+  assert.equal(
+    parseAndValidateFinancyDeepLink(
+      "financy://quick-add?wallet=w_secret&categoryId=cat_food&amount=50",
+      { wallets: sampleWallets, categories: sampleCats },
+    ),
+    null,
+    "Secret wallet ID must reject the deep link",
   );
-  assert.ok(hostileQa && hostileQa.route === "quick-add");
-  assert.equal(hostileQa.walletId, "cash", "Secret wallet ID must be rejected from deep link");
-  assert.equal(hostileQa.categoryId, undefined, "Deleted category ID must be rejected from deep link");
-  assert.equal(hostileQa.amount, undefined, "Out-of-bounds amount must be rejected from deep link");
+  assert.equal(
+    parseAndValidateFinancyDeepLink("financy://quick-add?wallet=w_archived&amount=50", {
+      wallets: sampleWallets,
+      categories: sampleCats,
+    }),
+    null,
+    "Archived wallet ID must reject the deep link",
+  );
+  assert.equal(
+    parseAndValidateFinancyDeepLink("financy://quick-add?wallet=w_unknown&amount=50", {
+      wallets: sampleWallets,
+      categories: sampleCats,
+    }),
+    null,
+    "Unknown wallet ID must reject the deep link",
+  );
 
-  const archivedQa = parseAndValidateFinancyDeepLink(
-    "financy://quick-add?wallet=w_archived&amount=-50",
+  // Category must be an existing expense category
+  assert.equal(
+    parseAndValidateFinancyDeepLink("financy://quick-add?categoryId=cat_salary&amount=50", {
+      wallets: sampleWallets,
+      categories: sampleCats,
+    }),
+    null,
+    "Income category must reject an expense quick-add",
+  );
+  assert.equal(
+    parseAndValidateFinancyDeepLink("financy://quick-add?categoryId=cat_deleted&amount=50", {
+      wallets: sampleWallets,
+      categories: sampleCats,
+    }),
+    null,
+    "Deleted category must reject the deep link",
+  );
+
+  // Decimal-comma amount via shared parser; cash default resolves to the real cash wallet id
+  const commaQa = parseAndValidateFinancyDeepLink(
+    "financy://quick-add?amount=12,50",
     { wallets: sampleWallets, categories: sampleCats },
   );
-  assert.ok(archivedQa && archivedQa.route === "quick-add");
-  assert.equal(archivedQa.walletId, "cash", "Archived wallet ID must be rejected");
-  assert.equal(archivedQa.amount, undefined, "Negative amount must be rejected");
+  assert.ok(commaQa && commaQa.route === "quick-add");
+  assert.equal(commaQa.amount, 12.5, "Decimal comma amount must parse");
+  assert.equal(commaQa.walletId, "default_cash", "Cash default resolves to verified cash wallet");
+
+  // Out-of-bounds / negative amounts are dropped, link still opens for manual entry
+  const insaneQa = parseAndValidateFinancyDeepLink(
+    "financy://quick-add?wallet=w_bank&amount=999999999",
+    { wallets: sampleWallets, categories: sampleCats },
+  );
+  assert.ok(insaneQa && insaneQa.route === "quick-add");
+  assert.equal(insaneQa.amount, undefined, "Out-of-bounds amount must be dropped");
+
+  // No cash wallet at all: route to create one instead of a phantom cash account
+  const noCashQa = parseAndValidateFinancyDeepLink("financy://quick-add?amount=50", {
+    wallets: sampleWallets.filter((w) => w.type !== "cash"),
+    categories: sampleCats,
+  });
+  assert.deepEqual(noCashQa, { route: "wallets", createCash: true });
 
   // ── A4. Firestore security rules have NO wildcard OR-bypass ──────────
   const rulesText = fs.readFileSync(path.join(repoRoot, "firestore-rules.txt"), "utf8");

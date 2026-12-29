@@ -465,38 +465,44 @@ export async function analyzeSmsMessage(
 
   // Apply on-device learned merchant & sender rules BEFORE any cloud AI call!
   // If learned rules already resolve the category (and wallet), cloud AI must NOT fire.
-  if (localResult.transaction) {
+  const applyLearnedRules = async (
+    tx: ParsedTransaction,
+    fromAiOnly: boolean,
+  ): Promise<void> => {
     try {
-      const entity = localResult.transaction.entityName?.trim();
+      const entity = tx.entityName?.trim();
       const merchantLookup =
         entity && !/^(?:إنستاباي|انستاباي|instapay)$/i.test(entity)
           ? entity
-          : localResult.transaction.description || entity;
+          : tx.description || entity;
       const ruleDecision = await resolveWithLearnedRules({
         description: merchantLookup,
         sender: input.sender,
-        isForeignCurrency: localResult.transaction.isForeignCurrency,
-        parsedCategoryId: localResult.transaction.categoryId,
-        parsedWalletId: localResult.transaction.accountId,
-        fromAiOnly: false,
+        isForeignCurrency: tx.isForeignCurrency,
+        parsedCategoryId: tx.categoryId,
+        parsedWalletId: tx.accountId,
+        fromAiOnly,
       });
       if (ruleDecision.categoryId) {
-        localResult.transaction.categoryId = ruleDecision.categoryId;
-        if (localResult.transaction.type === "expense" && input.budgets && !localResult.transaction.budgetId) {
+        tx.categoryId = ruleDecision.categoryId;
+        if (tx.type === "expense" && input.budgets && !tx.budgetId) {
           const matchedBudget = findMatchingBudgetForCategory(input.budgets, ruleDecision.categoryId);
-          if (matchedBudget) localResult.transaction.budgetId = matchedBudget.id;
+          if (matchedBudget) tx.budgetId = matchedBudget.id;
         }
       }
       if (ruleDecision.walletId) {
-        localResult.transaction.accountId = ruleDecision.walletId;
+        tx.accountId = ruleDecision.walletId;
       }
-      localResult.transaction.confidence = Math.max(
-        localResult.transaction.confidence || 0,
-        ruleDecision.confidence,
-      );
+      if (!fromAiOnly) {
+        tx.confidence = Math.max(tx.confidence || 0, ruleDecision.confidence);
+      }
     } catch {
       // Non-fatal in minimal test environments where SQLite tables are not initialized
     }
+  };
+
+  if (localResult.transaction) {
+    await applyLearnedRules(localResult.transaction, false);
   }
 
   // Cloud AI is opt-in ONLY (default false)
@@ -542,7 +548,7 @@ export async function analyzeSmsMessage(
     );
 
     const parsedJson = JSON.parse(extractFirstJsonObject(rawResponse)) as RawAiSmsJson;
-    return normalizeAiSmsOutput(parsedJson, {
+    const aiResult = normalizeAiSmsOutput(parsedJson, {
       sender: input.sender,
       body: input.body,
       referenceDate,
@@ -551,6 +557,13 @@ export async function analyzeSmsMessage(
       wallets,
       config,
     });
+    // C1: sender/merchant rules are consulted even when the local parse was
+    // null (the common AI path) and merged into the AI result — a learned
+    // sender wallet/category beats the AI guess. Tier stays AI-only low.
+    if (aiResult.transaction) {
+      await applyLearnedRules(aiResult.transaction, true);
+    }
+    return aiResult;
   } catch (err) {
     console.warn("[AiSmsAnalyzer] AI analysis unavailable, using offline fallback:", err);
     return localResult;

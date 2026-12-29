@@ -189,8 +189,14 @@ export class WalletRepository {
     const id = options?.useProvidedId || generateId();
     const createdAt = new Date().toISOString();
     const now = Date.now();
-    const isSecret = Boolean(wallet.isSecret);
-    const type = wallet.type;
+    // B2: type='secret' (legacy/cloud rows) means secret, stored as cash+is_secret.
+    const isSecret =
+      Boolean(wallet.isSecret) ||
+      String(wallet.type || "").trim().toLowerCase() === "secret";
+    const type =
+      String(wallet.type || "").trim().toLowerCase() === "secret"
+        ? "cash"
+        : wallet.type;
     const initialBalance = normalizeMoney(wallet.initialBalance);
     const icon =
       wallet.icon ||
@@ -262,8 +268,14 @@ export class WalletRepository {
       params.push(updates.name.trim());
     }
     if (updates.type !== undefined) {
+      const isSecretType =
+        String(updates.type || "").trim().toLowerCase() === "secret";
       setParts.push("type = ?");
-      params.push(updates.type);
+      params.push(isSecretType ? "cash" : updates.type);
+      if (isSecretType && updates.isSecret === undefined) {
+        setParts.push("is_secret = ?");
+        params.push(1);
+      }
     }
     if (updates.icon !== undefined) {
       setParts.push("icon = ?");
