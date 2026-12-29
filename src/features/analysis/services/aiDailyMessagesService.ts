@@ -39,6 +39,14 @@ export interface AiDailyMessage {
 export interface DailyAiMessageBundle {
   dateKey: string;
   generatedAt: number;
+  /**
+   * Slot whose fresh snapshot produced this bundle. A bundle is only reused
+   * (Home card / notification overlay) inside that same slot, so afternoon
+   * and evening messages never cite frozen morning numbers. Bundles cached
+   * by older builds lack this field and are therefore never shown: they were
+   * generated before number validation existed.
+   */
+  generatedForSlot: AiDailyMessageSlot;
   messages: Record<AiDailyMessageSlot, AiDailyMessage>;
 }
 
@@ -64,7 +72,7 @@ Generate exactly 3 short, warm, helpful, varied messages in natural Egyptian Ara
 - "evening": calm end-of-day recap, cash check-in, or smart tip for tomorrow.
 
 STRICT RULES:
-1. NEVER invent, guess, or calculate numbers not present in the JSON snapshot. Cite ONLY numbers directly in the snapshot.
+1. NEVER invent, guess, or calculate numbers not present in the JSON snapshot. Cite ONLY numbers directly in the snapshot. Always write numbers as digits (Western 0-9 or Arabic-Indic ٠-٩), never spelled out as words.
 2. Write currency in Arabic as "جنيه" when currency is EGP (never "£" or "GBP").
 3. NO emojis anywhere in title, body, minimalBody, or sourceLabel.
 4. Keep "title" concise (3-6 Arabic words, max 48 chars).
@@ -124,6 +132,305 @@ function ensurePrivacySafeMinimalBody(raw: unknown, slot: AiDailyMessageSlot): s
     return SAFE_MINIMAL_FALLBACKS[slot];
   }
   return cleaned;
+}
+
+// ── Number validation ────────────────────────────────────────────────────────
+// The prompt forbids invented numbers, but a prompt is not a guarantee: every
+// digit token in a generated message is checked against the exact snapshot
+// that was sent to the AI before the bundle may be cached, shown, or notified.
+// Allowed: snapshot values, numbers inside snapshot strings (dates, category /
+// budget / payment names), explicit derived differences, percentages derivable
+// from snapshot money fields, near dates, and reasonable rounding. Anything
+// else marks the slot invalid (regenerate once, then deterministic fallback).
+
+interface ExtractedNumber {
+  raw: string;
+  value: number;
+  decimals: number;
+  isPercent: boolean;
+}
+
+function normalizeDigitChars(text: string): string {
+  return text
+    .replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (c) => String(c.charCodeAt(0) - 0x06f0))
+    .replace(/\u066B/g, ".") // Arabic decimal separator ٫
+    .replace(/\u066C/g, ",") // Arabic thousands separator ٬
+    .replace(/\u066A/g, "%"); // Arabic percent sign ٪
+}
+
+const NUMBER_TOKEN_REGEX =
+  /-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?|-?\.\d+/g;
+const PERCENT_WORDS_AFTER = /^\s*(?:في\s*المية|في\s*المئة|بالمية|بالمئة)/;
+const MULTIPLIER_AFTER = /^\s*(ألف|الف|آلاف|مليون|ملايين)(?![\u0600-\u06FF])/;
+// Spelled-out amounts ("خمسة آلاف جنيه", "خمسين في المية") cannot be checked
+// against the snapshot, and the prompt requires digits, so treat them as
+// unvalidated rather than letting an invented amount through in words.
+const SPELLED_AMOUNT_REGEX =
+  /(?:واحد|اتنين|اثنين|تلاتة|ثلاثة|أربعة|اربعة|خمسة|ستة|سبعة|ثمانية|تمانية|تسعة|عشرة|عشرين|تلاتين|ثلاثين|أربعين|اربعين|خمسين|ستين|سبعين|ثمانين|تمانين|تسعين|مية|مائة|مئتين|ألف|الف|ألفين|الفين|آلاف|مليون|ملايين)(?:\s+[\u0600-\u06FF]+){0,2}?\s+(?:جنيه|جنيها|جنيهًا|في\s*المية|في\s*المئة|بالمية|بالمئة)/g;
+
+function extractNumbers(text: string): ExtractedNumber[] {
+  const normalized = normalizeDigitChars(text);
+  const found: ExtractedNumber[] = [];
+  for (const match of normalized.matchAll(NUMBER_TOKEN_REGEX)) {
+    const raw = match[0];
+    const start = match.index ?? 0;
+    const after = normalized.slice(start + raw.length);
+    let value = Number(raw.replace(/,/g, ""));
+    if (!Number.isFinite(value)) continue;
+    const multiplier = after.match(MULTIPLIER_AFTER);
+    if (multiplier) {
+      value *= multiplier[1].startsWith("ملي") || multiplier[1] === "ملايين" ? 1_000_000 : 1_000;
+    }
+    const dotIndex = raw.indexOf(".");
+    found.push({
+      raw,
+      value,
+      decimals: dotIndex >= 0 ? raw.length - dotIndex - 1 : 0,
+      isPercent:
+        after.startsWith("%") ||
+        normalized[start - 1] === "%" ||
+        PERCENT_WORDS_AFTER.test(after),
+    });
+  }
+  return found;
+}
+
+interface AllowedNumbers {
+  values: number[];
+  percents: number[];
+}
+
+function collectAllowedNumbers(snapshot: Record<string, any>): AllowedNumbers {
+  const values: number[] = [];
+  const percents: number[] = [];
+
+  const walk = (node: unknown, key?: string): void => {
+    if (typeof node === "number" && Number.isFinite(node)) {
+      values.push(node);
+      if (key === "pctUsed") percents.push(node);
+    } else if (typeof node === "string") {
+      // Dates and names in the snapshot (e.g. "2026-12-10", a budget named
+      // "فاتورة 3") may legitimately be quoted back.
+      for (const n of extractNumbers(node)) values.push(n.value);
+    } else if (Array.isArray(node)) {
+      node.forEach((item) => walk(item));
+    } else if (node && typeof node === "object") {
+      Object.entries(node).forEach(([k, v]) => walk(v, k));
+    }
+  };
+  walk(snapshot);
+
+  const num = (key: string): number | null =>
+    typeof snapshot[key] === "number" && Number.isFinite(snapshot[key])
+      ? snapshot[key]
+      : null;
+
+  // Explicit, semantically meaningful derived differences (e.g. "زاد X عن
+  // الدورة اللي فاتت"), not arbitrary pairwise arithmetic.
+  const differencePairs: Array<[string, string]> = [
+    ["cycleExpenses", "previousCycleExpenses"],
+    ["totalBudget", "cycleExpenses"],
+    ["cycleIncome", "cycleExpenses"],
+    ["netBalance", "cashWalletBalance"],
+    ["todayExpenses", "dailySafeToSpend"],
+    ["remainingBudget", "todayExpenses"],
+  ];
+  for (const [aKey, bKey] of differencePairs) {
+    const a = num(aKey);
+    const b = num(bKey);
+    if (a !== null && b !== null) values.push(a - b, Math.abs(a - b));
+  }
+
+  // Percentages derivable from snapshot money fields (plus complements).
+  const moneyKeys = [
+    "todayExpenses",
+    "cycleExpenses",
+    "previousCycleExpenses",
+    "cycleIncome",
+    "netBalance",
+    "cashWalletBalance",
+    "totalBudget",
+    "remainingBudget",
+    "dailySafeToSpend",
+  ];
+  const money = moneyKeys
+    .map(num)
+    .filter((v): v is number => v !== null && v >= 0);
+  for (const a of money) {
+    for (const b of money) {
+      if (b <= 0 || a === b) continue;
+      const ratio = (a / b) * 100;
+      if (ratio <= 1000) percents.push(ratio);
+      if (ratio >= 0 && ratio <= 100) percents.push(100 - ratio);
+    }
+  }
+  if (Array.isArray(snapshot.budgetsNearLimit)) {
+    for (const budget of snapshot.budgetsNearLimit) {
+      if (budget?.limit > 0) {
+        percents.push((budget.spent / budget.limit) * 100);
+        percents.push((budget.remaining / budget.limit) * 100);
+      }
+    }
+  }
+
+  // Cycle length and day-of-cycle share.
+  const elapsed = num("daysElapsedInCycle");
+  const left = num("daysLeftInCycle");
+  if (elapsed !== null && left !== null) {
+    values.push(elapsed + left);
+    if (elapsed + left > 0) {
+      percents.push((elapsed / (elapsed + left)) * 100);
+      percents.push((left / (elapsed + left)) * 100);
+    }
+  }
+
+  // Near dates ("بكرة 11 ديسمبر") and days until the upcoming payment.
+  const parseDateKey = (raw: unknown): Date | null => {
+    if (typeof raw !== "string") return null;
+    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return null;
+    return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  };
+  const baseDate = parseDateKey(snapshot.date);
+  if (baseDate) {
+    for (let offset = 0; offset <= 3; offset += 1) {
+      const d = addDays(baseDate, offset);
+      values.push(d.getDate(), d.getMonth() + 1, d.getFullYear());
+    }
+    const dueDate = parseDateKey(snapshot.upcomingPayment?.dueDate);
+    if (dueDate) {
+      values.push(
+        Math.round((dueDate.getTime() - baseDate.getTime()) / 86_400_000),
+      );
+    }
+  }
+
+  return { values, percents };
+}
+
+function matchesAllowedNumber(
+  token: ExtractedNumber,
+  allowed: number[],
+): boolean {
+  const value = Math.abs(token.value);
+  // Exact, or the allowed value rounded to the token's decimal places
+  // (e.g. derived 89.6% written as 90%, 2700.4 written as 2700).
+  const decimalTolerance = 0.5 * 10 ** -token.decimals + 1e-9;
+  for (const candidate of allowed) {
+    const target = Math.abs(candidate);
+    const diff = Math.abs(value - target);
+    if (diff <= decimalTolerance) return true;
+    // Percentages are commonly rounded to the nearest whole point or so.
+    if (token.isPercent && diff <= 1) return true;
+    // Coarse "حوالي" rounding of a round number within 5% (2743 -> 2700,
+    // 1050 -> 1000). Precise-looking invented values do not qualify.
+    if (
+      Number.isInteger(value) &&
+      value !== 0 &&
+      value % 50 === 0 &&
+      target > 0 &&
+      diff <= 0.05 * target
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns the raw number tokens in `text` that cannot be traced to the
+ * snapshot sent to the AI. Empty array means every number is validated.
+ */
+export function findUnvalidatedAiNumbers(
+  text: string,
+  snapshot: Record<string, any>,
+): string[] {
+  const allowed = collectAllowedNumbers(snapshot);
+  const invalid: string[] = [];
+  for (const token of extractNumbers(text)) {
+    const pool = token.isPercent ? allowed.percents : allowed.values;
+    if (!matchesAllowedNumber(token, pool)) invalid.push(token.raw);
+  }
+  for (const spelled of text.matchAll(SPELLED_AMOUNT_REGEX)) {
+    // "2.7 ألف جنيه" is a digit amount with a multiplier, already validated
+    // above; only purely spelled-out amounts are unvalidated.
+    const before = text.slice(0, spelled.index).trimEnd();
+    if (/[0-9\u0660-\u0669\u06F0-\u06F9]$/.test(before)) continue;
+    invalid.push(spelled[0]);
+  }
+  return invalid;
+}
+
+function findInvalidSlots(
+  bundle: DailyAiMessageBundle,
+  snapshot: Record<string, any>,
+): Partial<Record<AiDailyMessageSlot, string[]>> {
+  const invalid: Partial<Record<AiDailyMessageSlot, string[]>> = {};
+  (Object.keys(bundle.messages) as AiDailyMessageSlot[]).forEach((slot) => {
+    const msg = bundle.messages[slot];
+    // minimalBody is already forced digit-free by the sanitizer.
+    const bad = findUnvalidatedAiNumbers(
+      `${msg.title} ${msg.body} ${msg.sourceLabel}`,
+      snapshot,
+    );
+    if (bad.length > 0) invalid[slot] = bad;
+  });
+  return invalid;
+}
+
+/**
+ * Deterministic per-slot fallback built only from snapshot numbers, used when
+ * the AI still states unvalidated numbers after one regeneration. The user
+ * always gets a message whose numbers are real.
+ */
+function buildFallbackMessage(
+  slot: AiDailyMessageSlot,
+  snapshot: Record<string, any>,
+): AiDailyMessage {
+  const currencyLabel =
+    String(snapshot.currency || "EGP").toUpperCase() === "EGP"
+      ? "جنيه"
+      : String(snapshot.currency);
+  const amount = (key: string): number =>
+    Math.round(typeof snapshot[key] === "number" ? snapshot[key] : 0);
+  const daysLeft = amount("daysLeftInCycle");
+  const daysLeftText =
+    daysLeft === 1 ? "يوم واحد" : `${daysLeft} يوم`;
+
+  const bodies: Record<AiDailyMessageSlot, string> = {
+    morning:
+      amount("dailySafeToSpend") > 0
+        ? `تقدر تصرف لحد ${amount("dailySafeToSpend")} ${currencyLabel} النهاردة بأمان، وفاضل ${daysLeftText} في الدورة الحالية.`
+        : `مصاريف الدورة الحالية وصلت ${amount("cycleExpenses")} ${currencyLabel}، وفاضل ${daysLeftText} فيها.`,
+    afternoon: `مصاريفك النهاردة ${amount("todayExpenses")} ${currencyLabel}، وإجمالي مصاريف الدورة ${amount("cycleExpenses")} ${currencyLabel} لحد دلوقتي.`,
+    evening: `مصاريفك النهاردة ${amount("todayExpenses")} ${currencyLabel}، ورصيد الكاش الحالي ${amount("cashWalletBalance")} ${currencyLabel}.`,
+  };
+  const titles: Record<AiDailyMessageSlot, string> = {
+    morning: "صباح الخير على ميزانيتك",
+    afternoon: "نظرة سريعة على اليوم",
+    evening: "ملخص آخر اليوم",
+  };
+
+  return {
+    slot,
+    title: titles[slot],
+    body: bodies[slot].slice(0, 160),
+    minimalBody: SAFE_MINIMAL_FALLBACKS[slot],
+    sourceLabel: "بناءً على بياناتك المحلية اليوم",
+  };
+}
+
+function replaceInvalidSlotsWithFallback(
+  bundle: DailyAiMessageBundle,
+  snapshot: Record<string, any>,
+): DailyAiMessageBundle {
+  const invalid = findInvalidSlots(bundle, snapshot);
+  const messages = { ...bundle.messages };
+  (Object.keys(invalid) as AiDailyMessageSlot[]).forEach((slot) => {
+    messages[slot] = buildFallbackMessage(slot, snapshot);
+  });
+  return { ...bundle, messages };
 }
 
 export async function dismissAiSlotForToday(
@@ -303,7 +610,12 @@ async function buildDailyAiSnapshot(now: Date): Promise<Record<string, any> | nu
   }
 }
 
-function parseAiDailyBundle(rawJson: string, dateKey: string, nowMs: number): DailyAiMessageBundle | null {
+function parseAiDailyBundle(
+  rawJson: string,
+  dateKey: string,
+  nowMs: number,
+  generatedForSlot: AiDailyMessageSlot,
+): DailyAiMessageBundle | null {
   try {
     const parsed = JSON.parse(rawJson);
     const list = Array.isArray(parsed?.messages) ? parsed.messages : [];
@@ -335,6 +647,7 @@ function parseAiDailyBundle(rawJson: string, dateKey: string, nowMs: number): Da
     return {
       dateKey,
       generatedAt: nowMs,
+      generatedForSlot,
       messages: {
         morning: bySlot.morning,
         afternoon: bySlot.afternoon,
@@ -349,8 +662,14 @@ function parseAiDailyBundle(rawJson: string, dateKey: string, nowMs: number): Da
 let inFlightGeneration: Promise<DailyAiMessageBundle | null> | null = null;
 
 /**
- * Generates (at most once per day) and caches 3 spaced Egyptian Arabic AI messages
- * backed strictly by local SQLite aggregates (secret wallets excluded).
+ * Generates and caches 3 spaced Egyptian Arabic AI messages backed strictly
+ * by local SQLite aggregates (secret wallets excluded). The cache is fresh
+ * only for the slot it was generated in: entering a new slot regenerates
+ * from a fresh snapshot instead of showing numbers frozen earlier today.
+ * Every number is validated against that snapshot before caching; slots the
+ * AI still gets wrong after one regeneration are replaced with a
+ * deterministic template using real numbers, so an unvalidated number is
+ * never cached, shown, or notified.
  * Never throws; returns null when disabled, offline, unconfigured, or rate-limited.
  */
 export async function getOrGenerateDailyAiMessages(
@@ -367,6 +686,7 @@ export async function getOrGenerateDailyAiMessages(
 
   const dateKey = getLocalDateKey(now);
   const nowMs = now.getTime();
+  const currentSlot = getCurrentAiMessageSlot(now);
 
   if (!options?.force) {
     try {
@@ -375,6 +695,10 @@ export async function getOrGenerateDailyAiMessages(
         const cached = JSON.parse(cachedRaw) as DailyAiMessageBundle;
         if (
           cached?.dateKey === dateKey &&
+          // Same slot only: a bundle generated this morning must not serve
+          // afternoon/evening with stale numbers. Pre-validation caches
+          // have no generatedForSlot and are likewise never shown.
+          cached?.generatedForSlot === currentSlot &&
           cached?.messages?.morning &&
           cached?.messages?.afternoon &&
           cached?.messages?.evening
@@ -415,18 +739,51 @@ export async function getOrGenerateDailyAiMessages(
       if (!snapshot) return null;
 
       const userPrompt = `Local SQLite financial summary (secret wallets excluded):\n${JSON.stringify(snapshot)}`;
-      const rawResponse = options?.generator
-        ? await options.generator(AI_DAILY_SYSTEM_PROMPT, userPrompt)
-        : await generateStructuredAIResponse(AI_DAILY_SYSTEM_PROMPT, userPrompt, {
-            preferredModels: [...HIGH_QUOTA_BACKGROUND_MODELS],
-          });
+      const generate = (prompt: string): Promise<string> =>
+        options?.generator
+          ? options.generator(AI_DAILY_SYSTEM_PROMPT, prompt)
+          : generateStructuredAIResponse(AI_DAILY_SYSTEM_PROMPT, prompt, {
+              preferredModels: [...HIGH_QUOTA_BACKGROUND_MODELS],
+            });
 
-      const bundle = parseAiDailyBundle(rawResponse, dateKey, nowMs);
-      if (!bundle) {
+      const firstBundle = parseAiDailyBundle(
+        await generate(userPrompt),
+        dateKey,
+        nowMs,
+        currentSlot,
+      );
+      if (!firstBundle) {
         if (!options?.generator) {
           await AsyncStorage.setItem(AI_DAILY_FAILURE_COOLDOWN_KEY, String(nowMs)).catch(() => {});
         }
         return null;
+      }
+
+      let bundle = firstBundle;
+      const invalidSlots = findInvalidSlots(firstBundle, snapshot);
+      if (Object.keys(invalidSlots).length > 0) {
+        // One regeneration naming the offending numbers; whatever is still
+        // unvalidated afterwards is replaced per-slot with the deterministic
+        // fallback. Only the resulting validated bundle is cached/shown.
+        const correction =
+          `\n\nYour previous reply stated numbers that are NOT in the snapshot: ` +
+          Object.entries(invalidSlots)
+            .map(([slot, bad]) => `${slot}: ${(bad ?? []).join(", ")}`)
+            .join("; ") +
+          `. Regenerate all 3 messages citing ONLY numbers present in the snapshot above, ` +
+          `or no numbers at all. Never spell amounts out as words.`;
+        try {
+          const retryBundle = parseAiDailyBundle(
+            await generate(userPrompt + correction),
+            dateKey,
+            nowMs,
+            currentSlot,
+          );
+          if (retryBundle) bundle = retryBundle;
+        } catch {
+          // Keep the first bundle; its invalid slots fall back below.
+        }
+        bundle = replaceInvalidSlotsWithFallback(bundle, snapshot);
       }
 
       await AsyncStorage.setItem(AI_DAILY_MESSAGES_CACHE_KEY, JSON.stringify(bundle)).catch(() => {});
@@ -489,7 +846,10 @@ export async function getHomeAiInsightForNow(
 /**
  * Overlays cached Arabic AI daily messages onto generic (non-trigger) today nudges,
  * strictly preserving the daily cap, quiet hours, trigger priority, and lock-screen privacy.
- * Each AI slot (morning / afternoon / evening) is used at most once per day.
+ * Only the slot the bundle was generated for is overlaid: scheduling an
+ * evening notification in the morning with morning numbers would notify
+ * stale amounts, so later slots keep their generic copy until planning runs
+ * again in that slot with a fresh bundle.
  */
 export function applyAiMessagesToPlannedNudges(
   planned: PlannedNudge[],
@@ -507,7 +867,7 @@ export function applyAiMessagesToPlannedNudges(
     }
 
     const slot = getCurrentAiMessageSlot(nudge.scheduledAt);
-    if (usedSlots.has(slot)) {
+    if (slot !== bundle.generatedForSlot || usedSlots.has(slot)) {
       return nudge;
     }
 

@@ -276,7 +276,7 @@ export function useAppBootstrap() {
         if (drainResult?.noCashWallet > 0) {
           AlertService.alert(
             "Add a Cash wallet first",
-            "Your widget tap could not be logged because there is no Cash wallet yet. Add one, then tap the widget again.",
+            "Your widget tap could not be queued for confirmation because there is no Cash wallet yet. Add one, then tap the widget again.",
             [{ text: "OK" }],
           );
         }
@@ -395,7 +395,9 @@ export function useAppBootstrap() {
         return;
       }
 
-      // Auto-saved SMS / App notification actions ("Undo" or "Change Category")
+      // Legacy auto-saved SMS notifications from pre-confirm-rule builds:
+      // Undo deletes, Change Category opens the saved row for editing.
+      // No new sms-autosave notification is created (all captures pending).
       if (data?.type === "sms-autosave" && data?.transactionId) {
         const txId = String(data.transactionId);
         const payloadNotifId = data?.smsNotifId ? String(data.smsNotifId) : null;

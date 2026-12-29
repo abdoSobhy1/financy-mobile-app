@@ -371,38 +371,54 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                 renderItem={({ item }) => {
                   const isConfirming = confirmingProposalId === item.id;
                   const isDelete = item.kind === "delete_transaction";
+                  const isBudget =
+                    item.kind === "create_budget" ||
+                    item.kind === "update_budget";
                   const badgeMeta = isDelete
                     ? {
                         label: "Delete",
                         bg: glass.negativeBg,
                         fg: glass.negativeText,
                       }
-                    : item.kind === "update_transaction"
+                    : item.kind === "create_budget"
                       ? {
-                          label: "Update",
+                          label: "New budget",
                           bg: hexWithAlpha(glow.accentVibrant, "24"),
                           fg: glow.accentVibrant,
                         }
-                      : item.type === "transfer"
+                      : item.kind === "update_budget"
                         ? {
-                            label: "Transfer",
-                            bg: hexWithAlpha(glow.accentVibrantEnd, "24"),
+                            label: "Edit budget",
+                            bg: hexWithAlpha(glow.accentVibrant, "24"),
                             fg: glow.accentVibrant,
                           }
-                        : item.type === "income"
+                        : item.kind === "update_transaction"
                           ? {
-                              label: "Income",
-                              bg: glass.positiveBg,
-                              fg: glass.positiveText,
+                              label: "Update",
+                              bg: hexWithAlpha(glow.accentVibrant, "24"),
+                              fg: glow.accentVibrant,
                             }
-                          : {
-                              label: "Expense",
-                              bg: glass.surfaceElevated,
-                              fg: colors.onSurfaceVariant,
-                            };
+                          : item.type === "transfer"
+                            ? {
+                                label: "Transfer",
+                                bg: hexWithAlpha(glow.accentVibrantEnd, "24"),
+                                fg: glow.accentVibrant,
+                              }
+                            : item.type === "income"
+                              ? {
+                                  label: "Income",
+                                  bg: glass.positiveBg,
+                                  fg: glass.positiveText,
+                                }
+                              : {
+                                  label: "Expense",
+                                  bg: glass.surfaceElevated,
+                                  fg: colors.onSurfaceVariant,
+                                };
 
                   const amountLabel =
-                    item.kind === "update_transaction" &&
+                    (item.kind === "update_transaction" ||
+                      item.kind === "update_budget") &&
                     typeof item.previousAmount === "number" &&
                     item.previousAmount !== item.amount
                       ? `${item.previousAmount} -> ${item.amount} EGP`
@@ -413,12 +429,39 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                       ? `${item.accountName} -> ${item.toAccountName}`
                       : item.accountName;
 
-                  const metaParts = [
-                    item.categoryName,
-                    item.budgetName ? `Budget: ${item.budgetName}` : undefined,
-                    walletRoute,
-                    item.date,
-                  ].filter(Boolean);
+                  const periodLabel =
+                    item.budgetPeriod === "weekly" ? "Weekly" : "Monthly";
+                  const previousPeriodLabel =
+                    item.previousBudgetPeriod === "weekly"
+                      ? "Weekly"
+                      : "Monthly";
+                  const metaParts = isBudget
+                    ? [
+                        item.kind === "update_budget" &&
+                        item.previousDescription &&
+                        item.previousDescription !== item.description
+                          ? `Renamed from ${item.previousDescription}`
+                          : undefined,
+                        item.kind === "update_budget" &&
+                        item.previousCategoryName !== item.categoryName
+                          ? `Category: ${item.previousCategoryName || "None"} -> ${item.categoryName || "None"}`
+                          : item.categoryName
+                            ? `Category: ${item.categoryName}`
+                            : "No category",
+                        item.kind === "update_budget" &&
+                        item.previousBudgetPeriod &&
+                        item.previousBudgetPeriod !== item.budgetPeriod
+                          ? `${previousPeriodLabel} -> ${periodLabel}`
+                          : periodLabel,
+                      ].filter(Boolean)
+                    : [
+                        item.categoryName,
+                        item.budgetName
+                          ? `Budget: ${item.budgetName}`
+                          : undefined,
+                        walletRoute,
+                        item.date,
+                      ].filter(Boolean);
 
                   return (
                     <Card
@@ -535,7 +578,7 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                     { color: colors.onSurfaceVariant, fontFamily: fonts.regular },
                   ]}
                 >
-                  Speak in Egyptian Arabic or English to ask about your spending, or to add, update, or delete a transaction.
+                  Speak in Egyptian Arabic or English to ask about your spending, add, update, or delete a transaction, or create or edit a budget. Changes apply only after you tap Confirm.
                 </Text>
               ) : (
                 transcriptTurns.slice(-8).map((turn) => (

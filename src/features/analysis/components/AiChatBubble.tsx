@@ -613,8 +613,37 @@ export function AiChatBubble({
                         : isDark
                           ? categoryPalette.red.dark
                           : categoryPalette.red.light;
-                  const metaLine =
-                    act.type === "transfer"
+                  const isBudget =
+                    act.kind === "create_budget" ||
+                    act.kind === "update_budget";
+                  const periodLabel =
+                    act.budgetPeriod === "weekly" ? "Weekly" : "Monthly";
+                  const previousPeriodLabel =
+                    act.previousBudgetPeriod === "weekly"
+                      ? "Weekly"
+                      : "Monthly";
+                  const metaLine = isBudget
+                    ? [
+                        act.kind === "update_budget" &&
+                        act.previousDescription &&
+                        act.previousDescription !== act.description
+                          ? `Renamed from ${act.previousDescription}`
+                          : null,
+                        act.kind === "update_budget" &&
+                        act.previousCategoryName !== act.categoryName
+                          ? `Category: ${act.previousCategoryName || "None"} → ${act.categoryName || "None"}`
+                          : act.categoryName
+                            ? `Category: ${act.categoryName}`
+                            : "No category",
+                        act.kind === "update_budget" &&
+                        act.previousBudgetPeriod &&
+                        act.previousBudgetPeriod !== act.budgetPeriod
+                          ? `${previousPeriodLabel} → ${periodLabel}`
+                          : periodLabel,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")
+                    : act.type === "transfer"
                       ? `${act.accountName} → ${act.toAccountName || ""} · ${act.date}`
                       : [
                           act.categoryName || "General",
@@ -630,8 +659,11 @@ export function AiChatBubble({
                     !disabled &&
                     act.type !== "transfer" &&
                     act.kind !== "delete_transaction" &&
+                    !isBudget &&
                     Boolean(onEditProposalAction);
-                  const isUpdate = act.kind === "update_transaction";
+                  const isUpdate =
+                    act.kind === "update_transaction" ||
+                    act.kind === "update_budget";
                   const isDelete = act.kind === "delete_transaction";
                   const badgeBg = isDelete
                     ? isDark
@@ -653,19 +685,23 @@ export function AiChatBubble({
                       : typeColor;
                   const badgeText = isDelete
                     ? "Delete"
-                    : isUpdate
-                      ? "Update"
-                      : act.type === "income"
-                        ? "Income"
-                        : act.type === "transfer"
-                          ? "Transfer"
-                          : "Expense";
+                    : act.kind === "create_budget"
+                      ? "New budget"
+                      : act.kind === "update_budget"
+                        ? "Edit budget"
+                        : isUpdate
+                          ? "Update"
+                          : act.type === "income"
+                            ? "Income"
+                            : act.type === "transfer"
+                              ? "Transfer"
+                              : "Expense";
                   const amountDisplay =
                     isUpdate &&
                     typeof act.previousAmount === "number" &&
                     act.previousAmount !== act.amount
                       ? `${formatCurrency(act.previousAmount)} → ${formatCurrency(act.amount)}`
-                      : `${act.type === "income" ? "+" : act.type === "expense" ? "-" : ""}${formatCurrency(act.amount)}`;
+                      : `${!isBudget && act.type === "income" ? "+" : !isBudget && act.type === "expense" ? "-" : ""}${formatCurrency(act.amount)}`;
 
                   return (
                     <View

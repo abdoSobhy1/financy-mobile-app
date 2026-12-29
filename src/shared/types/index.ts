@@ -206,6 +206,7 @@ export interface ParsedTransaction {
   isForeignCurrency?: boolean;
   reference?: string;
   possibleDuplicate?: boolean;
+  /** Legacy field: must always stay undefined — nothing auto-saves (owner hard rule). */
   autoSavedTransactionId?: string;
   proposalId?: string;
   /** Sandbox/test capture: must never teach rules or burn dedupe claims. */
@@ -217,10 +218,14 @@ export interface ParsedTransaction {
 export interface BudgetFormData {
   name: string;
   amount: string;
-  categoryId?: string;
+  /** null explicitly clears the category link on update. */
+  categoryId?: string | null;
   period?: "weekly" | "monthly";
   resetDay: number;
   alertsEnabled?: boolean;
+  /** Deterministic create key: retrying with the same key returns the
+   * already-created budget instead of duplicating it. */
+  idempotencyKey?: string;
 }
 
 export interface CategoryFormData {

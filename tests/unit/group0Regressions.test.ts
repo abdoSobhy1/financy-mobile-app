@@ -142,10 +142,16 @@ export async function runGroup0RegressionTests(): Promise<void> {
     });
     assert.equal(second.ok, true);
     assert.equal(second.debounced, true, "Duplicate idempotencyKey must be caught inside SQLite transaction");
-    assert.equal(second.transactionId, first.transactionId);
+    assert.equal(second.proposalId, first.proposalId);
 
+    // Owner hard rule: widget tap = pending proposal, zero transaction rows.
     const txCountAfterIdem = (rawDb.prepare("SELECT COUNT(*) as c FROM transactions").get() as any).c;
-    assert.equal(txCountAfterIdem, 1, "Idempotency key must prevent duplicate transaction insert");
+    assert.equal(txCountAfterIdem, 0, "Widget tap must not insert a transaction before confirm");
+    assert.equal(
+      (rawDb.prepare("SELECT COUNT(*) as c FROM pending_proposals WHERE source = 'widget'").get() as any).c,
+      1,
+      "Idempotency key must prevent duplicate pending proposal",
+    );
 
     // Multi-entry pending queue: two distinct logs survive + failed drain does NOT clear queue
     let queue = [
@@ -166,7 +172,12 @@ export async function runGroup0RegressionTests(): Promise<void> {
     assert.deepEqual(acked, ["idem-key-1", "idem-key-2"]);
     assert.equal(queue.length, 0);
     const txCountAfterDrain = (rawDb.prepare("SELECT COUNT(*) as c FROM transactions").get() as any).c;
-    assert.equal(txCountAfterDrain, 2, "Only the new idempotencyKey entry should be inserted (total 2)");
+    assert.equal(txCountAfterDrain, 0, "Queue drain must not insert transactions before confirm");
+    assert.equal(
+      (rawDb.prepare("SELECT COUNT(*) as c FROM pending_proposals WHERE source = 'widget'").get() as any).c,
+      2,
+      "Only the new idempotencyKey entry should add a proposal (total 2)",
+    );
 
     // Failed drain (e.g. cash wallet archived -> NO_CASH_WALLET) must NOT remove entry from queue
     rawDb.exec("UPDATE wallets SET archived = 1 WHERE id = 'default_cash';");
@@ -214,7 +225,7 @@ export async function runGroup0RegressionTests(): Promise<void> {
     const legacyDrain2 = await drainPendingWidgetLogs(legacyBridge);
     assert.equal(legacyDrain2.processed, 0, "Second drain does not re-log keyless entry");
     const txAfterLegacy = (rawDb.prepare("SELECT COUNT(*) as c FROM transactions").get() as any).c;
-    assert.equal(txAfterLegacy, txBeforeLegacy + 1);
+    assert.equal(txAfterLegacy, txBeforeLegacy, "Keyless legacy drain routes to pending, never auto-saves");
 
     // ── 0.4 ShareIntentModule clears pendingIntent atomically on emit ──
     const shareKotlin = fs.readFileSync(

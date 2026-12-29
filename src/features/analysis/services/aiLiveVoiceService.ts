@@ -41,6 +41,11 @@ import {
   buildDirectLiveVoiceConnection,
   isLiveVoiceSupportedFor,
 } from "./liveVoiceSupport";
+import { applyLearnedRulesToProposal } from "./learnedRuleProposals";
+import {
+  buildCreateBudgetProposal,
+  buildUpdateBudgetProposal,
+} from "./aiProposalActions";
 
 export type LiveVoiceStatus =
   | "idle"
@@ -230,6 +235,37 @@ const LIVE_FINANCIAL_TOOLS = [
         },
       },
       {
+        name: "proposeCreateBudget",
+        description:
+          "Propose creating a new budget (spending envelope) for the user to confirm with one tap on screen. Never claim it is already saved — tell the user a confirmation card is ready on screen.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            name: { type: "STRING", description: "Exact budget name the user asked for" },
+            amount: { type: "NUMBER", description: "Positive budget limit amount" },
+            categoryName: { type: "STRING", description: "Optional exact EXPENSE category name to link the budget to (omit if the user did not link one)" },
+            period: { type: "STRING", description: "weekly or monthly (defaults to monthly)" },
+          },
+          required: ["name", "amount"],
+        },
+      },
+      {
+        name: "proposeUpdateBudget",
+        description:
+          "Propose editing an existing budget's amount/limit, category, period, or name for user confirmation. Identify the budget by its exact current name from BUDGETS; include only the fields being changed. Never claim it is already saved.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            budgetName: { type: "STRING", description: "Exact CURRENT name of the budget to edit, from BUDGETS" },
+            newName: { type: "STRING", description: "New budget name (only if renaming)" },
+            amount: { type: "NUMBER", description: "New positive budget limit amount" },
+            categoryName: { type: "STRING", description: "New exact EXPENSE category name to link, or empty string \"\" to remove the category link" },
+            period: { type: "STRING", description: "weekly or monthly" },
+          },
+          required: ["budgetName"],
+        },
+      },
+      {
         name: "saveMemory",
         description:
           "Remember a useful long-term personal finance preference, wallet/budget rule, or goal the user explicitly mentions.",
@@ -276,9 +312,22 @@ export function buildLiveSystemInstruction(
     .map((w) => `${w.name} (${w.type}): ${w.balance}`)
     .join(", ");
 
-  const budgets = context.budgets
-    .slice(0, 8)
-    .map((b) => `${b.name}: spent ${b.used}/${b.limit} (remaining ${b.remaining})`)
+  const budgetSnapshotByName = new Map(
+    context.budgets.map((b) => [b.name, b]),
+  );
+  const budgets = dataset.budgets
+    .filter((b) => b && !b.deleted)
+    .slice(0, 12)
+    .map((b) => {
+      const snap = budgetSnapshotByName.get(b.name);
+      const cat = b.categoryId
+        ? dataset.categories.find((c) => c && !c.deleted && c.id === b.categoryId)
+        : undefined;
+      const usage = snap
+        ? `spent ${snap.used}/${snap.limit} (remaining ${snap.remaining})`
+        : `limit ${b.amount}`;
+      return `${b.name}: ${usage}, period ${b.period || "monthly"}${cat ? `, category ${cat.name}` : ""}`;
+    })
     .join(", ");
 
   const visibleMemories = filterMemoriesForPrivacy(
@@ -347,7 +396,8 @@ export function buildLiveSystemInstruction(
     `FULL DATABASE ACCESS & DYNAMIC SQL ANALYTICS: The user has ${allActiveTx.length} total active transactions in Financy (the 25 most recent are listed below for instant reference). Whenever the user asks about totals, all transactions in a period, a specific category/wallet, or older records beyond those 25, ALWAYS call searchTransactions, getCategoryBreakdown, comparePeriods, getMonthlyTrend, getBudgetAndDebtDetails, OR runAnalyticsSql first — NEVER guess or say you cannot see older transactions! For ANY complex, custom, or open-ended analytical question (like spending by hour/day-of-week, weekend vs weekday, merchant frequency/averages, multi-condition filters, top N, or cross-table joins), think up a read-only SQLite SELECT query and call runAnalyticsSql! If runAnalyticsSql returns a SQL error, immediately fix the query and retry once. NEVER speak SQL, column names, or JSON aloud.`,
     FINANCY_SQL_SCHEMA_GUIDE,
     "WRITE CAPABILITIES:",
-    "- When the user asks to ADD, UPDATE, or DELETE a transaction (or transfer between wallets), call proposeAddTransaction, proposeUpdateTransaction, or proposeDeleteTransaction so a confirmation card appears on screen. Never claim it's saved until the user taps Confirm!",
+    "- When the user asks to ADD, UPDATE, or DELETE a transaction (or transfer between wallets), call proposeAddTransaction, proposeUpdateTransaction, or proposeDeleteTransaction so a confirmation card appears on screen. Never claim it's saved or deleted until the user taps Confirm — even if they say 'just delete it', deletion happens ONLY after they confirm the card, and cancelling deletes nothing!",
+    "- When the user asks to CREATE a budget or EDIT an existing budget's amount/limit, category, period (weekly/monthly only), or name, call proposeCreateBudget or proposeUpdateBudget (identify the existing budget by its exact current name from BUDGETS) so a confirmation card with the exact values appears. Never claim the budget is saved until the user taps Confirm! You CANNOT delete a budget; if asked, say budgets are deleted manually from the Budgets tab.",
     "- MANDATORY MEMORY & BUDGET APPLICATION (CRITICAL): Before calling proposeAddTransaction, ALWAYS check MANDATORY USER MEMORY RULES and BUDGETS below! If ANY saved memory rule links expenses (or a specific category/item) to a budget or wallet, you MUST automatically pass that exact budgetName and walletName — NEVER omit budgetName or wait for the user to remind you!",
     "- For UPDATE or DELETE, ALWAYS call searchTransactions first to find the exact transactionId (pick newest matching record if ambiguous, or ask to clarify). Never read the transactionId aloud!",
     "- Use saveMemory when the user shares a lasting rule, wallet preference, or savings goal.",
@@ -379,8 +429,15 @@ function normalizeLookup(value: unknown): string {
     : "";
 }
 
+export type LiveProposalToolName =
+  | "proposeAddTransaction"
+  | "proposeUpdateTransaction"
+  | "proposeDeleteTransaction"
+  | "proposeCreateBudget"
+  | "proposeUpdateBudget";
+
 export function resolveLiveProposal(
-  toolName: "proposeAddTransaction" | "proposeUpdateTransaction" | "proposeDeleteTransaction",
+  toolName: LiveProposalToolName,
   args: Record<string, unknown>,
   dataset: FinancialQueryDataset,
   memories: AiMemoryItem[] = [],
@@ -472,6 +529,57 @@ export function resolveLiveProposal(
     }
     return undefined;
   };
+
+  if (toolName === "proposeCreateBudget") {
+    return buildCreateBudgetProposal(
+      {
+        id: `live_prop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        date: todayStr,
+        name: args.name ?? args.budgetName,
+        amount: args.amount,
+        categoryName: args.categoryName,
+        period: args.period,
+      },
+      dataset,
+    );
+  }
+
+  if (toolName === "proposeUpdateBudget") {
+    const needle = normalizeLookup(args.budgetName);
+    if (!needle) {
+      return { error: "Which budget should I edit? Ask the user for its exact name." };
+    }
+    const exactMatches = activeBudgets.filter(
+      (b) => normalizeLookup(b.name) === needle,
+    );
+    const partialMatches = activeBudgets.filter((b) => {
+      const n = normalizeLookup(b.name);
+      return n.includes(needle) || needle.includes(n);
+    });
+    const candidates = exactMatches.length > 0 ? exactMatches : partialMatches;
+    if (candidates.length === 0) {
+      return {
+        error: `No budget named "${String(args.budgetName)}" was found. Ask the user which existing budget they mean.`,
+      };
+    }
+    if (candidates.length > 1) {
+      return {
+        error: `Multiple budgets match "${String(args.budgetName)}" (${candidates.map((b) => b.name).join(", ")}). Ask the user which one they mean.`,
+      };
+    }
+    return buildUpdateBudgetProposal(
+      candidates[0],
+      {
+        id: `live_prop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        date: todayStr,
+        name: args.newName ?? args.name,
+        amount: args.amount,
+        categoryName: args.categoryName,
+        period: args.period,
+      },
+      dataset,
+    );
+  }
 
   if (toolName === "proposeAddTransaction") {
     const rawAmount = parseMoneyInput(args.amount as any);
@@ -853,9 +961,22 @@ export class AiLiveVoiceController {
       if (
         toolName === "proposeAddTransaction" ||
         toolName === "proposeUpdateTransaction" ||
-        toolName === "proposeDeleteTransaction"
+        toolName === "proposeDeleteTransaction" ||
+        toolName === "proposeCreateBudget" ||
+        toolName === "proposeUpdateBudget"
       ) {
         const resolved = resolveLiveProposal(toolName, args, this.dataset, this.memories);
+        if (resolved.proposal) {
+          // Consult learned merchant rules before the card is shown (and
+          // before the tool result tells the model the wallet/category), so
+          // a rule override is what the user reviews and Confirm saves.
+          // Live voice never targets secret vaults, rule wallet included.
+          resolved.proposal = await applyLearnedRulesToProposal(
+            resolved.proposal,
+            this.dataset,
+            { allowSecretWallets: false },
+          );
+        }
         if (resolved.error || !resolved.proposal) {
           functionResponses.push({
             id: call.id,
@@ -876,6 +997,7 @@ export class AiLiveVoiceController {
               toWallet: resolved.proposal.toAccountName,
               category: resolved.proposal.categoryName,
               budget: resolved.proposal.budgetName,
+              budgetPeriod: resolved.proposal.budgetPeriod,
             },
           });
         }

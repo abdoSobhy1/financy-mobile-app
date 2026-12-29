@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { View, Text, ScrollView, TextInput, TouchableOpacity, StatusBar } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -6,6 +6,13 @@ import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { concentricRadius } from "../../../shared/utils/colors";
 import { AmbientGlowBackground, AppHeader, Button, Card } from "../../../shared/ui";
 import { useLearnedRulesScreen } from "../hooks/useLearnedRulesScreen";
+import {
+  filterMerchantRules,
+  filterSenderRules,
+  groupMerchantRulesByCategory,
+  groupSenderRulesByWallet,
+  normalizeRuleSearchQuery,
+} from "../utils/learnedRulesGrouping";
 
 export const LearnedRulesScreen: React.FC = () => {
   const { colors, glass, spacing, radius, typography, isDark } = useAppTheme();
@@ -46,6 +53,95 @@ export const LearnedRulesScreen: React.FC = () => {
     id ? wallets.find((w) => w.id === id)?.name || "Wallet" : "Auto";
   const innerControlRadius = concentricRadius(radius.lg, spacing.md);
 
+  // Accordion + search state. All groups start collapsed so the sender
+  // options below stay reachable without scrolling every rule; an active
+  // search force-expands the groups that contain matches.
+  const [searchQuery, setSearchQuery] = useState("");
+  const [expandedGroupKeys, setExpandedGroupKeys] = useState<ReadonlySet<string>>(new Set());
+  const searching = normalizeRuleSearchQuery(searchQuery).length > 0;
+  const toggleGroup = (key: string) =>
+    setExpandedGroupKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const isGroupExpanded = (key: string) => searching || expandedGroupKeys.has(key);
+
+  const categoryNameById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const cat of Object.values(categoriesMap)) {
+      if (cat && !cat.deleted) map[cat.id] = cat.name;
+    }
+    return map;
+  }, [categoriesMap]);
+  const walletNameById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const w of wallets) map[w.id] = w.name;
+    return map;
+  }, [wallets]);
+
+  const visibleMerchantRules = useMemo(
+    () => filterMerchantRules(merchantRules, searchQuery, categoryNameById),
+    [merchantRules, searchQuery, categoryNameById],
+  );
+  const merchantGroups = useMemo(
+    () => groupMerchantRulesByCategory(visibleMerchantRules, categoryNameById),
+    [visibleMerchantRules, categoryNameById],
+  );
+  const visibleSenderRules = useMemo(
+    () => filterSenderRules(senderRules, searchQuery, walletNameById, categoryNameById),
+    [senderRules, searchQuery, walletNameById, categoryNameById],
+  );
+  const senderGroups = useMemo(
+    () => groupSenderRulesByWallet(visibleSenderRules, walletNameById),
+    [visibleSenderRules, walletNameById],
+  );
+
+  // Editing a rule inside an expanded group fills a form that may be far
+  // off-screen; scroll back to it so the tap visibly does something.
+  const scrollRef = useRef<ScrollView>(null);
+  const merchantFormY = useRef(0);
+  const senderFormY = useRef(0);
+  const scrollToForm = (y: number) =>
+    scrollRef.current?.scrollTo({ y: Math.max(0, y - spacing.md), animated: true });
+
+  const renderGroupHeader = (key: string, label: string, count: number) => {
+    const expanded = isGroupExpanded(key);
+    return (
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel={`${label}, ${count} ${count === 1 ? "rule" : "rules"}`}
+        accessibilityState={{ expanded }}
+        onPress={() => toggleGroup(key)}
+        style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 }}>
+        <Text
+          style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700", flex: 1 }]}
+          numberOfLines={1}>
+          {label}
+        </Text>
+        <View
+          style={{
+            minWidth: 28,
+            alignItems: "center",
+            paddingHorizontal: 8,
+            paddingVertical: 2,
+            borderRadius: radius.pill,
+            backgroundColor: colors.primaryContainer,
+          }}>
+          <Text style={[typography.caption, { color: colors.onPrimaryContainer, fontWeight: "700" }]}>
+            {count}
+          </Text>
+        </View>
+        <Ionicons
+          name={expanded ? "chevron-up" : "chevron-down"}
+          size={20}
+          color={colors.onSurfaceVariant}
+        />
+      </TouchableOpacity>
+    );
+  };
+
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <AmbientGlowBackground variant="minimal" />
@@ -58,7 +154,7 @@ export const LearnedRulesScreen: React.FC = () => {
           showSettings={false}
         />
 
-        <ScrollView contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: 80 }}>
+        <ScrollView ref={scrollRef} contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: 80 }}>
           <Card variant="default" padding="medium">
             <Text style={[typography.label, { color: colors.onSurface, marginBottom: 4 }]}>
               Learn From Past Transactions
@@ -80,6 +176,7 @@ export const LearnedRulesScreen: React.FC = () => {
             ) : null}
           </Card>
 
+          <View onLayout={(e) => { merchantFormY.current = e.nativeEvent.layout.y; }}>
           <Card variant="default" padding="medium">
             <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
               {editingMerchantRuleId ? "Edit Merchant Rule" : "Add Manual Merchant Rule"}
@@ -192,8 +289,45 @@ export const LearnedRulesScreen: React.FC = () => {
             </View>
           </Card>
 
+          </View>
+
+          {(merchantRules.length > 0 || senderRules.length > 0) && (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                minHeight: 48,
+                borderWidth: 1,
+                borderColor: glass.border,
+                borderRadius: innerControlRadius,
+                paddingHorizontal: 12,
+                backgroundColor: glass.surfaceElevated,
+              }}>
+              <Ionicons name="search-outline" size={20} color={colors.onSurfaceVariant} />
+              <TextInput
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                placeholder="Search rules by merchant, sender, category..."
+                placeholderTextColor={colors.onSurfaceVariant}
+                accessibilityLabel="Search learned rules"
+                returnKeyType="search"
+                style={{ flex: 1, minHeight: 48, color: colors.onSurface }}
+              />
+              {searching && (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear rule search"
+                  onPress={() => setSearchQuery("")}
+                  style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
+                  <Ionicons name="close-circle" size={20} color={colors.onSurfaceVariant} />
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
+
           <Text style={[typography.label, { color: colors.onSurfaceVariant }]}>
-            Merchant Rules ({merchantRules.length})
+            Merchant Rules ({searching ? `${visibleMerchantRules.length} of ${merchantRules.length}` : merchantRules.length})
           </Text>
           {merchantRules.length === 0 ? (
             <Card variant="default" padding="medium">
@@ -201,42 +335,66 @@ export const LearnedRulesScreen: React.FC = () => {
                 No learned rules yet. Whenever you categorize or edit a transaction, Financy learns it locally here.
               </Text>
             </Card>
+          ) : merchantGroups.length === 0 ? (
+            <Card variant="default" padding="medium">
+              <Text style={[typography.bodyMedium, { color: colors.onSurfaceVariant }]}>
+                No merchant rules match "{searchQuery.trim()}".
+              </Text>
+            </Card>
           ) : (
-            merchantRules.map((rule) => (
-              <Card key={rule.id} variant="default" padding="medium">
-                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>
-                      {rule.displayKeyword}
-                    </Text>
-                    <Text style={[typography.caption, { color: colors.onSurfaceVariant, marginTop: 2 }]}>
-                      Category: {rule.categoryId ? categoriesMap[rule.categoryId]?.name || "-" : "-"} · Wallet: {walletName(rule.walletId)} ·{" "}
-                      {rule.source === "history"
-                        ? `From ${rule.evidenceCount || rule.hitCount} past transactions`
-                        : rule.source === "manual"
-                          ? "Manual rule"
-                          : `Learned (${rule.hitCount}x)`}
-                    </Text>
-                  </View>
-                  <TouchableOpacity
-                    accessibilityRole="button"
-                    accessibilityLabel={`Edit rule ${rule.displayKeyword}`}
-                    onPress={() => handleStartEditMerchantRule(rule)}
-                    style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
-                    <Ionicons name="pencil-outline" size={20} color={colors.primary} />
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    accessibilityRole="button"
-                    accessibilityLabel={`Delete rule ${rule.displayKeyword}`}
-                    onPress={() => handleDeleteMerchantRule(rule.id)}
-                    style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
-                    <Ionicons name="trash-outline" size={20} color={colors.error} />
-                  </TouchableOpacity>
-                </View>
+            merchantGroups.map((group) => (
+              <Card key={group.key} variant="default" padding="medium">
+                {renderGroupHeader(group.key, group.label, group.rules.length)}
+                {isGroupExpanded(group.key) &&
+                  group.rules.map((rule) => (
+                    <View
+                      key={rule.id}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        borderTopWidth: 1,
+                        borderTopColor: glass.border,
+                        paddingVertical: spacing.xs,
+                      }}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>
+                          {rule.displayKeyword}
+                        </Text>
+                        <Text style={[typography.caption, { color: colors.onSurfaceVariant, marginTop: 2 }]}>
+                          Category: {rule.categoryId ? categoriesMap[rule.categoryId]?.name || "-" : "-"} · Wallet: {walletName(rule.walletId)} ·{" "}
+                          {rule.source === "history"
+                            ? `From ${rule.evidenceCount || rule.hitCount} past transactions`
+                            : rule.source === "manual"
+                              ? "Manual rule"
+                              : `Learned (${rule.hitCount}x)`}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        accessibilityLabel={`Edit rule ${rule.displayKeyword}`}
+                        onPress={() => {
+                          handleStartEditMerchantRule(rule);
+                          scrollToForm(merchantFormY.current);
+                        }}
+                        style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
+                        <Ionicons name="pencil-outline" size={20} color={colors.primary} />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        accessibilityLabel={`Delete rule ${rule.displayKeyword}`}
+                        onPress={() => handleDeleteMerchantRule(rule.id)}
+                        style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
+                        <Ionicons name="trash-outline" size={20} color={colors.error} />
+                      </TouchableOpacity>
+                    </View>
+                  ))}
               </Card>
             ))
           )}
 
+          <View onLayout={(e) => { senderFormY.current = e.nativeEvent.layout.y; }}>
           <Card variant="default" padding="medium" style={{ marginTop: spacing.sm }}>
             <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
               {editingSenderRuleId ? "Edit Bank / App Sender Rule" : "Add Bank / App Sender Rule"}
@@ -330,44 +488,71 @@ export const LearnedRulesScreen: React.FC = () => {
             </View>
           </Card>
 
+          </View>
+
           {senderRules.length > 0 && (
             <>
               <Text style={[typography.label, { color: colors.onSurfaceVariant, marginTop: spacing.sm }]}>
-                Bank Sender Rules ({senderRules.length})
+                Bank Sender Rules ({searching ? `${visibleSenderRules.length} of ${senderRules.length}` : senderRules.length})
               </Text>
-              {senderRules.map((s) => (
-                <Card key={s.id} variant="default" padding="medium">
-                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>
-                        {s.normalizedSender}
-                      </Text>
-                      <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>
-                        Wallet: {walletName(s.walletId)} · Category: {s.defaultCategoryId ? categoriesMap[s.defaultCategoryId]?.name || "-" : "Auto"} ·{" "}
-                        {s.source === "history"
-                          ? `From ${s.evidenceCount || s.hitCount} past transactions`
-                          : s.source === "manual"
-                            ? "Manual rule"
-                            : `Learned (${s.hitCount}x)`}
-                      </Text>
-                    </View>
-                    <TouchableOpacity
-                      accessibilityRole="button"
-                      accessibilityLabel={`Edit sender rule ${s.normalizedSender}`}
-                      onPress={() => handleStartEditSenderRule(s)}
-                      style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
-                      <Ionicons name="pencil-outline" size={20} color={colors.primary} />
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      accessibilityRole="button"
-                      accessibilityLabel={`Delete sender rule ${s.normalizedSender}`}
-                      onPress={() => handleDeleteSenderRule(s.id)}
-                      style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
-                      <Ionicons name="trash-outline" size={20} color={colors.error} />
-                    </TouchableOpacity>
-                  </View>
+              {senderGroups.length === 0 ? (
+                <Card variant="default" padding="medium">
+                  <Text style={[typography.bodyMedium, { color: colors.onSurfaceVariant }]}>
+                    No sender rules match "{searchQuery.trim()}".
+                  </Text>
                 </Card>
-              ))}
+              ) : (
+                senderGroups.map((group) => (
+                  <Card key={group.key} variant="default" padding="medium">
+                    {renderGroupHeader(group.key, group.label, group.rules.length)}
+                    {isGroupExpanded(group.key) &&
+                      group.rules.map((s) => (
+                        <View
+                          key={s.id}
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            borderTopWidth: 1,
+                            borderTopColor: glass.border,
+                            paddingVertical: spacing.xs,
+                          }}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>
+                              {s.normalizedSender}
+                            </Text>
+                            <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>
+                              Wallet: {walletName(s.walletId)} · Category: {s.defaultCategoryId ? categoriesMap[s.defaultCategoryId]?.name || "-" : "Auto"} ·{" "}
+                              {s.source === "history"
+                                ? `From ${s.evidenceCount || s.hitCount} past transactions`
+                                : s.source === "manual"
+                                  ? "Manual rule"
+                                  : `Learned (${s.hitCount}x)`}
+                            </Text>
+                          </View>
+                          <TouchableOpacity
+                            accessibilityRole="button"
+                            accessibilityLabel={`Edit sender rule ${s.normalizedSender}`}
+                            onPress={() => {
+                              handleStartEditSenderRule(s);
+                              scrollToForm(senderFormY.current);
+                            }}
+                            style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
+                            <Ionicons name="pencil-outline" size={20} color={colors.primary} />
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            accessibilityRole="button"
+                            accessibilityLabel={`Delete sender rule ${s.normalizedSender}`}
+                            onPress={() => handleDeleteSenderRule(s.id)}
+                            style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
+                            <Ionicons name="trash-outline" size={20} color={colors.error} />
+                          </TouchableOpacity>
+                        </View>
+                      ))}
+                  </Card>
+                ))
+              )}
             </>
           )}
         </ScrollView>

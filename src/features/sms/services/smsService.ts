@@ -40,6 +40,9 @@ import {
 } from "../../transactions/services/learningRulesService";
 import { generateId, normalizeMoney } from "../../../shared/utils";
 
+// Legacy: only so Undo / Change Category buttons on stale auto-save
+// notifications from pre-confirm-rule builds keep working. No new
+// sms-autosave notification is ever created.
 export const SMS_AUTOSAVE_CATEGORY_ID = "financy_sms_autosave";
 export const SMS_ACTION_UNDO = "SMS_UNDO";
 export const SMS_ACTION_CHANGE_CATEGORY = "SMS_CHANGE_CATEGORY";
@@ -244,13 +247,12 @@ function buildSmsNotificationContent(
  * Shared finalization pipeline used identically by BOTH bank SMS and App Notification
  * detection (C1/C4):
  * 1. Threads `sender` onto ParsedTransaction.
- * 2. Evaluates learned rules (merchant/sender) to obtain tier: high / medium / low.
- * 3. Checks dedupe read-only (NEVER burns fingerprint before actual save/confirmation).
- * 4. Consumes decision:
- *    - high: auto-saves transaction atomically, burns dedupe with transactionId, notifies with Undo / Change Category.
- *    - medium: saves transaction atomically, burns dedupe with transactionId, asks user to confirm/edit.
- *    - low (or possible_duplicate / foreign currency / missing category): enqueues into SQLite pending_proposals
- *      Review Inbox (dismissing notification loses nothing; dedupe not burned until approved).
+ * 2. Evaluates learned rules (merchant/sender) to prefill category/wallet/confidence.
+ * 3. Checks dedupe read-only (NEVER burns fingerprint before confirmation).
+ * 4. Owner hard rule: NOTHING auto-saves without explicit user confirm, at
+ *    any tier. Every capture enqueues into SQLite pending_proposals Review
+ *    Inbox (dismissing notification loses nothing; dedupe not burned until
+ *    approved) and notifies with a pending-review tap target.
  */
 async function finalizeCapturedTransaction(params: {
   source: "sms" | "app_notification";
@@ -276,7 +278,6 @@ async function finalizeCapturedTransaction(params: {
   } = params;
   parsed.sender = sender;
 
-  let decisionTier: "high" | "medium" | "low" = "low";
   let possibleDuplicate = false;
 
   const entity = parsed.entityName?.trim();
@@ -293,15 +294,12 @@ async function finalizeCapturedTransaction(params: {
       parsedCategoryId: parsed.categoryId,
       parsedWalletId: parsed.accountId,
       // C1: AI-produced parses are AI-only unconditionally — an AI-guessed
-      // category must never upgrade the capture to an auto-save tier.
+      // category must never be treated as confirmed evidence.
       fromAiOnly: analyzedByAI,
     });
     if (decision.categoryId) parsed.categoryId = decision.categoryId;
     if (decision.walletId) parsed.accountId = decision.walletId;
     parsed.confidence = decision.confidence;
-    // AI-only never auto-saves at high/medium, even if a merchant rule
-    // matched the AI-extracted entity name.
-    decisionTier = analyzedByAI ? "low" : decision.tier;
 
     if (parsed.amount && parsed.amount > 0) {
       const dedupe = await inspectDedupeStatus({
@@ -542,7 +540,7 @@ export async function processIncomingSms(
 
 /**
  * Shared handler for Android push notifications from financial apps (e.g., InstaPay, Telda, Fawry, Banks).
- * Routes through the exact same learned-rules, dedupe, auto-save, and Review Inbox pipeline as SMS.
+ * Routes through the exact same learned-rules, dedupe, and pending Review Inbox pipeline as SMS (never auto-saves).
  */
 export async function processIncomingAppNotification(
   notif: AppNotificationMessage,

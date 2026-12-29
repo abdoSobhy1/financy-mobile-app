@@ -82,7 +82,10 @@ export async function runDirectReplyAndHiddenFixesTests(): Promise<void> {
 
   // Item 4 hook wiring (deterministic keys) source checks; behavior below.
   assert.ok(read("src/features/analysis/hooks/useAiChatScreen.ts").includes("ai_${messageId}_${action.id}"), "AI chat deterministic idempotency key");
-  assert.ok(read("src/features/voice/hooks/useVoiceInputScreen.ts").includes("voice_"), "voice batch idempotency key");
+  // Owner hard rule: voice never instant-saves; verify confirm is the only
+  // save, guarded synchronously against double-tap.
+  assert.ok(!read("src/features/voice/hooks/useVoiceInputScreen.ts").includes("addTransaction"), "voice input never saves directly");
+  assert.ok(read("src/features/voice/hooks/useVoiceVerifyScreen.ts").includes("savingRef"), "verify confirm double-tap guard");
   assert.ok(read("src/features/transactions/store/transactionsSlice.ts").includes("deleteCaptureDedupeByTransactionId"), "delete releases dedupe");
 
   const rawDb = new DatabaseSync(":memory:");

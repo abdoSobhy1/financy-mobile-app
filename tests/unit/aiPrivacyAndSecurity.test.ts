@@ -131,7 +131,7 @@ export async function runAiPrivacyAndSecurityTests(): Promise<void> {
     assert.equal(exactMatch.confidence, 0.95);
     assert.equal(exactMatch.categoryId, "cat_coffee");
     assert.equal(exactMatch.walletId, "w_bank");
-    assert.equal(exactMatch.action, "auto_save_with_undo");
+    assert.equal(exactMatch.action, "prefill_confirm", "Owner hard rule: exact rule prefills confirm, never auto-saves");
 
     // Arabic stop-word normalization must work on Unicode Arabic words (not ASCII \b)
     assert.equal(
@@ -491,8 +491,14 @@ export async function runAiPrivacyAndSecurityTests(): Promise<void> {
     }
     assert.ok(chatSrc.includes('from "../providers/DeferredLiveVoiceProvider"'), "Chat must import useLiveVoice from the deferred (lazy Skia) provider");
     assert.ok(!chatSrc.includes('from "../providers/LiveVoiceProvider"'), "Chat must not statically import the live-voice provider");
-    assert.ok(chatSrc.includes("exactRuleCategoryId") && liveSrc.includes("exactRuleCategoryId"), "Chat/live confirm must let exact rules override AI category");
-    assert.ok(voiceInputSrc.includes('decision.reason === "exact_merchant_rule"'), "Voice instant save must require an exact learned rule");
+    // Learned rules are consulted at proposal creation (card shows the
+    // corrected category/wallet); confirm saves the card as shown.
+    const chatServiceSrc = readSrc("src", "features", "analysis", "services", "aiChatService.ts");
+    const liveServiceSrc = readSrc("src", "features", "analysis", "services", "aiLiveVoiceService.ts");
+    assert.ok(chatServiceSrc.includes("applyLearnedRulesToProposals(") && liveServiceSrc.includes("applyLearnedRulesToProposal("), "Chat/live proposal creation must consult learned rules");
+    assert.ok(!chatSrc.includes("exactRuleCategoryId") && !liveSrc.includes("exactRuleCategoryId"), "Chat/live confirm must not silently swap category at save time");
+    assert.ok(!voiceInputSrc.includes("addTransaction"), "Voice input must never save directly; verify-screen confirm is the only save");
+    assert.ok(voiceInputSrc.includes('navigation.replace("VoiceVerify"'), "Voice input must route every capture to VoiceVerify");
     assert.ok(!voiceVerifySrc.includes('"default_cash"'), "VoiceVerify must not learn against a hardcoded cash wallet");
     assert.ok(voiceVerifySrc.includes("resolveWithLearnedRules"), "VoiceVerify must consult learned rules");
     const pendingCaptureSrc = readSrc("src", "features", "transactions", "services", "pendingCaptureService.ts");

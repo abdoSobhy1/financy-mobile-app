@@ -29,7 +29,7 @@ import type { WalletAccount } from "../../../shared/types";
 import { useToast } from "../../../shared/ui";
 import { useSelector, useDispatch } from "react-redux";
 import { RootState, AppDispatch } from "../../../app/store";
-import { addTransaction } from "../../transactions/store/transactionsSlice";
+import { addTransaction, deleteTransaction } from "../../transactions/store/transactionsSlice";
 import { addCategory, fetchCategories } from "../../categories/store/categoriesSlice";
 import { AIService } from "../../../infrastructure/ai/aiService";
 import { getAIConfig } from "../../../infrastructure/ai/aiConfigService";
@@ -178,6 +178,9 @@ export function useVoiceVerifyScreen() {
   const [showCreateCategoryModal, setShowCreateCategoryModal] = useState(false);
   const [isEnhancingAI, setIsEnhancingAI] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  // Synchronous guard: isSaving state flips too late to stop a double-tap
+  // confirm from entering twice (voice now always confirms here).
+  const savingRef = useRef(false);
 
   const { items: categoriesMap, ids: categoryIds } = useSelector(
     (state: RootState) => state.categories
@@ -265,7 +268,16 @@ export function useVoiceVerifyScreen() {
 
   // ── Confirm all individual transactions ──────────────────────────────
   const handleConfirmAll = async () => {
-    if (isSaving || parsedTransactions.length === 0) return;
+    if (savingRef.current || isSaving || parsedTransactions.length === 0) return;
+    savingRef.current = true;
+    try {
+      await confirmAllInner();
+    } finally {
+      savingRef.current = false;
+    }
+  };
+
+  const confirmAllInner = async () => {
 
     const knownWallets =
       wallets.length > 0
@@ -339,6 +351,7 @@ export function useVoiceVerifyScreen() {
 
     setIsSaving(true);
     let savedCount = 0;
+    const savedIds: string[] = [];
     const savedIndices = new Set<number>();
     try {
       for (const item of validItems) {
@@ -364,6 +377,7 @@ export function useVoiceVerifyScreen() {
           ).unwrap();
           savedIndices.add(item.index);
           savedCount += 1;
+          if (createdTx?.id) savedIds.push(createdTx.id);
           if (proposalId) {
             await resolvePendingProposal(proposalId, "approved").catch(() => {});
             const amtNum = parseMoneyInput(payload.amount);
@@ -423,9 +437,21 @@ export function useVoiceVerifyScreen() {
         }
       }
 
+      // Undo stays available at the confirm surface (the only save point).
+      const undoSaved = () => {
+        savedIds.forEach((id) => {
+          dispatch(deleteTransaction(id));
+        });
+      };
       if (remaining.length === 0) {
         setItemErrors({});
-        showSuccess(`Saved ${savedCount} transaction${savedCount !== 1 ? "s" : ""}`);
+        showSuccess(
+          `Saved ${savedCount} transaction${savedCount !== 1 ? "s" : ""}`,
+          6000,
+          undefined,
+          undefined,
+          savedIds.length > 0 ? { label: "Undo", onPress: undoSaved } : undefined,
+        );
         if (source === "pending") {
           navigation.goBack();
         } else {
@@ -435,7 +461,13 @@ export function useVoiceVerifyScreen() {
         setParsedTransactions(remaining);
         setItemErrors(remappedErrors);
         if (savedCount > 0) {
-          showSuccess(`Saved ${savedCount} transaction${savedCount !== 1 ? "s" : ""}`);
+          showSuccess(
+            `Saved ${savedCount} transaction${savedCount !== 1 ? "s" : ""}`,
+            6000,
+            undefined,
+            undefined,
+            savedIds.length > 0 ? { label: "Undo", onPress: undoSaved } : undefined,
+          );
         }
         const firstErr = Object.values(remappedErrors)[0];
         showError(
@@ -451,7 +483,16 @@ export function useVoiceVerifyScreen() {
 
   // ── Save as 1 combined transaction ──────────────────────────────────
   const handleSaveAsSingle = async () => {
-    if (isSaving || parsedTransactions.length === 0) return;
+    if (savingRef.current || isSaving || parsedTransactions.length === 0) return;
+    savingRef.current = true;
+    try {
+      await saveAsSingleInner();
+    } finally {
+      savingRef.current = false;
+    }
+  };
+
+  const saveAsSingleInner = async () => {
 
     const singleAmount = totalAmount;
     if (!Number.isFinite(singleAmount) || singleAmount <= 0) {
@@ -490,7 +531,7 @@ export function useVoiceVerifyScreen() {
         undefined,
         now,
       );
-      await dispatch(
+      const createdSingle: any = await dispatch(
         addTransaction({
           amount: formatMoneyInput(singleAmount),
           type: txType,
@@ -520,7 +561,27 @@ export function useVoiceVerifyScreen() {
         }).catch(() => {});
       }
 
-      showSuccess(`Saved single transaction for ${formatCurrency(singleAmount)}`);
+      // Confirming as one combined row still consumes every pending
+      // proposal it came from, or they would resurface as duplicates.
+      for (const entry of parsedTransactions) {
+        if (entry.proposalId) {
+          await resolvePendingProposal(entry.proposalId, "approved").catch(() => {});
+        }
+      }
+      showSuccess(
+        `Saved single transaction for ${formatCurrency(singleAmount)}`,
+        6000,
+        undefined,
+        undefined,
+        createdSingle?.id
+          ? {
+              label: "Undo",
+              onPress: () => {
+                dispatch(deleteTransaction(createdSingle.id));
+              },
+            }
+          : undefined,
+      );
       navigation.replace("TransactionList");
     } catch (e: any) {
       showError(e?.message || "Failed to save transaction");

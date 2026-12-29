@@ -41,10 +41,23 @@ export const addBudget = createAsyncThunk("budgets/addBudget", async (budgetData
     period: budgetData.period || "monthly",
     alertsEnabled: budgetData.alertsEnabled ?? true,
     resetDay: budgetData.resetDay,
-    categoryId: budgetData.categoryId,
+    categoryId: budgetData.categoryId ?? undefined,
     syncUpdatedAt: Date.now(),
   };
-  const created = await db.budgets.createBudget(budget);
+  // Idempotent create (e.g. AI proposal Confirm retried after a partial
+  // failure): the same key always maps to the same budget id, and an
+  // already-created budget is returned instead of duplicated.
+  const deterministicId = budgetData.idempotencyKey
+    ? `ai_budget_${budgetData.idempotencyKey.replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 80)}`
+    : undefined;
+  if (deterministicId) {
+    const existing = await db.budgets.getBudgetById(deterministicId);
+    if (existing && !existing.deleted) return existing;
+  }
+  const created = await db.budgets.createBudget(
+    budget,
+    deterministicId ? { useProvidedId: deterministicId } : undefined,
+  );
   try {
     const { scheduleWidgetSnapshotRefresh } = require("../../wallets/services/widgetDataService");
     scheduleWidgetSnapshotRefresh();
@@ -65,7 +78,8 @@ export const updateBudget = createAsyncThunk("budgets/updateBudget", async ({ id
     budgetUpdates.resetDay = updates.resetDay;
   }
   if (updates.categoryId !== undefined) {
-    budgetUpdates.categoryId = updates.categoryId;
+    // null clears the category link (repository writes SQL NULL).
+    budgetUpdates.categoryId = updates.categoryId as string | undefined;
   }
   if (updates.period !== undefined) {
     budgetUpdates.period = updates.period;

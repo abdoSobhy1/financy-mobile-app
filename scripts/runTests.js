@@ -258,8 +258,16 @@ if (process.argv.includes("--login-sync-test")) {
   require("../tests/unit/blockerHandlers.test.ts").runBlockerHandlerTests();
 } else if (process.argv.includes("--direct-reply-hidden-test")) {
   require("../tests/unit/directReplyAndHiddenFixes.test.ts").runDirectReplyAndHiddenFixesTests();
+} else if (process.argv.includes("--learned-rules-grouping-test")) {
+  require("../tests/unit/learnedRulesGrouping.test.ts").runLearnedRulesGroupingTests();
+} else if (process.argv.includes("--learned-rule-proposals-test")) {
+  require("../tests/unit/learnedRuleProposals.test.ts").runLearnedRuleProposalsTests();
+} else if (process.argv.includes("--no-auto-save-test")) {
+  require("../tests/unit/noAutoSave.test.ts").runNoAutoSaveTests();
+} else if (process.argv.includes("--ai-budget-proposals-test")) {
+  require("../tests/unit/aiBudgetProposals.test.ts").runAiBudgetProposalsTests();
 } else {
-for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test", "--three-items-test", "--chat-media-menu-test", "--pending-quick-reply-test", "--blocker-handlers-test", "--direct-reply-hidden-test"]) {
+for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test", "--three-items-test", "--chat-media-menu-test", "--pending-quick-reply-test", "--blocker-handlers-test", "--direct-reply-hidden-test", "--learned-rules-grouping-test", "--learned-rule-proposals-test", "--no-auto-save-test", "--ai-budget-proposals-test"]) {
   const regression = require("node:child_process").spawnSync(
     process.execPath, [__filename, flag], { stdio: "inherit" },
   );

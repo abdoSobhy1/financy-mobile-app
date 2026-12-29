@@ -89,7 +89,10 @@ export interface PendingProposal {
 export interface ConfidenceDecision {
   tier: "high" | "medium" | "low";
   confidence: number;
-  action: "auto_save_with_undo" | "prefill_confirm" | "review_inbox";
+  // Owner hard rule: NOTHING auto-saves a transaction without explicit user
+  // confirm, at any confidence. A decision may only prefill a confirm
+  // surface or route to the review inbox — there is no auto-save action.
+  action: "prefill_confirm" | "review_inbox";
   matchedRuleId?: string;
   categoryId?: string;
   walletId?: string;
@@ -1127,11 +1130,12 @@ export async function recordCapturePattern(input: {
 
 /**
  * Resolves learned rules BEFORE any AI call and assigns calibrated confidence:
- * - Exact merchant rule match -> high (0.95, auto_save_with_undo)
+ * - Exact merchant rule match -> high (0.95, prefill_confirm)
  * - Exact sender rule match -> high/medium depending on category
  * - Fuzzy merchant rule match -> medium (0.78, prefill_confirm)
  * - AI-only / unknown -> low (<= 0.60, review_inbox)
- * Foreign currency NEVER auto-saves.
+ * Tier/confidence only rank how complete the prefill is. Owner hard rule:
+ * no tier ever auto-saves; every capture needs explicit user confirm.
  */
 export async function resolveWithLearnedRules(input: {
   description?: string;
@@ -1231,7 +1235,7 @@ export async function resolveWithLearnedRules(input: {
       return {
         tier: senderWalletId ? "high" : "medium",
         confidence: senderWalletId ? 0.91 : 0.8,
-        action: senderWalletId ? "auto_save_with_undo" : "prefill_confirm",
+        action: "prefill_confirm",
         walletId,
         reason: senderWalletId ? "sender_rule_transfer" : "resolved_transfer_wallets",
       };
@@ -1249,7 +1253,7 @@ export async function resolveWithLearnedRules(input: {
     return {
       tier: "high",
       confidence: 0.95,
-      action: "auto_save_with_undo",
+      action: "prefill_confirm",
       matchedRuleId: exactMerchantRule.id,
       categoryId: resolvedCategoryId,
       walletId: resolvedWalletId,
@@ -1273,7 +1277,7 @@ export async function resolveWithLearnedRules(input: {
     return {
       tier: "high",
       confidence: 0.91,
-      action: "auto_save_with_undo",
+      action: "prefill_confirm",
       categoryId: resolvedCategoryId,
       walletId: resolvedWalletId,
       reason: "sender_rule_and_category",
@@ -1740,51 +1744,25 @@ function mapPendingProposalRow(r: any): PendingProposal {
   };
 }
 
-export async function enqueuePendingProposal(input: {
+interface EnqueuePendingProposalInput {
   source: string;
   parsed: ParsedTransaction;
   possibleDuplicate?: boolean;
   now?: number;
-}): Promise<PendingProposal> {
-  await ensurePendingProposalColumns();
-  await DatabaseManager.getInstance().init();
-  const database = DatabaseManager.getInstance().getDatabase();
-  const id = generateId();
+}
+
+function buildPendingProposalRow(
+  id: string,
+  input: EnqueuePendingProposalInput,
+): { proposal: PendingProposal; params: Array<string | number | null> } {
   const nowMs = input.now ?? Date.now();
   const dateIso =
     input.parsed.date instanceof Date
       ? input.parsed.date.toISOString()
       : new Date(nowMs).toISOString();
-
   // NOTE: rawText is intentionally NEVER persisted to SQLite (Privacy Guardrail #3).
   const safeDescription = (input.parsed.entityName || input.parsed.description || "عملية للمراجعة").slice(0, 120);
-
-  await database.runAsync(
-    `INSERT INTO pending_proposals
-      (id, source, amount, currency, foreign_currency, type, description, category_id, budget_id, wallet_id, to_account_id, confidence, possible_duplicate, status, date, created_at, sender, reference)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
-    [
-      id,
-      input.source,
-      normalizeMoney(input.parsed.amount || 0),
-      input.parsed.currency || "EGP",
-      input.parsed.isForeignCurrency ? input.parsed.currency || "FOREIGN" : null,
-      input.parsed.type || "expense",
-      safeDescription,
-      input.parsed.categoryId || null,
-      input.parsed.budgetId || null,
-      input.parsed.accountId || null,
-      input.parsed.toAccountId || null,
-      input.parsed.confidence ?? 0.5,
-      input.possibleDuplicate ? 1 : 0,
-      dateIso,
-      nowMs,
-      input.parsed.sender || null,
-      input.parsed.reference || null,
-    ],
-  );
-
-  return {
+  const proposal: PendingProposal = {
     id,
     source: input.source,
     amount: normalizeMoney(input.parsed.amount || 0),
@@ -1804,6 +1782,95 @@ export async function enqueuePendingProposal(input: {
     sender: input.parsed.sender || null,
     reference: input.parsed.reference || null,
   };
+  return {
+    proposal,
+    params: [
+      proposal.id,
+      proposal.source,
+      proposal.amount,
+      proposal.currency,
+      proposal.foreignCurrency,
+      proposal.type,
+      proposal.description,
+      proposal.categoryId,
+      proposal.budgetId,
+      proposal.walletId,
+      proposal.toAccountId,
+      proposal.confidence,
+      proposal.possibleDuplicate ? 1 : 0,
+      proposal.date,
+      proposal.createdAt,
+      proposal.sender,
+      proposal.reference,
+    ],
+  };
+}
+
+const INSERT_PENDING_PROPOSAL_SQL = `INSERT INTO pending_proposals
+      (id, source, amount, currency, foreign_currency, type, description, category_id, budget_id, wallet_id, to_account_id, confidence, possible_duplicate, status, date, created_at, sender, reference)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`;
+
+export async function enqueuePendingProposal(
+  input: EnqueuePendingProposalInput,
+): Promise<PendingProposal> {
+  await ensurePendingProposalColumns();
+  await DatabaseManager.getInstance().init();
+  const database = DatabaseManager.getInstance().getDatabase();
+  const { proposal, params } = buildPendingProposalRow(generateId(), input);
+  await database.runAsync(INSERT_PENDING_PROPOSAL_SQL, params);
+  return proposal;
+}
+
+/**
+ * Idempotent pending enqueue for capture paths that can fire twice for one
+ * user action (widget headless tap + foreground queue drain). The dedupe
+ * claim and the pending_proposals insert commit in ONE SQLite transaction,
+ * so a retry can neither duplicate the proposal nor lose it. This never
+ * writes a transaction row: the proposal still needs explicit user confirm
+ * (owner hard rule — nothing auto-saves).
+ */
+export async function enqueuePendingProposalIdempotent(
+  input: EnqueuePendingProposalInput & { dedupeFingerprint: string },
+): Promise<{ proposal: PendingProposal; duplicate: boolean }> {
+  await ensurePendingProposalColumns();
+  await DatabaseManager.getInstance().init();
+  const database = DatabaseManager.getInstance().getDatabase();
+  const { proposal, params } = buildPendingProposalRow(generateId(), input);
+
+  await database.execAsync("BEGIN IMMEDIATE;");
+  try {
+    const claim: any = await database.runAsync(
+      `INSERT OR IGNORE INTO capture_dedupe
+        (fingerprint, source, transaction_id, proposal_id, amount_minor, merchant_norm, minute_bucket, created_at)
+       VALUES (?, ?, NULL, ?, ?, ?, ?, ?)`,
+      [
+        input.dedupeFingerprint,
+        input.source,
+        proposal.id,
+        toMinorUnits(proposal.amount),
+        normalizeMerchantKeyword(proposal.description),
+        Math.floor(proposal.createdAt / 60000),
+        proposal.createdAt,
+      ],
+    );
+    if (Number(claim?.changes ?? 0) === 0) {
+      const existing = (await database.getFirstAsync(
+        "SELECT proposal_id, transaction_id FROM capture_dedupe WHERE fingerprint = ?",
+        [input.dedupeFingerprint],
+      )) as { proposal_id?: string | null; transaction_id?: string | null } | null;
+      await database.execAsync("ROLLBACK;");
+      // Legacy claims (pre-confirm-rule widget saves) stored a transaction_id;
+      // surface that id as the proposal id so callers can still dedupe/ack.
+      const existingId = existing?.proposal_id || existing?.transaction_id || proposal.id;
+      return { proposal: { ...proposal, id: existingId }, duplicate: true };
+    }
+    await database.runAsync(INSERT_PENDING_PROPOSAL_SQL, params);
+    await database.execAsync("COMMIT;");
+    return { proposal, duplicate: false };
+  } catch (err) {
+    await database.execAsync("ROLLBACK;").catch(() => {});
+    throw err;
+  }
 }
 
 export async function listPendingProposals(): Promise<PendingProposal[]> {

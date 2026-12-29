@@ -3,18 +3,15 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { endOfDay, startOfDay, subDays } from "date-fns";
 import { DatabaseManager } from "../../../infrastructure/database";
 import { db } from "../../../infrastructure/database/repositories";
-import { offlineFirstSync } from "../../../infrastructure/sync/OfflineFirstSync";
 import {
-  emitTransactionWrite,
   registerTransactionWriteListener,
 } from "../../transactions/repositories/transactionsRepository";
 import { findMatchingBudgetForCategory } from "../../budgets/utils/budgetMatching";
-import { Category, Transaction, WalletAccount } from "../../../shared/types";
+import { Category, WalletAccount } from "../../../shared/types";
 import {
   calculateSafeToSpend,
   formatCompactNumber,
   fromMinorUnits,
-  generateId,
   getCurrencySymbol,
   getDateRangeForBillingPeriod,
   normalizeMoney,
@@ -164,7 +161,9 @@ export interface WidgetQuickLogResult {
   ok: boolean;
   debounced?: boolean;
   error?: "NO_CASH_WALLET" | "INVALID_AMOUNT" | "PERSIST_FAILED";
-  transactionId?: string;
+  /** Pending proposal awaiting explicit confirm; never a saved transaction. */
+  proposalId?: string;
+  pending?: true;
   amount?: number;
   amountFormatted?: string;
   categoryName?: string;
@@ -187,7 +186,7 @@ export const DEFAULT_WIDGET_AMOUNTS = [20, 50, 100];
 export const WIDGET_SEEDED_AMOUNTS_KEY = "@financy_widget_seeded_amounts_v1";
 
 const DOUBLE_TAP_DEBOUNCE_MS = 1500;
-let lastQuickLogGuard: { key: string; timestamp: number; transactionId: string } | null = null;
+let lastQuickLogGuard: { key: string; timestamp: number; proposalId: string } | null = null;
 let pendingWidgetRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let suppressWriteListenerRefreshCount = 0;
 
@@ -401,9 +400,14 @@ export async function syncWidgetSnapshot(now: Date = new Date()): Promise<Widget
 }
 
 /**
- * Atomic 2-tap cash expense write executed directly from the Android Home Widget
- * (via HeadlessJS — app never opens). Enforces double-tap debounce, cash wallet check,
- * SQLite + sync_log outbox persistence, and immediate widget update with 10s Undo banner.
+ * Widget amount/category tap (headless — app never opens) and foreground
+ * queue drain both land here. Owner hard rule: NOTHING auto-saves a
+ * transaction without explicit user confirm, so a widget tap only creates
+ * a pending proposal (Review Inbox / VoiceVerify) prefilled with amount,
+ * category, budget, and cash wallet. Zero transaction rows are written
+ * until the user confirms in the app. The idempotency key claims dedupe
+ * atomically with the proposal insert, so headless + drain retries can
+ * neither duplicate nor lose the proposal.
  */
 export async function handleWidgetQuickLog(
   input: WidgetQuickLogInput,
@@ -428,7 +432,8 @@ export async function handleWidgetQuickLog(
     return {
       ok: true,
       debounced: true,
-      transactionId: lastQuickLogGuard.transactionId,
+      proposalId: lastQuickLogGuard.proposalId,
+      pending: true,
       amount,
       amountFormatted: formatCompactNumber(amount, { useArabicIndic: snapshot.useArabicIndic }),
       categoryName: input.categoryName,
@@ -437,7 +442,6 @@ export async function handleWidgetQuickLog(
   }
 
   await DatabaseManager.getInstance().init();
-  const database = DatabaseManager.getInstance().getDatabase();
   const [allWallets, allCategories, allBudgets] = await Promise.all([
     db.wallets.getAllWallets(),
     db.categories.getAllCategories(),
@@ -461,7 +465,8 @@ export async function handleWidgetQuickLog(
     return { ok: false, error: "NO_CASH_WALLET", snapshot };
   }
 
-  // Resolve category (match by ID, by name, or create fallback cash category cleanly)
+  // Resolve category (match by ID, by name, or create fallback cash category
+  // cleanly) so the pending proposal is confirm-ready in one tap.
   const activeExpenseCats = allCategories.filter((c) => c && !c.deleted && c.type === "expense");
   let resolvedCategory =
     (input.categoryId ? activeExpenseCats.find((c) => c.id === input.categoryId) : undefined) ||
@@ -492,182 +497,101 @@ export async function handleWidgetQuickLog(
   const matchedBudget = findMatchingBudgetForCategory(activeBudgets, resolvedCategory.id);
 
   // Reserve debounce key before async write so concurrent rapid taps are also caught
-  const tempTxGuard = { key: guardKey, timestamp: nowMs, transactionId: "pending" };
-  lastQuickLogGuard = tempTxGuard;
+  const tempGuard = { key: guardKey, timestamp: nowMs, proposalId: "pending" };
+  lastQuickLogGuard = tempGuard;
 
-  suppressWriteListenerRefreshCount += 1;
   try {
-    const txId = generateId();
-    const createdAt = now.toISOString();
-    const newTx: Transaction = {
-      id: txId,
+    // Lazy require: learningRulesService imports this module.
+    const {
+      enqueuePendingProposal,
+      enqueuePendingProposalIdempotent,
+    } = require("../../transactions/services/learningRulesService");
+    const parsed = {
       amount,
-      type: "expense",
+      type: "expense" as const,
       categoryId: resolvedCategory.id,
       budgetId: matchedBudget?.id,
       accountId: cashWallet.id,
       description: resolvedCategory.name,
-      note: "Quick log from widget",
-      date: createdAt,
-      createdAt,
-      updatedAt: nowMs,
+      date: now,
+      confidence: 0.9,
+      rawText: "",
     };
+    const { proposal, duplicate } = idempotencyKey
+      ? await enqueuePendingProposalIdempotent({
+          source: "widget",
+          parsed,
+          now: nowMs,
+          dedupeFingerprint: `widget::${idempotencyKey}`,
+        })
+      : {
+          proposal: await enqueuePendingProposal({ source: "widget", parsed, now: nowMs }),
+          duplicate: false,
+        };
 
-    let duplicateTxId: string | null = null;
-
-    // Single atomic SQLite transaction: idempotency check + transaction INSERT + category entry_count + sync_log outbox
-    await database.execAsync("BEGIN IMMEDIATE;");
-    try {
-      if (idempotencyKey) {
-        const fingerprint = `widget::${idempotencyKey}`;
-        const dedupeRes: any = await database.runAsync(
-          `INSERT OR IGNORE INTO capture_dedupe
-            (fingerprint, source, transaction_id, amount_minor, merchant_norm, minute_bucket, created_at)
-           VALUES (?, 'widget', ?, ?, ?, ?, ?)`,
-          [
-            fingerprint,
-            txId,
-            amountMinor,
-            resolvedCategory.name.toLowerCase(),
-            Math.floor(nowMs / 60000),
-            nowMs,
-          ],
-        );
-        const insertedChanges = Number(dedupeRes?.changes ?? 0);
-        if (insertedChanges === 0) {
-          const existing = (await database.getFirstAsync(
-            `SELECT transaction_id FROM capture_dedupe WHERE fingerprint = ?`,
-            [fingerprint],
-          )) as { transaction_id?: string } | null;
-          duplicateTxId = existing?.transaction_id || "already_logged";
-          await database.execAsync("ROLLBACK;");
-        }
-      }
-
-      if (!duplicateTxId) {
-        await database.runAsync(
-          `INSERT INTO transactions (
-            id, amount, type, category_id, budget_id, account_id, to_account_id, receipt_uri,
-            description, date, note, linked_debt_payment_id, created_at, duplicated_at, sync_updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL, ?, NULL, ?)`,
-          [
-            txId,
-            amount,
-            "expense",
-            resolvedCategory.id,
-            matchedBudget?.id || null,
-            cashWallet.id,
-            resolvedCategory.name,
-            createdAt,
-            "Quick log from widget",
-            createdAt,
-            nowMs,
-          ],
-        );
-
-        await database.runAsync(
-          "UPDATE categories SET entry_count = entry_count + 1 WHERE id = ?",
-          [resolvedCategory.id],
-        );
-
-        await offlineFirstSync.writeSyncLogInTransaction(
-          database,
-          "transactions",
-          txId,
-          "insert",
-          newTx,
-        );
-
-        await database.execAsync("COMMIT;");
-      }
-    } catch (txErr) {
-      await database.execAsync("ROLLBACK;").catch(() => {});
-      throw txErr;
-    }
-
-    if (duplicateTxId) {
-      const snapshot = await computeWidgetSnapshot(now);
-      return {
-        ok: true,
-        debounced: true,
-        transactionId: duplicateTxId,
-        amount,
-        amountFormatted: formatCompactNumber(amount, { useArabicIndic: snapshot.useArabicIndic }),
-        categoryName: resolvedCategory.name,
-        snapshot,
-      };
-    }
-
-    offlineFirstSync.triggerBackgroundSync();
-    emitTransactionWrite({ action: "create", id: txId, transaction: newTx });
-    const created = newTx;
-
-    lastQuickLogGuard = { key: guardKey, timestamp: nowMs, transactionId: created.id };
-    // Learn the capture pattern (category/amount/hour) from widget logs.
-    // Description is the category name, so no merchant rule is learned.
-    // Lazy require: learningRulesService imports this module.
-    try {
-      const { recordCapturePattern } = require("../../transactions/services/learningRulesService");
-      recordCapturePattern({
-        categoryId: resolvedCategory.id,
-        amount,
-        date: now,
-      }).catch(() => {});
-    } catch {
-      // Non-fatal in headless/test environments
-    }
-    try {
-      const { store } = require("../../../app/store");
-      const { invalidateTransactions } = require("../../transactions/store/transactionsSlice");
-      store.dispatch(invalidateTransactions());
-    } catch {
-      // Safe no-op in isolated headless/unit test environments
-    }
-
+    lastQuickLogGuard = { key: guardKey, timestamp: nowMs, proposalId: proposal.id };
     const snapshot = await computeWidgetSnapshot(now);
     const amountFormatted = formatCompactNumber(amount, {
       useArabicIndic: snapshot.useArabicIndic,
     });
 
-    try {
-      if (Platform.OS === "android") {
-        await NativeModules.WidgetBridgeModule?.showWidgetConfirmation?.(
-          created.id,
-          `${amountFormatted} ${snapshot.currencyShortLabel}`,
-          resolvedCategory.name,
-          JSON.stringify(snapshot),
-          idempotencyKey || null,
-        );
+    if (!duplicate) {
+      // Prompt for the explicit confirm: pending-review notification opens
+      // VoiceVerify; the widget itself says it is not saved yet.
+      try {
+        const Notifications = require("expo-notifications");
+        await Notifications.scheduleNotificationAsync({
+          identifier: `widget_pending_${proposal.id}`,
+          content: {
+            title: "Confirm widget expense",
+            body: `${amountFormatted} ${snapshot.currencyShortLabel}, ${resolvedCategory.name}. Tap to confirm before it is saved.`,
+            data: { type: "pending-review", proposalId: proposal.id },
+            sound: true,
+          },
+          trigger: null,
+        });
+      } catch {
+        // Non-fatal in headless / test environments; proposal is in Review Inbox.
       }
-    } catch {
-      // Non-fatal in headless / test environments
+      try {
+        if (Platform.OS === "android") {
+          await NativeModules.WidgetBridgeModule?.showWidgetMessage?.(
+            `${amountFormatted} ${snapshot.currencyShortLabel} ${resolvedCategory.name} - open Financy to confirm`,
+            JSON.stringify(snapshot),
+          );
+        }
+      } catch {
+        // Non-fatal in headless / test environments
+      }
     }
 
     return {
       ok: true,
-      transactionId: created.id,
+      debounced: duplicate || undefined,
+      proposalId: proposal.id,
+      pending: true,
       amount,
       amountFormatted,
       categoryName: resolvedCategory.name,
       snapshot,
     };
   } catch (err) {
-    if (lastQuickLogGuard === tempTxGuard) {
+    if (lastQuickLogGuard === tempGuard) {
       lastQuickLogGuard = null;
     }
-    console.error("[WidgetDataService] Failed to persist widget cash log:", err);
+    console.error("[WidgetDataService] Failed to enqueue widget pending proposal:", err);
     return { ok: false, error: "PERSIST_FAILED" };
-  } finally {
-    suppressWriteListenerRefreshCount = Math.max(0, suppressWriteListenerRefreshCount - 1);
   }
 }
 
 /**
  * Drains the durable native pending widget queue safely:
  * - Peeks without deleting so a failed drain never loses an expense
- * - Uses each entry's idempotencyKey inside the SQLite transaction so concurrent
- *   headless + foreground execution can never insert duplicates
- * - Acknowledges (removes) each entry ONLY after persistence succeeds.
+ * - Routes every entry to a pending proposal (never auto-saves a
+ *   transaction; explicit confirm happens in VoiceVerify/Review Inbox)
+ * - Uses each entry's idempotencyKey atomically with the proposal insert so
+ *   concurrent headless + foreground execution can never insert duplicates
+ * - Acknowledges (removes) each entry ONLY after the proposal persists.
  */
 export async function drainPendingWidgetLogs(
   bridge: {
@@ -754,7 +678,9 @@ export async function clearNativeWidgetState(): Promise<void> {
 }
 
 /**
- * Deletes the transaction just logged via the widget and restores widget numbers.
+ * Widget Undo. New widget taps only create pending proposals, so Undo
+ * dismisses the proposal; a transaction id from a pre-confirm-rule build's
+ * undo banner is still deleted for legacy safety.
  */
 export async function handleWidgetUndo(
   transactionId: string,
@@ -768,7 +694,7 @@ export async function handleWidgetUndo(
       try {
         await db.transactions.deleteTransaction(transactionId);
         deleted = true;
-        if (lastQuickLogGuard?.transactionId === transactionId) {
+        if (lastQuickLogGuard?.proposalId === transactionId) {
           lastQuickLogGuard = null;
         }
         try {
@@ -778,8 +704,17 @@ export async function handleWidgetUndo(
         } catch {
           // Safe no-op in isolated headless/unit test environments
         }
-      } catch (err) {
-        console.warn("[WidgetDataService] Undo target already removed:", err);
+      } catch {
+        // Not a saved transaction: dismiss the pending proposal instead.
+        try {
+          const { resolvePendingProposal } = require("../../transactions/services/learningRulesService");
+          deleted = await resolvePendingProposal(transactionId, "dismissed");
+          if (deleted && lastQuickLogGuard?.proposalId === transactionId) {
+            lastQuickLogGuard = null;
+          }
+        } catch (err) {
+          console.warn("[WidgetDataService] Undo target already removed:", err);
+        }
       }
     }
 

@@ -143,8 +143,10 @@ export async function runWidgetQuickCaptureTests(): Promise<void> {
     assert.equal(initialSnap.todaySpent, dashAgg.todayExpenses);
     assert.equal(initialSnap.safeToSpend, dashSafe.dailySafeToSpend);
 
-    // 2. Two-tap widget quick log: writes SQLite transaction + sync_log outbox + updates numbers
+    // 2. Widget tap: owner hard rule — creates a PENDING proposal only,
+    // zero transaction rows, snapshot numbers unchanged until confirm.
     resetWidgetDebounceForTests();
+    const txCountBeforeWidget = (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c;
     const logRes = await handleWidgetQuickLog({
       amount: 50,
       categoryId: catCoffee.id,
@@ -152,25 +154,31 @@ export async function runWidgetQuickCaptureTests(): Promise<void> {
       now,
     });
     assert.equal(logRes.ok, true);
-    assert.ok(logRes.transactionId);
-    assert.equal(logRes.snapshot?.todaySpent, 605);
-    assert.equal(logRes.snapshot?.cashBalance, 950);
-
-    // Widget cash log records a capture pattern for smart suggestions
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const patternRow = rawDb
-      .prepare("SELECT * FROM capture_patterns WHERE category_id = ?")
-      .get(catCoffee.id) as any;
-    assert.ok(patternRow, "Widget quick log must record a capture pattern");
-    assert.equal(Number(patternRow.typical_amount_minor), 5000);
-
+    assert.ok(logRes.proposalId, "Widget tap must return a pending proposal id");
+    assert.equal(logRes.pending, true);
+    assert.equal(logRes.snapshot?.todaySpent, 555, "Pending widget proposal must not change spent total");
+    assert.equal(logRes.snapshot?.cashBalance, 1000, "Pending widget proposal must not change cash balance");
+    assert.equal(
+      (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c,
+      txCountBeforeWidget,
+      "Widget tap must write zero transaction rows before confirm",
+    );
+    const proposalRow = rawDb
+      .prepare("SELECT * FROM pending_proposals WHERE id = ?")
+      .get(logRes.proposalId!) as any;
+    assert.ok(proposalRow, "Widget tap must enqueue a pending_proposals row");
+    assert.equal(proposalRow.source, "widget");
+    assert.equal(proposalRow.status, "pending");
+    assert.equal(proposalRow.amount, 50);
+    assert.equal(proposalRow.category_id, catCoffee.id);
+    assert.equal(proposalRow.wallet_id, "default_cash");
     const outboxRow = rawDb
       .prepare("SELECT * FROM sync_log WHERE table_name = 'transactions' AND record_id = ?")
-      .get(logRes.transactionId!) as any;
-    assert.ok(outboxRow, "Widget quick log must enqueue a sync_log outbox entry for offline-first sync");
-    assert.equal(outboxRow.operation, "insert");
+      .get(logRes.proposalId!) as any;
+    assert.equal(outboxRow, undefined, "Pending proposal must not enqueue a transaction sync_log entry");
 
-    // 3. Double-tap debounce: tapping again within 1.5s MUST NOT create a duplicate transaction
+    // 3. Double-tap debounce: tapping again within 1.5s MUST NOT create a
+    // duplicate proposal (and still zero transactions)
     const dupRes = await handleWidgetQuickLog({
       amount: 50,
       categoryId: catCoffee.id,
@@ -179,17 +187,28 @@ export async function runWidgetQuickCaptureTests(): Promise<void> {
     });
     assert.equal(dupRes.ok, true);
     assert.equal(dupRes.debounced, true);
-    assert.equal(dupRes.transactionId, logRes.transactionId);
-    assert.equal(dupRes.snapshot?.todaySpent, 605);
-    assert.equal(dupRes.snapshot?.cashBalance, 950);
+    assert.equal(dupRes.proposalId, logRes.proposalId);
+    assert.equal(dupRes.snapshot?.todaySpent, 555);
+    assert.equal(
+      (rawDb.prepare("SELECT COUNT(*) AS c FROM pending_proposals WHERE source = 'widget'").get() as any).c,
+      1,
+      "Double tap must not duplicate the pending proposal",
+    );
 
-    // 4. Undo: deletes transaction and restores exact numbers
-    const undoRes = await handleWidgetUndo(logRes.transactionId!, now);
+    // 4. Undo dismisses the pending proposal; numbers never moved
+    const undoRes = await handleWidgetUndo(logRes.proposalId!, now);
     assert.equal(undoRes.ok, true);
     assert.equal(undoRes.snapshot.todaySpent, 555);
     assert.equal(undoRes.snapshot.cashBalance, 1000);
-    const deletedTx = await db.transactions.getTransactionById(logRes.transactionId!);
-    assert.equal(deletedTx, null);
+    const dismissedRow = rawDb
+      .prepare("SELECT status FROM pending_proposals WHERE id = ?")
+      .get(logRes.proposalId!) as any;
+    assert.equal(dismissedRow?.status, "dismissed", "Widget Undo must dismiss the pending proposal");
+    assert.equal(
+      (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c,
+      txCountBeforeWidget,
+      "Widget tap + undo must leave zero new transaction rows",
+    );
 
     // 5. Missing cash wallet edge case: never crashes or silently logs to bank wallet
     rawDb.prepare("UPDATE wallets SET archived = 1 WHERE id = 'default_cash'").run();
@@ -226,7 +245,7 @@ export async function runWidgetQuickCaptureTests(): Promise<void> {
     const nonString = parseSharedText(null, {});
     assert.equal(nonString.status, "invalid");
 
-    console.log("PASS: widget quick capture, undo, debounce, parity, and share target tests passed");
+    console.log("PASS: widget pending-proposal capture, undo-dismiss, debounce, parity, and share target tests passed");
   } finally {
     rawDb.close();
   }

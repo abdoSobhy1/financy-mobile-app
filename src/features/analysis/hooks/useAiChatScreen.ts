@@ -36,6 +36,11 @@ import {
 } from "../../../infrastructure/ai/geminiQuotaService";
 import { useIsOwner } from "../../auth/hooks/useIsOwner";
 import { addCategory } from "../../categories/store/categoriesSlice";
+import { addBudget, updateBudget } from "../../budgets/store/budgetsSlice";
+import {
+  applyAiProposalOnConfirm,
+  isBudgetProposal,
+} from "../services/aiProposalActions";
 import {
   addTransaction,
   deleteTransaction,
@@ -43,7 +48,6 @@ import {
   updateTransaction,
 } from "../../transactions/store/transactionsSlice";
 import {
-  exactRuleCategoryId,
   learnFromUserCorrection,
   recordCapturePattern,
 } from "../../transactions/services/learningRulesService";
@@ -2196,111 +2200,129 @@ export function useAiChatScreen() {
 
       try {
         for (const action of actionsToRun) {
-          if (action.kind === "delete_transaction" && action.transactionId) {
-            try {
-              await dispatch(deleteTransaction(action.transactionId)).unwrap();
-            } catch (delErr: any) {
-              // Already gone (e.g. retry after partial failure) = done,
-              // not a blocker for the remaining actions.
-              if (!/not found|no such|missing/i.test(String(delErr?.message || delErr))) throw delErr;
-            }
-            savedCount += 1;
-          } else if (
-            action.kind === "update_transaction" &&
-            action.transactionId
-          ) {
-            const existingTx = transactions.find(
-              (t) => t.id === action.transactionId,
-            );
-            const existingDateObj = existingTx ? new Date(existingTx.date) : null;
-            const existingDateKey =
-              existingDateObj && !Number.isNaN(existingDateObj.getTime())
-                ? `${existingDateObj.getFullYear()}-${String(existingDateObj.getMonth() + 1).padStart(2, "0")}-${String(existingDateObj.getDate()).padStart(2, "0")}`
-                : null;
-            const dateChanged = !existingDateKey || action.date !== existingDateKey;
-            const shouldUpdateDate = dateChanged || Boolean(action.time);
-            const safeDate = shouldUpdateDate
-              ? parseTransactionDate(action.date, action.time)
-              : undefined;
-
-            const effectiveCategoryId =
-              (await exactRuleCategoryId({
-                description: action.description,
-                parsedCategoryId: action.categoryId,
-                parsedWalletId: action.accountId,
-              })) || action.categoryId;
-            learnFromUserCorrection({
-              merchant: action.description,
-              categoryId: effectiveCategoryId,
-              walletId: action.accountId,
-              categoryName: action.categoryName,
-            }).catch(() => {});
-            await dispatch(
-              updateTransaction({
-                id: action.transactionId,
-                updates: {
-                  amount: String(action.amount),
-                  type: action.type,
-                  categoryId: effectiveCategoryId || "",
-                  budgetId: action.budgetId ?? "",
-                  accountId: action.accountId,
-                  description: action.description,
-                  ...(safeDate ? { date: safeDate } : {}),
-                  ...(action.note !== undefined ? { note: action.note } : {}),
-                },
-              }),
-            ).unwrap();
-            savedCount += 1;
-          } else if (action.type === "transfer" && action.toAccountId) {
-            await walletService.transferBetweenWallets(
-              action.accountId,
-              action.toAccountId,
-              action.amount,
-              {
-                description: action.description,
-                note: action.note,
-                date: parseTransactionDate(action.date, action.time),
-                idempotencyKey: `ai_${messageId}_${action.id}`,
+          // This handler runs ONLY from the card's explicit Confirm tap;
+          // Cancel never reaches here, so nothing (delete included) is
+          // applied without the owner's approval.
+          const applied = await applyAiProposalOnConfirm(
+            action,
+            true,
+            {
+              deleteTransaction: async (act) => {
+                if (!act.transactionId) {
+                  throw new Error("Missing transaction ID for deletion.");
+                }
+                try {
+                  await dispatch(deleteTransaction(act.transactionId)).unwrap();
+                } catch (delErr: any) {
+                  // Already gone (e.g. retry after partial failure) = done,
+                  // not a blocker for the remaining actions.
+                  if (!/not found|no such|missing/i.test(String(delErr?.message || delErr))) throw delErr;
+                }
               },
-            );
-            didTransfer = true;
-            savedCount += 1;
-          } else {
-            const safeDate = parseTransactionDate(action.date, action.time);
-            const effectiveCategoryId =
-              (await exactRuleCategoryId({
-                description: action.description,
-                parsedCategoryId: action.categoryId,
-                parsedWalletId: action.accountId,
-              })) || action.categoryId;
-            learnFromUserCorrection({
-              merchant: action.description,
-              categoryId: effectiveCategoryId,
-              walletId: action.accountId,
-              categoryName: action.categoryName,
-            }).catch(() => {});
-            if (action.type === "expense" && effectiveCategoryId) {
-              recordCapturePattern({
-                categoryId: effectiveCategoryId,
-                amount: action.amount,
-                date: safeDate,
-              }).catch(() => {});
-            }
-            await dispatch(
-              addTransaction({
-                amount: String(action.amount),
-                type: action.type,
-                categoryId: effectiveCategoryId || "",
-                budgetId: action.budgetId,
-                accountId: action.accountId,
-                description: action.description,
-                date: safeDate,
-                note: action.note,
-                idempotencyKey: `ai_${messageId}_${action.id}`,
-              }),
-            ).unwrap();
-            savedCount += 1;
-          }
+              updateTransaction: async (act) => {
+                if (!act.transactionId) {
+                  throw new Error("Missing transaction ID for update.");
+                }
+                const existingTx = transactions.find(
+                  (t) => t.id === act.transactionId,
+                );
+                const existingDateObj = existingTx ? new Date(existingTx.date) : null;
+                const existingDateKey =
+                  existingDateObj && !Number.isNaN(existingDateObj.getTime())
+                    ? `${existingDateObj.getFullYear()}-${String(existingDateObj.getMonth() + 1).padStart(2, "0")}-${String(existingDateObj.getDate()).padStart(2, "0")}`
+                    : null;
+                const dateChanged = !existingDateKey || act.date !== existingDateKey;
+                const shouldUpdateDate = dateChanged || Boolean(act.time);
+                const safeDate = shouldUpdateDate
+                  ? parseTransactionDate(act.date, act.time)
+                  : undefined;
+
+                // Learned rules were already applied when the proposal card
+                // was created; save exactly what the card shows (including any
+                // user edit) instead of silently swapping the category here.
+                const effectiveCategoryId = act.categoryId;
+                learnFromUserCorrection({
+                  merchant: act.description,
+                  categoryId: effectiveCategoryId,
+                  walletId: act.accountId,
+                  categoryName: act.categoryName,
+                }).catch(() => {});
+                await dispatch(
+                  updateTransaction({
+                    id: act.transactionId,
+                    updates: {
+                      amount: String(act.amount),
+                      type: act.type,
+                      categoryId: effectiveCategoryId || "",
+                      budgetId: act.budgetId ?? "",
+                      accountId: act.accountId,
+                      description: act.description,
+                      ...(safeDate ? { date: safeDate } : {}),
+                      ...(act.note !== undefined ? { note: act.note } : {}),
+                    },
+                  }),
+                ).unwrap();
+              },
+              transfer: async (act, idempotencyKey) => {
+                if (!act.toAccountId) {
+                  throw new Error("Missing destination wallet for transfer.");
+                }
+                await walletService.transferBetweenWallets(
+                  act.accountId,
+                  act.toAccountId,
+                  act.amount,
+                  {
+                    description: act.description,
+                    note: act.note,
+                    date: parseTransactionDate(act.date, act.time),
+                    idempotencyKey,
+                  },
+                );
+                didTransfer = true;
+              },
+              addTransaction: async (act, idempotencyKey) => {
+                const safeDate = parseTransactionDate(act.date, act.time);
+                // Learned rules were already applied when the proposal card
+                // was created; save exactly what the card shows (including any
+                // user edit) instead of silently swapping the category here.
+                const effectiveCategoryId = act.categoryId;
+                learnFromUserCorrection({
+                  merchant: act.description,
+                  categoryId: effectiveCategoryId,
+                  walletId: act.accountId,
+                  categoryName: act.categoryName,
+                }).catch(() => {});
+                if (act.type === "expense" && effectiveCategoryId) {
+                  recordCapturePattern({
+                    categoryId: effectiveCategoryId,
+                    amount: act.amount,
+                    date: safeDate,
+                  }).catch(() => {});
+                }
+                await dispatch(
+                  addTransaction({
+                    amount: String(act.amount),
+                    type: act.type,
+                    categoryId: effectiveCategoryId || "",
+                    budgetId: act.budgetId,
+                    accountId: act.accountId,
+                    description: act.description,
+                    date: safeDate,
+                    note: act.note,
+                    idempotencyKey,
+                  }),
+                ).unwrap();
+              },
+              createBudget: async (data) => {
+                await dispatch(addBudget(data)).unwrap();
+              },
+              updateBudget: async (id, updates) => {
+                await dispatch(updateBudget({ id, updates })).unwrap();
+              },
+            },
+            `ai_${messageId}_${action.id}`,
+          );
+          if (applied) savedCount += 1;
         }
 
         if (didTransfer) {
@@ -2321,10 +2343,13 @@ export function useAiChatScreen() {
           }),
           true,
         );
+        const budgetCount = actionsToRun.filter(isBudgetProposal).length;
         showSuccess(
-          savedCount === 1
-            ? "Transaction saved to Financy."
-            : `Saved ${savedCount} transactions to Financy.`,
+          budgetCount === savedCount && savedCount === 1
+            ? "Budget saved to Financy."
+            : savedCount === 1
+              ? "Transaction saved to Financy."
+              : `Saved ${savedCount} changes to Financy.`,
         );
       } catch (err: any) {
         console.error("[AiChat] Proposal save failed:", err);
@@ -2388,7 +2413,15 @@ export function useAiChatScreen() {
       const idx = msg.proposedActions.findIndex((a) => a.id === actionId);
       if (idx < 0) return;
       const act = msg.proposedActions[idx];
-      if (act.type === "transfer" || act.kind === "delete_transaction") return;
+      // The row editor is transaction-shaped; budget/delete/transfer cards
+      // show exact values and are confirm/cancel only.
+      if (
+        act.type === "transfer" ||
+        act.kind === "delete_transaction" ||
+        isBudgetProposal(act)
+      ) {
+        return;
+      }
 
       setProposalEditData({
         description: act.description || "",

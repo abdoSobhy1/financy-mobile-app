@@ -76,6 +76,8 @@ function formatPendingSourceNote(source: string, sender?: string | null): string
       return sender ? `From SMS (${sender})` : "From bank SMS";
     case "app_notification":
       return sender ? `From notification (${sender})` : "From bank notification";
+    case "widget":
+      return "Quick log from widget";
     case "share":
       return "From shared text";
     default:

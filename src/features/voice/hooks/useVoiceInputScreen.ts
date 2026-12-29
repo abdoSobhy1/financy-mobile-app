@@ -9,18 +9,13 @@ import { useSharedValue, useAnimatedStyle, withRepeat, withSequence, withTiming,
 import NetInfo from "@react-native-community/netinfo";
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from "@jamsch/expo-speech-recognition";
 import { parseVoiceInput } from "../services/voiceParser";
-import { useDispatch, useSelector } from "react-redux";
+import { useSelector } from "react-redux";
 import { selectAllCategories } from "../../categories/store/categoriesSlice";
-import { addTransaction, deleteTransaction } from "../../transactions/store/transactionsSlice";
-import { AppDispatch, RootState } from "../../../app/store";
-import { useToast } from "../../../shared/ui";
-import { formatMoneyInput, triggerHaptic } from "../../../shared/utils";
+import { RootState } from "../../../app/store";
 import { findPrimaryCashWallet } from "../../wallets/services/widgetDataService";
 import { walletService } from "../../wallets/services/walletService";
 import {
   exactRuleCategoryId,
-  learnFromUserCorrection,
-  recordCapturePattern,
   resolveWithLearnedRules,
 } from "../../transactions/services/learningRulesService";
 
@@ -58,8 +53,6 @@ function supportsAudioRecording(): boolean {
 /** Owns screen state and actions; rendering stays in VoiceInputScreen. */
 export function useVoiceInputScreen() {
   const navigation = useNavigation<NavigationProp>();
-  const dispatch = useDispatch<AppDispatch>();
-  const { showSuccess } = useToast();
   const route = useRoute<VoiceInputRouteProp>();
   const existingTransactions = (route.params as any)?.existingTransactions || [];
 
@@ -149,9 +142,11 @@ export function useVoiceInputScreen() {
             "",
         }));
 
-        // Instant save requires an exact learned rule for every entry.
-        // Local regex confidence alone (max 0.85 after calibration) goes
-        // to the verify screen: speech recognition can mishear amounts.
+        // Owner hard rule: NOTHING auto-saves without explicit user
+        // confirm — not even an exact learned-rule match. Learned rules
+        // only prefill category/wallet/confidence; every voice capture
+        // goes to the verify screen, where Confirm is the save action
+        // (speech recognition can also mishear amounts/merchants).
         const cashWallet = findPrimaryCashWallet(walletService.getCachedWallets());
         void (async () => {
           const withRules = await Promise.all(
@@ -173,121 +168,24 @@ export function useVoiceInputScreen() {
                   }),
                 ]);
                 return {
-                  tx: {
-                    ...tx,
-                    categoryId: exactCategoryId || decision.categoryId || tx.categoryId,
-                    accountId: decision.walletId || cashWallet?.id,
-                    confidence: Math.max(tx.confidence, decision.confidence),
-                  },
-                  originalDescription,
-                  decision,
-                  exactCategoryId,
+                  ...tx,
+                  categoryId: exactCategoryId || decision.categoryId || tx.categoryId,
+                  accountId: decision.walletId || cashWallet?.id,
+                  confidence: Math.max(tx.confidence, decision.confidence),
                 };
               } catch {
-                return { tx, originalDescription, decision: null, exactCategoryId: undefined };
+                return tx;
               }
             }),
           );
 
-          const allInstantReady =
-            existingTransactions.length === 0 &&
-            withRules.every(
-              ({ tx, decision, exactCategoryId }) =>
-                tx.type === "expense" &&
-                decision?.tier === "high" &&
-                decision.reason === "exact_merchant_rule" &&
-                Boolean(exactCategoryId) &&
-                !tx.isForeignCurrency &&
-                typeof tx.amount === "number" &&
-                tx.amount > 0 &&
-                Boolean(tx.categoryId) &&
-                Boolean(tx.accountId),
-            );
-
-          if (!allInstantReady) {
-            navigation.replace("VoiceVerify", {
-              parsedTransactions: [
-                ...existingTransactions,
-                ...withRules.map(({ tx }) => tx),
-              ],
-              source: "voice",
-              rawText: textToProcess,
-              audioUri: audioUri || undefined,
-              parsedByAI: false,
-            });
-            return;
-          }
-
-          // Sequential saves with deterministic idempotency keys: parallel
-          // BEGIN IMMEDIATE on one connection can fail mid-batch, and the
-          // old catch routed ALL items to Verify, duplicating saved ones.
-          const batchKey = `voice_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-          const savedList: any[] = [];
-          const failedItems: typeof withRules = [];
-          for (let i = 0; i < withRules.length; i += 1) {
-            const { tx } = withRules[i];
-            try {
-              const saved = await dispatch(
-                addTransaction({
-                  amount: formatMoneyInput(tx.amount!),
-                  type: "expense",
-                  categoryId: tx.categoryId!,
-                  budgetId: tx.budgetId,
-                  accountId: tx.accountId!,
-                  description: tx.description || "Voice expense",
-                  note: "Quick voice capture",
-                  date: tx.date instanceof Date ? tx.date : new Date(),
-                  idempotencyKey: `${batchKey}_${i}`,
-                }),
-              ).unwrap();
-              savedList.push(saved);
-            } catch {
-              failedItems.push(withRules[i]);
-            }
-          }
-          if (savedList.length > 0) {
-            try {
-            // Reinforce the confirmed rule + capture pattern.
-            for (const { tx, originalDescription } of withRules) {
-              learnFromUserCorrection({
-                merchant: originalDescription || tx.description,
-                categoryId: tx.categoryId,
-                walletId: tx.accountId,
-                categoryName: tx.categoryId
-                  ? categoriesMap[tx.categoryId]?.name
-                  : undefined,
-              }).catch(() => {});
-              if (tx.categoryId && tx.amount) {
-                recordCapturePattern({
-                  categoryId: tx.categoryId,
-                  amount: tx.amount,
-                  date: tx.date instanceof Date ? tx.date : new Date(),
-                }).catch(() => {});
-              }
-            }
-            triggerHaptic("confirm");
-            const ids = savedList.map((saved) => saved.id);
-            const label =
-              savedList.length === 1
-                ? `Logged ${savedList[0].amount} - ${savedList[0].description}`
-                : `Logged ${savedList.length} cash expenses`;
-            showSuccess(label, 6000, () => {
-              ids.forEach((id) => {
-                dispatch(deleteTransaction(id));
-              });
-            });
-            navigation.goBack();
-            } catch {}
-          }
-          if (failedItems.length > 0) {
-            navigation.replace("VoiceVerify", {
-              parsedTransactions: failedItems.map(({ tx }) => tx),
-              source: "voice",
-              rawText: textToProcess,
-              audioUri: audioUri || undefined,
-              parsedByAI: false,
-            });
-          }
+          navigation.replace("VoiceVerify", {
+            parsedTransactions: [...existingTransactions, ...withRules],
+            source: "voice",
+            rawText: textToProcess,
+            audioUri: audioUri || undefined,
+            parsedByAI: false,
+          });
         })();
         return;
       }

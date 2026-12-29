@@ -35,11 +35,12 @@ import {
   updateTransaction,
 } from "../../transactions/store/transactionsSlice";
 import {
-  exactRuleCategoryId,
   learnFromUserCorrection,
   recordCapturePattern,
 } from "../../transactions/services/learningRulesService";
 import { walletService } from "../../wallets/services/walletService";
+import { addBudget, updateBudget } from "../../budgets/store/budgetsSlice";
+import { applyAiProposalOnConfirm } from "../services/aiProposalActions";
 import { AiLiveFloatingBubble } from "../components/AiLiveFloatingBubble";
 import { AiLiveVoiceModal } from "../components/AiLiveVoiceModal";
 import {
@@ -612,110 +613,125 @@ function useLiveVoiceControllerState() {
       touchActivity();
       setConfirmingProposalId(proposalId);
       try {
-        if (proposal.kind === "delete_transaction") {
-          if (!proposal.transactionId) {
-            throw new Error("Missing transaction ID for deletion.");
-          }
-          await dispatch(deleteTransaction(proposal.transactionId)).unwrap();
-          showSuccess(`Deleted "${proposal.description}"`);
-        } else if (proposal.kind === "update_transaction") {
-          if (!proposal.transactionId) {
-            throw new Error("Missing transaction ID for update.");
-          }
-          const existingTx = transactions.find((t) => t.id === proposal.transactionId);
-          const existingDateObj = existingTx ? new Date(existingTx.date) : null;
-          const existingDateKey =
-            existingDateObj && !Number.isNaN(existingDateObj.getTime())
-              ? `${existingDateObj.getFullYear()}-${String(existingDateObj.getMonth() + 1).padStart(2, "0")}-${String(existingDateObj.getDate()).padStart(2, "0")}`
-              : null;
-          const dateChanged = !existingDateKey || proposal.date !== existingDateKey;
-          const shouldUpdateDate = dateChanged || Boolean(proposal.time);
-
-          const effectiveCategoryId =
-            (await exactRuleCategoryId({
-              description: proposal.description,
-              parsedCategoryId: proposal.categoryId,
-              parsedWalletId: proposal.accountId,
-            })) || proposal.categoryId;
-          learnFromUserCorrection({
-            merchant: proposal.description,
-            categoryId: effectiveCategoryId,
-            walletId: proposal.accountId,
-            categoryName: proposal.categoryName,
-          }).catch(() => {});
-          await dispatch(
-            updateTransaction({
-              id: proposal.transactionId,
-              updates: {
-                amount: String(proposal.amount),
-                type: proposal.type,
-                categoryId: effectiveCategoryId || "",
-                budgetId: proposal.budgetId ?? "",
-                accountId: proposal.accountId || "default_cash",
-                description: proposal.description,
-                note: proposal.note,
-                ...(shouldUpdateDate
-                  ? { date: parseLocalDateForTx(proposal.date, proposal.time) }
-                  : {}),
-              },
-            }),
-          ).unwrap();
-          showSuccess(`Updated "${proposal.description}"`);
-        } else if (proposal.type === "transfer") {
-          if (!proposal.accountId || !proposal.toAccountId) {
-            throw new Error("Both source and destination wallets are required.");
-          }
-          await walletService.transferBetweenWallets(
-            proposal.accountId,
-            proposal.toAccountId,
-            proposal.amount,
-            {
-              description: proposal.description,
-              note: proposal.note,
-              date: parseLocalDateForTx(proposal.date, proposal.time),
+        // This handler runs ONLY from the card's explicit Confirm tap;
+        // dismissing the card applies nothing (delete included).
+        await applyAiProposalOnConfirm(
+          proposal,
+          true,
+          {
+            deleteTransaction: async (act) => {
+              if (!act.transactionId) {
+                throw new Error("Missing transaction ID for deletion.");
+              }
+              await dispatch(deleteTransaction(act.transactionId)).unwrap();
+              showSuccess(`Deleted "${act.description}"`);
             },
-          );
-          dispatch(invalidateTransactions());
-          showSuccess("Transfer recorded");
-        } else {
-          const fallbackCategory = categories.find(
-            (c) => c && !c.deleted && c.type === proposal.type,
-          );
-          const effectiveCategoryId =
-            (await exactRuleCategoryId({
-              description: proposal.description,
-              parsedCategoryId: proposal.categoryId,
-              parsedWalletId: proposal.accountId,
-            })) ||
-            proposal.categoryId ||
-            fallbackCategory?.id;
-          learnFromUserCorrection({
-            merchant: proposal.description,
-            categoryId: effectiveCategoryId,
-            walletId: proposal.accountId || "default_cash",
-            categoryName: proposal.categoryName || fallbackCategory?.name,
-          }).catch(() => {});
-          if (proposal.type === "expense" && effectiveCategoryId) {
-            recordCapturePattern({
-              categoryId: effectiveCategoryId,
-              amount: proposal.amount,
-              date: parseLocalDateForTx(proposal.date, proposal.time),
-            }).catch(() => {});
-          }
-          await dispatch(
-            addTransaction({
-              amount: String(proposal.amount),
-              type: proposal.type,
-              categoryId: effectiveCategoryId || "",
-              budgetId: proposal.budgetId || undefined,
-              accountId: proposal.accountId || "default_cash",
-              description: proposal.description,
-              note: proposal.note,
-              date: parseLocalDateForTx(proposal.date, proposal.time),
-            }),
-          ).unwrap();
-          showSuccess(`Saved "${proposal.description}"`);
-        }
+            updateTransaction: async (act) => {
+              if (!act.transactionId) {
+                throw new Error("Missing transaction ID for update.");
+              }
+              const existingTx = transactions.find((t) => t.id === act.transactionId);
+              const existingDateObj = existingTx ? new Date(existingTx.date) : null;
+              const existingDateKey =
+                existingDateObj && !Number.isNaN(existingDateObj.getTime())
+                  ? `${existingDateObj.getFullYear()}-${String(existingDateObj.getMonth() + 1).padStart(2, "0")}-${String(existingDateObj.getDate()).padStart(2, "0")}`
+                  : null;
+              const dateChanged = !existingDateKey || act.date !== existingDateKey;
+              const shouldUpdateDate = dateChanged || Boolean(act.time);
+
+              // Learned rules were already applied when the proposal card was
+              // created; save exactly what the card shows.
+              const effectiveCategoryId = act.categoryId;
+              learnFromUserCorrection({
+                merchant: act.description,
+                categoryId: effectiveCategoryId,
+                walletId: act.accountId,
+                categoryName: act.categoryName,
+              }).catch(() => {});
+              await dispatch(
+                updateTransaction({
+                  id: act.transactionId,
+                  updates: {
+                    amount: String(act.amount),
+                    type: act.type,
+                    categoryId: effectiveCategoryId || "",
+                    budgetId: act.budgetId ?? "",
+                    accountId: act.accountId || "default_cash",
+                    description: act.description,
+                    note: act.note,
+                    ...(shouldUpdateDate
+                      ? { date: parseLocalDateForTx(act.date, act.time) }
+                      : {}),
+                  },
+                }),
+              ).unwrap();
+              showSuccess(`Updated "${act.description}"`);
+            },
+            transfer: async (act, idempotencyKey) => {
+              if (!act.accountId || !act.toAccountId) {
+                throw new Error("Both source and destination wallets are required.");
+              }
+              await walletService.transferBetweenWallets(
+                act.accountId,
+                act.toAccountId,
+                act.amount,
+                {
+                  description: act.description,
+                  note: act.note,
+                  date: parseLocalDateForTx(act.date, act.time),
+                  idempotencyKey,
+                },
+              );
+              dispatch(invalidateTransactions());
+              showSuccess("Transfer recorded");
+            },
+            addTransaction: async (act, idempotencyKey) => {
+              const fallbackCategory = categories.find(
+                (c) => c && !c.deleted && c.type === act.type,
+              );
+              // See update branch: card values are what saves; the fallback
+              // only fills a category the card itself did not have.
+              const effectiveCategoryId =
+                act.categoryId || fallbackCategory?.id;
+              learnFromUserCorrection({
+                merchant: act.description,
+                categoryId: effectiveCategoryId,
+                walletId: act.accountId || "default_cash",
+                categoryName: act.categoryName || fallbackCategory?.name,
+              }).catch(() => {});
+              if (act.type === "expense" && effectiveCategoryId) {
+                recordCapturePattern({
+                  categoryId: effectiveCategoryId,
+                  amount: act.amount,
+                  date: parseLocalDateForTx(act.date, act.time),
+                }).catch(() => {});
+              }
+              await dispatch(
+                addTransaction({
+                  amount: String(act.amount),
+                  type: act.type,
+                  categoryId: effectiveCategoryId || "",
+                  budgetId: act.budgetId || undefined,
+                  accountId: act.accountId || "default_cash",
+                  description: act.description,
+                  note: act.note,
+                  date: parseLocalDateForTx(act.date, act.time),
+                  idempotencyKey,
+                }),
+              ).unwrap();
+              showSuccess(`Saved "${act.description}"`);
+            },
+            createBudget: async (data) => {
+              await dispatch(addBudget(data)).unwrap();
+              showSuccess(`Budget "${data.name}" saved`);
+            },
+            updateBudget: async (id, updates) => {
+              await dispatch(updateBudget({ id, updates })).unwrap();
+              showSuccess(`Budget "${updates.name || proposal.description}" updated`);
+            },
+          },
+          `ai_live_${proposal.id}`,
+        );
 
         setPendingProposals((prev) => prev.filter((p) => p.id !== proposalId));
         walletService.getWallets().then(setWallets).catch(() => {});

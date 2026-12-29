@@ -181,7 +181,7 @@ const multi = parseVoiceInput("قهوة ٥٠ ومواصلات ٢٠", EVAL_CATEGO
 assert.equal(multi.length, 2, "Should split 'قهوة ٥٠ ومواصلات ٢٠' into 2 expenses");
 assert.equal(multi[0].amount, 50);
 assert.equal(multi[0].categoryId, "cat_coffee");
-assert.equal(multi[0].confidence, 0.85, "Local parse confidence caps at 0.85; instant save needs an exact learned rule");
+assert.equal(multi[0].confidence, 0.85, "Local parse confidence caps at 0.85; confirm always required");
 assert.equal(multi[1].amount, 20);
 assert.equal(multi[1].categoryId, "cat_transport");
 assert.equal(multi[1].confidence, 0.85);

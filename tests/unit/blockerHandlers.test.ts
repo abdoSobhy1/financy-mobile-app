@@ -1310,11 +1310,14 @@ export async function runBlockerHandlerTests(): Promise<void> {
           "AI daily messages: minimalBody must NEVER leak digits/amounts on lock screen",
         );
 
-        // Cached all day: afternoon & evening calls make ZERO extra AI calls
+        // Cache is fresh only within its slot: same-slot reuse makes ZERO
+        // extra AI calls, but afternoon/evening regenerate from fresh data
+        // instead of citing numbers frozen in the morning.
         const homeMorning = await getHomeAiInsightForNow(morningTime, { generator: mockGenerator });
+        assert.equal(aiGenCalls, 1, "AI daily messages: same-slot cache reuse, zero extra AI calls");
         const homeAfternoon = await getHomeAiInsightForNow(afternoonTime, { generator: mockGenerator });
         const homeEvening = await getHomeAiInsightForNow(eveningTime, { generator: mockGenerator });
-        assert.equal(aiGenCalls, 1, "AI daily messages: reuses daily cache with zero extra AI calls");
+        assert.equal(aiGenCalls, 3, "AI daily messages: each new slot regenerates with fresh data, no stale cache");
         assert.equal(homeMorning?.slot, "morning");
         assert.equal(homeAfternoon?.slot, "afternoon");
         assert.equal(homeEvening?.slot, "evening");
@@ -1368,10 +1371,101 @@ export async function runBlockerHandlerTests(): Promise<void> {
         assert.equal(overlaidMinimal[0].title, bundle1.messages.morning.title);
         assert.equal(overlaidMinimal[0].body, bundle1.messages.morning.minimalBody, "AI nudges: minimal lock-screen uses digit-free minimalBody");
         assert.equal(overlaidMinimal[1].title, "Payment due soon", "AI nudges: trigger nudge is NEVER overwritten");
-        assert.equal(overlaidMinimal[2].title, bundle1.messages.evening.title);
+        assert.equal(
+          overlaidMinimal[2].title,
+          "Generic evening",
+          "AI nudges: morning bundle must not schedule an evening notification with stale morning numbers",
+        );
 
         const overlaidFull = applyAiMessagesToPlannedNudges(samplePlanned, bundle1, "full");
         assert.equal(overlaidFull[0].body, bundle1.messages.morning.body, "AI nudges: full detail uses full Arabic body");
+
+        // ── Number validation: invented amounts never shown/cached/notified ──
+        // Generators below read the real snapshot out of the prompt, exactly
+        // like the AI would, so "correct" numbers are correct by construction.
+        const parseSnapshot = (userPrompt: string) =>
+          JSON.parse(userPrompt.slice(userPrompt.indexOf("{")));
+        const aiJson = (morningBody: string) =>
+          JSON.stringify({
+            messages: [
+              { slot: "morning", title: "صباح الخير", body: morningBody, minimalBody: "ملخص الصباح جاهز في Financy.", sourceLabel: "بناءً على بياناتك المحلية اليوم" },
+              { slot: "afternoon", title: "نظرة سريعة", body: "متابعة هادية لمصاريفك النهاردة من غير أي أرقام.", minimalBody: "ملخص منتصف اليوم جاهز في Financy.", sourceLabel: "بناءً على بياناتك المحلية اليوم" },
+              { slot: "evening", title: "ملخص آخر اليوم", body: "يومك هادي، راجع مصاريفك قبل النوم لو حابب.", minimalBody: "ملخص يومك جاهز في Financy.", sourceLabel: "بناءً على بياناتك المحلية اليوم" },
+            ],
+          });
+
+        // 1) Invented amount on every attempt -> regenerate once, then the
+        //    deterministic fallback with real numbers replaces that slot.
+        await clearCachedDailyAiMessages();
+        let inventedCalls = 0;
+        let inventedSnapshot: any = null;
+        const inventedGenerator = async (_system: string, userPrompt: string) => {
+          inventedCalls += 1;
+          inventedSnapshot = parseSnapshot(userPrompt);
+          return aiJson("مصاريفك وصلت 987654 جنيه، رقم كبير يستاهل وقفة.");
+        };
+        const inventedBundle = await getOrGenerateDailyAiMessages(morningTime, { generator: inventedGenerator });
+        assert.equal(inventedCalls, 2, "AI validation: invented number triggers exactly one regeneration");
+        assert.ok(inventedBundle, "AI validation: fallback bundle still returned");
+        assert.ok(
+          !JSON.stringify(inventedBundle).includes("987654"),
+          "AI validation: invented amount is never shown",
+        );
+        assert.ok(
+          inventedBundle.messages.morning.body.includes(
+            String(
+              inventedSnapshot.dailySafeToSpend > 0
+                ? inventedSnapshot.dailySafeToSpend
+                : inventedSnapshot.cycleExpenses,
+            ),
+          ),
+          "AI validation: fallback morning body cites a real snapshot amount",
+        );
+        assert.ok(
+          inventedBundle.messages.afternoon.body.includes("من غير أي أرقام"),
+          "AI validation: valid AI slots are kept, only the invalid slot falls back",
+        );
+        // Cached copy is the validated bundle: same-slot re-read, no new AI
+        // call, still no invented amount; overlay cannot notify it either.
+        const inventedCached = await getOrGenerateDailyAiMessages(morningTime, { generator: inventedGenerator });
+        assert.equal(inventedCalls, 2, "AI validation: validated fallback is cached for the slot");
+        assert.ok(!JSON.stringify(inventedCached).includes("987654"), "AI validation: invented amount is never cached");
+        const inventedOverlay = applyAiMessagesToPlannedNudges(samplePlanned, inventedBundle, "full");
+        assert.ok(!inventedOverlay[0].body.includes("987654"), "AI validation: invented amount is never notified");
+
+        // 2) Correct snapshot numbers (incl. a derivable percentage) pass
+        //    untouched on the first attempt.
+        await clearCachedDailyAiMessages();
+        let correctCalls = 0;
+        let correctBody = "";
+        const correctGenerator = async (_system: string, userPrompt: string) => {
+          correctCalls += 1;
+          const snap = parseSnapshot(userPrompt);
+          const pct = Math.round((snap.todayExpenses / snap.cycleExpenses) * 100);
+          correctBody = `مصاريف النهاردة ${snap.todayExpenses} جنيه من إجمالي ${snap.cycleExpenses} جنيه في الدورة، يعني حوالي ${pct}٪ منها.`;
+          return aiJson(correctBody);
+        };
+        const correctBundle = await getOrGenerateDailyAiMessages(morningTime, { generator: correctGenerator });
+        assert.equal(correctCalls, 1, "AI validation: correct numbers need no regeneration");
+        assert.equal(correctBundle?.messages.morning.body, correctBody, "AI validation: correct numbers pass verbatim");
+
+        // 3) Arabic-Indic digits with Arabic thousands separator pass.
+        await clearCachedDailyAiMessages();
+        let arabicCalls = 0;
+        let arabicBody = "";
+        const toArabicIndic = (value: number) =>
+          String(value)
+            .replace(/\B(?=(\d{3})+(?!\d))/g, "٬")
+            .replace(/[0-9]/g, (d) => "٠١٢٣٤٥٦٧٨٩"[Number(d)]);
+        const arabicGenerator = async (_system: string, userPrompt: string) => {
+          arabicCalls += 1;
+          const snap = parseSnapshot(userPrompt);
+          arabicBody = `إجمالي مصاريف الدورة ${toArabicIndic(snap.cycleExpenses)} جنيه، وفاضل ${toArabicIndic(snap.daysLeftInCycle)} يوم فيها.`;
+          return aiJson(arabicBody);
+        };
+        const arabicBundle = await getOrGenerateDailyAiMessages(morningTime, { generator: arabicGenerator });
+        assert.equal(arabicCalls, 1, "AI validation: Arabic-Indic digits need no regeneration");
+        assert.equal(arabicBundle?.messages.morning.body, arabicBody, "AI validation: Arabic-Indic digits pass verbatim");
       } finally {
         Notifications.scheduleNotificationAsync = origScheduleNotif;
         Notifications.dismissNotificationAsync = origDismissNotif;
