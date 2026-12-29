@@ -378,46 +378,31 @@ export async function runPendingInboxAndQuickReplyTests(): Promise<void> {
       }
     }
 
-    // ── Regression Bug 4: Reply confirmation notification respects lock-screen / hide-balances privacy ──
+    // ── Regression Bug 4: Successful Quick Log dismisses the nudge cleanly with NO lingering follow-up notification ──
     {
-      // Default lockScreenDetail is "minimal" -> amount & description hidden
       scheduledNotifs.length = 0;
       await saveSmartNudgeSettings({ ...DEFAULT_SMART_NUDGE_SETTINGS, lockScreenDetail: "minimal" });
       await AsyncStorage.setItem("dashboardHideBalances", "false");
-      await notifService.handleNudgeResponse(
+      const r1 = await notifService.handleNudgeResponse(
         NUDGE_ACTION_QUICK_REPLY,
         { nudgeId: "priv_1", intent: "cash_capture" },
         now,
         "مواصلات 73",
       );
-      const minimalBody = String(scheduledNotifs[scheduledNotifs.length - 1]?.content?.body || "");
-      assert.ok(!minimalBody.includes("73"), `Bug 4: minimal lock-screen must hide amount, got: ${minimalBody}`);
-      assert.ok(!minimalBody.includes("مواصلات"), `Bug 4: minimal lock-screen must hide description, got: ${minimalBody}`);
+      assert.equal(r1.pendingAdded, 1);
+      assert.equal(scheduledNotifs.length, 0, "Bug 4: successful Quick Log must not leave a lingering notification");
 
-      // Full lock-screen + hideBalances=true -> still hidden
-      scheduledNotifs.length = 0;
+      // Full detail mode also stays clean (no lingering notification in tray)
       await saveSmartNudgeSettings({ ...DEFAULT_SMART_NUDGE_SETTINGS, lockScreenDetail: "full" });
-      await AsyncStorage.setItem("dashboardHideBalances", "true");
-      await notifService.handleNudgeResponse(
-        NUDGE_ACTION_QUICK_REPLY,
-        { nudgeId: "priv_2", intent: "cash_capture" },
-        now,
-        "مواصلات 74",
-      );
-      const hiddenBalBody = String(scheduledNotifs[scheduledNotifs.length - 1]?.content?.body || "");
-      assert.ok(!hiddenBalBody.includes("74"), `Bug 4: hideBalances=true must hide amount, got: ${hiddenBalBody}`);
-
-      // Full lock-screen + hideBalances=false -> shows details
-      scheduledNotifs.length = 0;
       await AsyncStorage.setItem("dashboardHideBalances", "false");
-      await notifService.handleNudgeResponse(
+      const r2 = await notifService.handleNudgeResponse(
         NUDGE_ACTION_QUICK_REPLY,
         { nudgeId: "priv_3", intent: "cash_capture" },
         now,
         "مواصلات 75",
       );
-      const fullBody = String(scheduledNotifs[scheduledNotifs.length - 1]?.content?.body || "");
-      assert.ok(fullBody.includes("75"), `Bug 4: full detail mode should show amount, got: ${fullBody}`);
+      assert.equal(r2.pendingAdded, 1);
+      assert.equal(scheduledNotifs.length, 0, "Bug 4: full detail mode must also leave zero lingering notification after Quick Log");
     }
 
     // ── Regression Bug 5: Passed categories/budgets options forwarded to finalizeCapturedTransaction without DB re-read ──

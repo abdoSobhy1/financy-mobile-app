@@ -11,6 +11,8 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -631,11 +633,20 @@ class FinancyNudgeActionReceiver : BroadcastReceiver() {
       else -> SmartNudgeStore.JS_ACTION_DISMISS
     }
 
-    // 1. Immediately cancel the notification in native code (<1ms) so Android
-    //    SystemUI clears the RemoteInput spinner at once without waiting for JS.
+    // 1. Immediately cancel the notification in native code (<1ms) AND sweep
+    //    again after 250ms so Android / Samsung OneUI RemoteInput commit never
+    //    leaves the notification lingering in the shade.
+    val appCtx = context.applicationContext
+    val dismissNow = {
+      try {
+        val mgr = NotificationManagerCompat.from(appCtx)
+        mgr.cancel(SmartNudgeStore.NOTIFICATION_TAG, notifIntId)
+        mgr.cancel(notifIntId)
+      } catch (_: Exception) {}
+    }
+    dismissNow()
     try {
-      NotificationManagerCompat.from(context.applicationContext)
-        .cancel(SmartNudgeStore.NOTIFICATION_TAG, notifIntId)
+      Handler(Looper.getMainLooper()).postDelayed(dismissNow, 250L)
     } catch (_: Exception) {}
 
     val userText = if (action == SmartNudgeStore.ACTION_QUICK_REPLY) {

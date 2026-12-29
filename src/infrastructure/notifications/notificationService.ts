@@ -988,45 +988,16 @@ class NotificationService {
         } = require("../../features/transactions/services/pendingCaptureService");
         const result = await enqueueNotificationQuickReplyToPending(replyText, now);
         if (result.ok && result.created.length > 0) {
-          const first = result.created[0];
           const count = result.created.length;
-          const [settings, hideBalancesRaw] = await Promise.all([
-            loadSmartNudgeSettings(),
-            AsyncStorage.getItem("dashboardHideBalances").catch(() => null),
-          ]);
-          const hideDetails =
-            settings.lockScreenDetail === "minimal" || hideBalancesRaw === "true";
-          const summaryBody = hideDetails
-            ? count === 1
-              ? "1 entry saved to Pending. Tap to review."
-              : `${count} entries saved to Pending. Tap to review.`
-            : count === 1
-              ? `${first.amount} ${first.currency} (${first.description}) saved to Pending. Tap to review.`
-              : `${count} entries saved to Pending. Tap to review and confirm.`;
+          // Per owner decision: on successful Quick Log, dismiss the nudge
+          // cleanly and do NOT post a lingering follow-up notification in the
+          // tray. The entry waits quietly in Pending Review for confirmation.
           const nativeMod = getNativeSmartNudgeModule();
-          if (nativeMod?.showResultNotification) {
-            await nativeMod
-              .showResultNotification(
-                `nudge-reply-ok-${first.id}`,
-                "Added to Pending Review",
-                summaryBody,
-                "financy://pending-review",
-                hideDetails,
-              )
-              .catch(() => {});
-          } else {
-            await Notifications.scheduleNotificationAsync({
-              content: {
-                title: "Added to Pending Review",
-                body: summaryBody,
-                data: {
-                  type: "pending-review",
-                  proposalId: first.id,
-                },
-                sound: false,
-              },
-              trigger: null,
-            }).catch(() => {});
+          if (nudgeId && nativeMod?.dismissNudgeNotification) {
+            await nativeMod.dismissNudgeNotification(nudgeId).catch(() => {});
+          }
+          if (nudgeId) {
+            await Notifications.dismissNotificationAsync?.(nudgeId).catch(() => {});
           }
           return { route: null, pendingAdded: count };
         }

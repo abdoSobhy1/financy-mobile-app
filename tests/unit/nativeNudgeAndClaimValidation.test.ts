@@ -396,6 +396,7 @@ export async function runNativeNudgeAndClaimValidationTests(): Promise<void> {
   const nativeScheduled: any[] = [];
   const nativeShownNow: any[] = [];
   const nativeResultNotifs: any[] = [];
+  const nativeDismissedIds: string[] = [];
   const nativeCancelledCalls: boolean[] = [];
   const ackedKeys: string[] = [];
   let pendingQueue: any[] = [];
@@ -422,6 +423,10 @@ export async function runNativeNudgeAndClaimValidationTests(): Promise<void> {
       isMinimal: boolean,
     ) => {
       nativeResultNotifs.push({ identifier, title, body, deepLinkUrl, isMinimal });
+      return true;
+    },
+    dismissNudgeNotification: async (identifier: string) => {
+      nativeDismissedIds.push(identifier);
       return true;
     },
     getPendingActions: async () => JSON.stringify(pendingQueue),
@@ -484,12 +489,10 @@ export async function runNativeNudgeAndClaimValidationTests(): Promise<void> {
     assert.equal(pendingRows[0].category_id, "cat_food", "'فطار' must resolve to Food category");
     assert.equal(txCount, 0, "Owner hard rule: direct reply must NEVER auto-save to transactions");
 
-    // Native result notification posted with lock-screen privacy (minimal hides exact amount)
-    assert.equal(nativeResultNotifs.length, 1, "Result notification posted natively");
-    assert.equal(nativeResultNotifs[0].title, "Added to Pending Review");
-    assert.equal(nativeResultNotifs[0].deepLinkUrl, "financy://pending-review");
-    assert.equal(nativeResultNotifs[0].isMinimal, true);
-    assert.ok(!nativeResultNotifs[0].body.includes("20"), "Minimal lock-screen mode hides amount in result notification");
+    // On successful Quick Log: notification is dismissed cleanly and NO lingering
+    // follow-up notification stays in the tray.
+    assert.equal(nativeResultNotifs.length, 0, "Successful Quick Log must not leave a lingering follow-up notification");
+    assert.ok(nativeDismissedIds.includes(replyPayload.nudgeId), "Original nudge notification is dismissed cleanly");
     assert.ok(ackedKeys.includes(replyPayload.responseKey), "Native pending action acknowledged after handling");
 
     // Opening app afterwards (bootstrap drain + expo replay) must NOT duplicate!
