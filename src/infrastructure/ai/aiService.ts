@@ -1322,6 +1322,7 @@ async function callDirectGeminiConversation(
 export async function generateConversationAIResponse(
   systemPrompt: string,
   turns: AIChatTurn[],
+  options?: { imageInput?: PreparedImage; plainText?: boolean },
 ): Promise<string> {
   const online = await isOnline();
   if (!online) {
@@ -1348,7 +1349,7 @@ export async function generateConversationAIResponse(
       );
     }
 
-    const geminiContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
+    const geminiContents: Array<{ role: "user" | "model"; parts: Array<any> }> = [];
     for (let idx = 0; idx < trimmedTurns.length; idx += 1) {
       const turn = trimmedTurns[idx];
       const geminiRole: "user" | "model" = turn.role === "assistant" ? "model" : "user";
@@ -1370,6 +1371,18 @@ export async function generateConversationAIResponse(
         role: "user",
         parts: [{ text: systemPrompt }],
       });
+    }
+
+    if (options?.imageInput?.base64) {
+      const lastTurn = geminiContents[geminiContents.length - 1];
+      if (lastTurn && lastTurn.role === "user") {
+        lastTurn.parts.push({
+          inlineData: {
+            mimeType: options.imageInput.mimeType,
+            data: options.imageInput.base64,
+          },
+        });
+      }
     }
 
     let lastError: Error | null = null;
@@ -1456,6 +1469,40 @@ export async function generateConversationAIResponse(
       config.model ||
       (config.provider === "groq" ? "llama-3.3-70b-versatile" : "gpt-4o-mini");
 
+    const formattedMessages = trimmedTurns.map((t, idx) => {
+      if (
+        options?.imageInput?.base64 &&
+        t.role === "user" &&
+        idx === trimmedTurns.length - 1
+      ) {
+        return {
+          role: t.role,
+          content: [
+            { type: "text", text: t.content },
+            {
+              type: "image_url",
+              image_url: {
+                url: `data:${options.imageInput.mimeType};base64,${options.imageInput.base64}`,
+              },
+            },
+          ],
+        };
+      }
+      return { role: t.role, content: t.content };
+    });
+
+    const requestBody: Record<string, unknown> = {
+      model,
+      messages: [
+        { role: "system", content: systemPrompt },
+        ...formattedMessages,
+      ],
+      temperature: 0.2,
+    };
+    if (!options?.plainText) {
+      requestBody.response_format = { type: "json_object" };
+    }
+
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 30000);
     try {
@@ -1465,15 +1512,7 @@ export async function generateConversationAIResponse(
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
         },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: "system", content: systemPrompt },
-            ...trimmedTurns.map((t) => ({ role: t.role, content: t.content })),
-          ],
-          temperature: 0.2,
-          response_format: { type: "json_object" },
-        }),
+        body: JSON.stringify(requestBody),
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
@@ -1621,6 +1660,7 @@ export async function streamConversationAIResponse(
   options: {
     onChunk: (delta: string) => void;
     audioInput?: PreparedAudio;
+    imageInput?: PreparedImage;
     preferredModel?: string;
     onModelResolved?: (model: string) => void;
   },
@@ -1680,6 +1720,18 @@ export async function streamConversationAIResponse(
       });
     }
 
+    if (options?.imageInput?.base64) {
+      const lastTurn = geminiContents[geminiContents.length - 1];
+      if (lastTurn && lastTurn.role === "user") {
+        lastTurn.parts.push({
+          inlineData: {
+            mimeType: options.imageInput.mimeType,
+            data: options.imageInput.base64,
+          },
+        });
+      }
+    }
+
     // Attach raw user voice recording directly to the latest user turn!
     if (options.audioInput?.base64) {
       const lastTurn = geminiContents[geminiContents.length - 1];
@@ -1688,6 +1740,19 @@ export async function streamConversationAIResponse(
           inlineData: {
             mimeType: options.audioInput.mimeType,
             data: options.audioInput.base64,
+          },
+        });
+      }
+    }
+
+    // Attach compressed EXIF-stripped user image directly to the latest user turn!
+    if (options.imageInput?.base64) {
+      const lastTurn = geminiContents[geminiContents.length - 1];
+      if (lastTurn && lastTurn.role === "user") {
+        lastTurn.parts.push({
+          inlineData: {
+            mimeType: options.imageInput.mimeType,
+            data: options.imageInput.base64,
           },
         });
       }
@@ -1756,7 +1821,10 @@ export async function streamConversationAIResponse(
   if (options.audioInput?.base64) {
     throw new Error("Direct voice audio chat requires Google Gemini.");
   }
-  const text = await generateConversationAIResponse(systemPrompt, trimmedTurns);
+  const text = await generateConversationAIResponse(systemPrompt, trimmedTurns, {
+    imageInput: options.imageInput,
+    plainText: true,
+  });
   options.onChunk(text);
   return text;
 }

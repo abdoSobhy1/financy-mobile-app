@@ -6,6 +6,8 @@ const Module = require("module");
 const mockImagePicker = {
   launchCameraAsync: () => Promise.resolve({ canceled: true, assets: [] }),
   launchImageLibraryAsync: () => Promise.resolve({ canceled: true, assets: [] }),
+  getCameraPermissionsAsync: () => Promise.resolve({ granted: true, status: "granted" }),
+  getMediaLibraryPermissionsAsync: () => Promise.resolve({ granted: true, status: "granted" }),
   requestCameraPermissionsAsync: () => Promise.resolve({ granted: true, status: "granted" }),
   requestMediaLibraryPermissionsAsync: () => Promise.resolve({ granted: true, status: "granted" }),
 };
@@ -70,6 +72,9 @@ const mockFileSystem = {
   readAsStringAsync: () => Promise.resolve(""),
   writeAsStringAsync: () => Promise.resolve(),
   copyAsync: () => Promise.resolve(),
+  deleteAsync: () => Promise.resolve(),
+  makeDirectoryAsync: () => Promise.resolve(),
+  getInfoAsync: () => Promise.resolve({ exists: true, size: 1024 }),
   documentDirectory: "file:///mock/documents/",
   EncodingType: { Base64: "base64", UTF8: "utf8" },
   Paths: { document: "file:///mock/documents/" },
@@ -117,6 +122,7 @@ Module._load = function (request, parent, isMain) {
     if (request === "react-native" || request.startsWith("react-native/")) {
       return {
         Platform: { OS: "android" },
+        Clipboard: { setString: () => {}, getString: () => Promise.resolve("") },
         NativeModules: {
           DeviceIdModule: {
             getAndroidId: () => Promise.resolve("android_test_hw_aid_12345"),
@@ -244,8 +250,10 @@ if (process.argv.includes("--login-sync-test")) {
   require("../tests/unit/groupCAi.test.ts").runGroupCAiTests();
 } else if (process.argv.includes("--three-items-test")) {
   require("../tests/unit/threeItems.test.ts").runThreeItemsTests();
+} else if (process.argv.includes("--chat-media-menu-test")) {
+  require("../tests/unit/aiChatImagesAndMenu.test.ts").runAiChatImagesAndMenuTests();
 } else {
-for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test", "--three-items-test"]) {
+for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test", "--three-items-test", "--chat-media-menu-test"]) {
   const regression = require("node:child_process").spawnSync(
     process.execPath, [__filename, flag], { stdio: "inherit" },
   );
@@ -269,4 +277,5 @@ require("../tests/unit/accentGlowTokens.test.ts");
 require("../tests/unit/transactionRowMemo.test.ts");
 require("../tests/unit/arabicCaptureEval.test.ts");
 require("../tests/unit/smartNudges.test.ts");
+require("../tests/unit/honestyAndPerf.test.ts");
 }

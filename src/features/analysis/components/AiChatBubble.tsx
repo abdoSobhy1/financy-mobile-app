@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Image,
+  Pressable,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -29,6 +31,10 @@ interface AiChatBubbleProps {
   onSeekVoice?: (message: AiChatMessage, positionMs: number) => void;
   onSkipVoice?: (message: AiChatMessage, deltaMs: number) => void;
   onRetry?: (message: AiChatMessage) => void;
+  onLongPress?: (
+    message: AiChatMessage,
+    anchor: { x: number; y: number; width: number; height: number },
+  ) => void;
   onEditProposalAction?: (messageId: string, actionId: string) => void;
   onConfirmProposal?: (messageId: string, selectedActionIds: string[]) => void;
   onCancelProposal?: (messageId: string) => void;
@@ -55,6 +61,7 @@ export function AiChatBubble({
   onSeekVoice,
   onSkipVoice,
   onRetry,
+  onLongPress,
   onEditProposalAction,
   onConfirmProposal,
   onCancelProposal,
@@ -96,13 +103,34 @@ export function AiChatBubble({
   const effectivePositionMs =
     isPlayingAudio || playbackPositionMs > 0 ? playbackPositionMs : 0;
 
+  const bubbleRef = useRef<View | null>(null);
+  const handleBubbleLongPress = useCallback(() => {
+    if (!onLongPress) return;
+    const node = bubbleRef.current;
+    if (node && typeof node.measureInWindow === "function") {
+      node.measureInWindow((x, y, width, height) => {
+        onLongPress(message, {
+          x: Number.isFinite(x) ? x : 20,
+          y: Number.isFinite(y) ? y : 120,
+          width: Number.isFinite(width) && width > 0 ? width : 220,
+          height: Number.isFinite(height) && height > 0 ? height : 56,
+        });
+      });
+    } else {
+      onLongPress(message, { x: 20, y: 120, width: 220, height: 56 });
+    }
+  }, [message, onLongPress]);
+
   if (isUser) {
     if (message.audioUri || message.isVoiceMessage) {
       const hasTranscript =
         Boolean(message.text?.trim()) && message.text.trim() !== "Voice message";
       return (
         <View style={styles.userRow}>
-          <View
+          <Pressable
+            ref={bubbleRef}
+            onLongPress={handleBubbleLongPress}
+            delayLongPress={260}
             style={[
               styles.userBubble,
               styles.userVoiceBubble,
@@ -178,32 +206,51 @@ export function AiChatBubble({
                   : "Voice recording"}
               </Text>
             )}
-          </View>
+          </Pressable>
         </View>
       );
     }
 
+    const hasCaption =
+      Boolean(message.text?.trim()) &&
+      !(message.imageUri && message.text.trim() === "Photo attachment");
+
     return (
       <View style={styles.userRow}>
-        <View
+        <Pressable
+          ref={bubbleRef}
+          onLongPress={handleBubbleLongPress}
+          delayLongPress={260}
           style={[
             styles.userBubble,
+            message.imageUri ? styles.userImageBubble : null,
             { backgroundColor: colors.primary },
           ]}
         >
-          <Text
-            style={[
-              styles.userText,
-              {
-                color: colors.onPrimary,
-                textAlign,
-                writingDirection,
-              },
-            ]}
-          >
-            {message.text}
-          </Text>
-        </View>
+          {message.imageUri ? (
+            <Image
+              source={{ uri: message.imageUri }}
+              style={styles.userImagePreview}
+              resizeMode="cover"
+              accessibilityLabel="Attached photo"
+            />
+          ) : null}
+          {hasCaption ? (
+            <Text
+              style={[
+                styles.userText,
+                message.imageUri ? styles.userImageCaption : null,
+                {
+                  color: colors.onPrimary,
+                  textAlign,
+                  writingDirection,
+                },
+              ]}
+            >
+              {message.text}
+            </Text>
+          ) : null}
+        </Pressable>
       </View>
     );
   }
@@ -232,7 +279,10 @@ export function AiChatBubble({
       </View>
 
       <View style={styles.assistantColumn}>
-        <View
+        <Pressable
+          ref={bubbleRef}
+          onLongPress={handleBubbleLongPress}
+          delayLongPress={260}
           style={[
             styles.assistantBubble,
             {
@@ -818,7 +868,7 @@ export function AiChatBubble({
               </Text>
             </View>
           ) : null}
-        </View>
+        </Pressable>
 
         {showFollowUps && message.followUps && message.followUps.length > 0 ? (
           <View style={styles.followUpsWrap}>
@@ -877,6 +927,20 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderRadius: 20,
     borderBottomRightRadius: 6,
+  },
+  userImageBubble: {
+    padding: 8,
+  },
+  userImagePreview: {
+    width: 210,
+    height: 170,
+    borderRadius: 14,
+    backgroundColor: "rgba(0,0,0,0.12)",
+  },
+  userImageCaption: {
+    paddingHorizontal: 8,
+    paddingTop: 8,
+    paddingBottom: 2,
   },
   userVoiceBubble: {
     width: "82%",

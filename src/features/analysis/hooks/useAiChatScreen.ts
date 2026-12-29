@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PermissionsAndroid, Platform } from "react-native";
+import { Clipboard, PermissionsAndroid, Platform } from "react-native";
 import { useNavigation, useRoute } from "@react-navigation/native";
 import { useDispatch, useSelector } from "react-redux";
 import { createSelector } from "@reduxjs/toolkit";
+import * as ImagePicker from "expo-image-picker";
+import * as FileSystem from "expo-file-system/legacy";
 import type { AppDispatch, RootState } from "../../../app/store";
 import type {
   Budget,
@@ -12,9 +14,20 @@ import type {
   Transaction,
   WalletAccount,
 } from "../../../shared/types";
-import { getActiveCurrency, parseMoneyInput, parseTransactionDate } from "../../../shared/utils";
+import {
+  getActiveCurrency,
+  parseMoneyInput,
+  parseTransactionDate,
+  triggerHaptic,
+} from "../../../shared/utils";
 import { useToast } from "../../../shared/ui";
-import { getAIConfigStatus } from "../../../infrastructure/ai/aiConfigService";
+import { AlertService } from "../../../shared/services/AlertService";
+import {
+  CAMERA_PERMISSION_PRIMING,
+  confirmPermissionPriming,
+  GALLERY_PERMISSION_PRIMING,
+} from "../../../shared/services/permissionPriming";
+import { getAIConfig, getAIConfigStatus } from "../../../infrastructure/ai/aiConfigService";
 import {
   GEMINI_MODEL_METADATA,
   getDailyGeminiUsage,
@@ -29,6 +42,11 @@ import {
   invalidateTransactions,
   updateTransaction,
 } from "../../transactions/store/transactionsSlice";
+import {
+  exactRuleCategoryId,
+  learnFromUserCorrection,
+  recordCapturePattern,
+} from "../../transactions/services/learningRulesService";
 import type { VoiceEntryEditData } from "../../voice/components/VoiceEntryEditorModal";
 import { walletService } from "../../wallets/services/walletService";
 import { isSecretWallet } from "../../wallets/model/walletVisibility";
@@ -67,8 +85,24 @@ import {
   type AiMemoryItem,
 } from "../services/aiMemoryService";
 import { db } from "../../../infrastructure/database/repositories";
-import { useLiveVoice } from "../providers/LiveVoiceProvider";
+import { useLiveVoice } from "../providers/DeferredLiveVoiceProvider";
 import type { LiveTranscriptTurn } from "../services/aiLiveVoiceService";
+import { loadFreshAiDataset } from "../services/freshAiDataset";
+import {
+  checkModelSupportsImages,
+  deleteChatImageFiles,
+  prepareAndPersistChatImage,
+  type PersistedChatImage,
+} from "../services/aiChatMediaService";
+import {
+  formatMessageForCopy,
+  hasFollowingAiReplies,
+  prepareConversationForEdit,
+  resolveMessageRetryPlan,
+  type ChatMessageMenuActionId,
+  type EditApplyMode,
+} from "../model/chatMessageActions";
+import type { MessageMenuAnchor } from "../components/AiMessageMenuModal";
 import {
   AI_VOICE_OPTIONS,
   DEFAULT_AI_VOICE_NAME,
@@ -311,6 +345,20 @@ export function useAiChatScreen() {
   );
   const [historyLoaded, setHistoryLoaded] = useState(false);
 
+  // Image attachment, edit mode, and long-press message menu state
+  const [attachedImage, setAttachedImage] = useState<PersistedChatImage | null>(
+    null,
+  );
+  const [attachedImageIsExistingRef, setAttachedImageIsExistingRef] =
+    useState(false);
+  const [isPreparingImage, setIsPreparingImage] = useState(false);
+  const [showImageSourceModal, setShowImageSourceModal] = useState(false);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [messageMenuTarget, setMessageMenuTarget] = useState<{
+    message: AiChatMessage;
+    anchor: MessageMenuAnchor;
+  } | null>(null);
+
   // Voice recording state (native AAC .m4a sent directly to Gemini)
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -410,7 +458,7 @@ export function useAiChatScreen() {
   useEffect(() => {
     let active = true;
     walletService
-      .getWallets()
+      .getWallets({ includeArchived: true, includeDeleted: true })
       .then((list) => {
         if (active) setWallets(list);
       })
@@ -973,33 +1021,77 @@ export function useAiChatScreen() {
     });
   }, [handleStopSpeaking]);
 
-  const sendMessage = useCallback(
+  const executeSendTurn = useCallback(
     async (
       rawText?: string,
       options?: {
         userAudioUri?: string;
         userAudioDurationMs?: number;
+        userImageUri?: string;
+        preparedImage?: { base64: string; mimeType: string };
+        imageWidth?: number;
+        imageHeight?: number;
         replaceErrorMessageId?: string;
+        replaceAssistantMessageId?: string;
         reuseExistingUserMessage?: boolean;
+        overrideBaseMessages?: AiChatMessage[];
+        overrideHistoryBeforeSend?: AiChatMessage[];
       },
     ) => {
       const hasAudio = Boolean(options?.userAudioUri);
+      const effectiveImageUri = options?.userImageUri;
+      const hasImage = Boolean(effectiveImageUri || options?.preparedImage?.base64);
       const textToSend = (rawText ?? inputText).trim();
-      if ((!textToSend && !hasAudio) || isSending) return;
+      if ((!textToSend && !hasAudio && !hasImage) || isSending) return;
+
+      // Upfront vision-support check before appending or uploading an image
+      if (hasImage) {
+        try {
+          const aiConfig = await getAIConfig();
+          const effectiveModel =
+            aiConfig.provider === "gemini" &&
+            selectedModelIdRef.current &&
+            selectedModelIdRef.current !== "auto"
+              ? selectedModelIdRef.current
+              : aiConfig.model;
+          const visionCheck = checkModelSupportsImages(
+            aiConfig.provider,
+            effectiveModel,
+          );
+          if (!visionCheck.supported) {
+            showError(
+              visionCheck.reason ||
+                "The selected model does not support images. Switch to a vision-capable model before sending photos.",
+            );
+            return;
+          }
+        } catch {
+          // Proceed and let sendAiChatMessage surface any config issue
+        }
+      }
 
       await handleStopSpeaking();
 
       const currentSession = activeSessionRef.current;
-      let baseMessages = currentSession.messages;
+      const isRegenerateInPlace = Boolean(options?.replaceAssistantMessageId);
+      let baseMessages = options?.overrideBaseMessages ?? currentSession.messages;
       if (options?.replaceErrorMessageId) {
         baseMessages = baseMessages.filter(
           (m) => m.id !== options.replaceErrorMessageId,
         );
       }
 
-      const historyBeforeSend = options?.reuseExistingUserMessage
-        ? baseMessages.slice(0, -1)
-        : baseMessages;
+      const replaceAssistantIdx = isRegenerateInPlace
+        ? baseMessages.findIndex(
+            (m) => m.id === options?.replaceAssistantMessageId,
+          )
+        : -1;
+
+      const historyBeforeSend = options?.overrideHistoryBeforeSend
+        ? options.overrideHistoryBeforeSend
+        : options?.reuseExistingUserMessage
+          ? baseMessages.slice(0, -1)
+          : baseMessages;
 
       const userMsgId = options?.reuseExistingUserMessage
         ? baseMessages[baseMessages.length - 1]?.id || `user_${Date.now()}`
@@ -1010,19 +1102,44 @@ export function useAiChatScreen() {
         : {
             id: userMsgId,
             role: "user",
-            text: textToSend || "Voice message",
+            text:
+              textToSend ||
+              (hasAudio ? "Voice message" : "Photo attachment"),
             createdAt: new Date().toISOString(),
             audioUri: options?.userAudioUri,
             audioDurationMs: options?.userAudioDurationMs,
             isVoiceMessage: hasAudio,
+            ...(effectiveImageUri
+              ? {
+                  imageUri: effectiveImageUri,
+                  imageMimeType: options?.preparedImage?.mimeType || "image/jpeg",
+                  imageWidth: options?.imageWidth,
+                  imageHeight: options?.imageHeight,
+                }
+              : {}),
           };
 
-      const draftAssistantId = `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const draftAssistantId = isRegenerateInPlace && options?.replaceAssistantMessageId
+        ? options.replaceAssistantMessageId
+        : `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const wantVoiceReply = voiceRepliesEnabledRef.current;
 
-      const messagesWithUser: AiChatMessage[] = options?.reuseExistingUserMessage
-        ? baseMessages
-        : [...baseMessages, userMsg];
+      const messagesWithUser: AiChatMessage[] = isRegenerateInPlace
+        ? baseMessages.map((m, idx) =>
+            idx === replaceAssistantIdx
+              ? {
+                  id: draftAssistantId,
+                  role: "assistant",
+                  text: "",
+                  language: m.language,
+                  isVoiceMessage: wantVoiceReply,
+                  createdAt: new Date().toISOString(),
+                }
+              : m,
+          )
+        : options?.reuseExistingUserMessage
+          ? baseMessages
+          : [...baseMessages, userMsg];
 
       const sessionWithUser: AiChatSession = {
         ...currentSession,
@@ -1034,16 +1151,25 @@ export function useAiChatScreen() {
 
       activeSessionRef.current = sessionWithUser;
       setActiveSession(sessionWithUser);
-      if (!rawText && !hasAudio) {
+      if (rawText === undefined && !hasAudio) {
         setInputText("");
       }
       setIsSending(true);
-      setStatusText(hasAudio ? "Listening to your voice note..." : "Thinking...");
+      setStatusText(
+        hasAudio
+          ? "Listening to your voice note..."
+          : hasImage
+            ? "Analyzing image..."
+            : "Thinking...",
+      );
+      if (isRegenerateInPlace) {
+        setStreamingMessageId(draftAssistantId);
+      }
       saveAiChatSession(sessionWithUser)
         .then((updatedList) => setSessions(updatedList))
         .catch(() => {});
 
-      let draftInserted = false;
+      let draftInserted = isRegenerateInPlace;
       let latestUserTranscript: string | undefined;
 
       const detectedTurnLang: AiAnalysisLanguage = textToSend
@@ -1091,26 +1217,58 @@ export function useAiChatScreen() {
       }
 
       try {
+        const [freshDataset, freshMemories] = await Promise.all([
+          loadFreshAiDataset(dataset),
+          getAiMemories().catch(() => memoriesRef.current),
+        ]);
+        setTransactions(freshDataset.transactions);
+        setWallets(freshDataset.wallets);
+        setMemories(freshMemories);
+        const freshSnapshot = buildFinancialContext({
+          periodLabel: periodFilter,
+          startDate: dateRange.startDate,
+          endDate: dateRange.endDate,
+          transactions: freshDataset.transactions,
+          categories: freshDataset.categories,
+          budgets: freshDataset.budgets,
+          debts: freshDataset.debts,
+          debtPayments: freshDataset.debtPayments,
+          wallets: freshDataset.wallets,
+          currency: freshDataset.currency,
+          billingPeriodStartDay: freshDataset.billingPeriodStartDay,
+          includeSecretVaults: freshDataset.includeSecretVaults,
+        });
         const result = await sendAiChatMessage({
           history: historyBeforeSend,
           userText: textToSend,
           userAudioUri: options?.userAudioUri,
-          snapshot,
-          dataset,
-          memories: memoriesRef.current,
+          userImageUri: effectiveImageUri,
+          preparedImage: options?.preparedImage,
+          snapshot: freshSnapshot,
+          dataset: freshDataset,
+          memories: freshMemories,
           language: "auto",
           preferredModel: selectedModelIdRef.current,
           onStatusChange: setStatusText,
           onResetDraft: () => {
             if (draftInserted && activeSessionRef.current.id === currentSession.id) {
-              draftInserted = false;
-              setStreamingMessageId(null);
-              setActiveSession({
-                ...activeSessionRef.current,
-                messages: activeSessionRef.current.messages.filter(
-                  (m) => m.id !== draftAssistantId,
-                ),
-              });
+              if (isRegenerateInPlace) {
+                updateSessionMessage(
+                  currentSession.id,
+                  draftAssistantId,
+                  (m) => ({ ...m, text: "" }),
+                  false,
+                );
+              } else {
+                draftInserted = false;
+                setStreamingMessageId(null);
+                setActiveSession({
+                  ...activeSessionRef.current,
+                  messages: activeSessionRef.current.messages.filter(
+                    (m) => m.id !== draftAssistantId,
+                  ),
+                });
+              }
             }
           },
           onUserTranscript: (transcript) => {
@@ -1232,26 +1390,32 @@ export function useAiChatScreen() {
         setLoadingSpeechMessageId(null);
 
         const errorMsg: AiChatMessage = {
-          id: `err_${Date.now()}`,
+          id: isRegenerateInPlace ? draftAssistantId : `err_${Date.now()}`,
           role: "assistant",
           text: formatChatErrorMessage(err),
           language: "en",
           createdAt: new Date().toISOString(),
           isError: true,
           retryPrompt: textToSend || latestUserTranscript,
+          ...(effectiveImageUri ? { retryImageUri: effectiveImageUri } : {}),
         };
 
         const baseMessagesForError =
           activeSessionRef.current.id === currentSession.id
             ? activeSessionRef.current.messages
             : sessionWithUser.messages;
-        const withoutDraft = baseMessagesForError.filter(
-          (m) => m.id !== draftAssistantId,
-        );
+        const nextMessages = isRegenerateInPlace
+          ? baseMessagesForError.map((m) =>
+              m.id === draftAssistantId ? errorMsg : m,
+            )
+          : [
+              ...baseMessagesForError.filter((m) => m.id !== draftAssistantId),
+              errorMsg,
+            ];
         const failedSession: AiChatSession = {
           ...sessionWithUser,
           updatedAt: new Date().toISOString(),
-          messages: [...withoutDraft, errorMsg],
+          messages: nextMessages,
         };
         if (activeSessionRef.current.id === failedSession.id) {
           activeSessionRef.current = failedSession;
@@ -1273,35 +1437,390 @@ export function useAiChatScreen() {
       language,
       snapshot,
       dataset,
+      dateRange,
       updateSessionMessage,
       refreshQuotaSummary,
+      showError,
     ],
   );
 
+  const commitEditSubmission = useCallback(
+    async (
+      targetMessageId: string,
+      mode: EditApplyMode,
+      textToSend: string,
+      draftImage: PersistedChatImage | null,
+    ) => {
+      const prepared = prepareConversationForEdit(
+        activeSessionRef.current.messages,
+        targetMessageId,
+        mode,
+        draftImage?.localUri ?? null,
+      );
+      setEditingMessageId(null);
+      setAttachedImage(null);
+      setAttachedImageIsExistingRef(false);
+      setInputText("");
+
+      if (prepared.removedImageUris.length > 0) {
+        deleteChatImageFiles(prepared.removedImageUris).catch(() => {});
+      }
+      if (prepared.removedAudioUris.length > 0) {
+        Promise.all(
+          prepared.removedAudioUris.map((uri) =>
+            FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {}),
+          ),
+        ).catch(() => {});
+      }
+
+      await executeSendTurn(textToSend, {
+        userImageUri: draftImage?.localUri,
+        preparedImage: draftImage?.base64
+          ? { base64: draftImage.base64, mimeType: draftImage.mimeType }
+          : undefined,
+        imageWidth: draftImage?.width,
+        imageHeight: draftImage?.height,
+        overrideBaseMessages: prepared.baseMessages,
+        overrideHistoryBeforeSend: prepared.baseMessages,
+      });
+    },
+    [executeSendTurn],
+  );
+
+  const sendMessage = useCallback(
+    async (
+      rawText?: string,
+      options?: {
+        userAudioUri?: string;
+        userAudioDurationMs?: number;
+        userImageUri?: string;
+        replaceErrorMessageId?: string;
+        reuseExistingUserMessage?: boolean;
+      },
+    ) => {
+      if (isSending || isPreparingImage) return;
+
+      const isDirectComposerSend = rawText === undefined && !options?.userAudioUri;
+      const draftImage = isDirectComposerSend ? attachedImage : null;
+      const textToSend = (rawText ?? inputText).trim();
+      const effectiveImageUri = options?.userImageUri ?? draftImage?.localUri;
+
+      if (!textToSend && !options?.userAudioUri && !effectiveImageUri) return;
+
+      // Handle sending an edited owner message cleanly
+      if (isDirectComposerSend && editingMessageId) {
+        const targetId = editingMessageId;
+        const followingExists = hasFollowingAiReplies(
+          activeSessionRef.current.messages,
+          targetId,
+        );
+        if (followingExists) {
+          AlertService.alert(
+            "Edit message",
+            "Replies already follow this message. Replace the conversation from here, or send your edit as a new message at the end?",
+            [
+              { text: "Cancel", style: "cancel" },
+              {
+                text: "Send as new",
+                onPress: () => {
+                  commitEditSubmission(targetId, "append", textToSend, draftImage).catch(
+                    () => {},
+                  );
+                },
+              },
+              {
+                text: "Replace from here",
+                style: "destructive",
+                onPress: () => {
+                  commitEditSubmission(targetId, "replace", textToSend, draftImage).catch(
+                    () => {},
+                  );
+                },
+              },
+            ],
+          );
+          return;
+        }
+        await commitEditSubmission(targetId, "replace", textToSend, draftImage);
+        return;
+      }
+
+      if (isDirectComposerSend && draftImage) {
+        // Verify model vision support BEFORE clearing the composer preview so user doesn't lose their photo
+        try {
+          const aiConfig = await getAIConfig();
+          const effectiveModel =
+            aiConfig.provider === "gemini" &&
+            selectedModelIdRef.current &&
+            selectedModelIdRef.current !== "auto"
+              ? selectedModelIdRef.current
+              : aiConfig.model;
+          const visionCheck = checkModelSupportsImages(
+            aiConfig.provider,
+            effectiveModel,
+          );
+          if (!visionCheck.supported) {
+            showError(
+              visionCheck.reason ||
+                "The selected model does not support images. Switch to a vision-capable model before sending photos.",
+            );
+            return;
+          }
+        } catch {}
+
+        setAttachedImage(null);
+        setAttachedImageIsExistingRef(false);
+        setInputText("");
+      }
+
+      await executeSendTurn(rawText, {
+        ...options,
+        userImageUri: effectiveImageUri,
+        preparedImage: draftImage?.base64
+          ? { base64: draftImage.base64, mimeType: draftImage.mimeType }
+          : undefined,
+        imageWidth: draftImage?.width,
+        imageHeight: draftImage?.height,
+      });
+    },
+    [
+      isSending,
+      isPreparingImage,
+      attachedImage,
+      inputText,
+      editingMessageId,
+      commitEditSubmission,
+      executeSendTurn,
+      showError,
+    ],
+  );
+
+  const handleOpenImagePicker = useCallback(async () => {
+    if (isSending || isRecording || isPreparingImage) return;
+    try {
+      const aiConfig = await getAIConfig();
+      const effectiveModel =
+        aiConfig.provider === "gemini" &&
+        selectedModelIdRef.current &&
+        selectedModelIdRef.current !== "auto"
+          ? selectedModelIdRef.current
+          : aiConfig.model;
+      const visionCheck = checkModelSupportsImages(
+        aiConfig.provider,
+        effectiveModel,
+      );
+      if (!visionCheck.supported) {
+        showError(
+          visionCheck.reason ||
+            "The selected model does not support images. Switch to a vision-capable model in Settings first.",
+        );
+        return;
+      }
+    } catch {}
+    setShowImageSourceModal(true);
+  }, [isSending, isRecording, isPreparingImage, showError]);
+
+  const handlePickChatImage = useCallback(
+    async (source: "camera" | "gallery") => {
+      setShowImageSourceModal(false);
+      if (isSending || isPreparingImage) return;
+
+      const permissionCheck =
+        source === "camera"
+          ? await ImagePicker.getCameraPermissionsAsync().catch(() => ({
+              granted: false,
+            }))
+          : await ImagePicker.getMediaLibraryPermissionsAsync().catch(() => ({
+              granted: false,
+            }));
+
+      if (!permissionCheck.granted) {
+        const confirmed = await confirmPermissionPriming(
+          source === "camera"
+            ? CAMERA_PERMISSION_PRIMING
+            : GALLERY_PERMISSION_PRIMING,
+        );
+        if (!confirmed) return;
+
+        const requested =
+          source === "camera"
+            ? await ImagePicker.requestCameraPermissionsAsync().catch(() => ({
+                granted: false,
+              }))
+            : await ImagePicker.requestMediaLibraryPermissionsAsync().catch(
+                () => ({ granted: false }),
+              );
+        if (!requested.granted) {
+          showError(
+            source === "camera"
+              ? "Camera permission was denied. Enable camera access in device settings to take a photo."
+              : "Photo library permission was denied. Enable photo access in device settings to attach an image.",
+          );
+          return;
+        }
+      }
+
+      try {
+        const pickerResult =
+          source === "camera"
+            ? await ImagePicker.launchCameraAsync({
+                mediaTypes: ["images"],
+                quality: 0.9,
+              })
+            : await ImagePicker.launchImageLibraryAsync({
+                mediaTypes: ["images"],
+                quality: 0.9,
+                allowsMultipleSelection: false,
+              });
+
+        if (pickerResult.canceled || !pickerResult.assets?.[0]?.uri) {
+          return;
+        }
+
+        setIsPreparingImage(true);
+        const prepared = await prepareAndPersistChatImage(
+          pickerResult.assets[0].uri,
+        );
+
+        // Clean up any previous unsent attached photo to avoid orphan files
+        if (attachedImage?.localUri && !attachedImageIsExistingRef) {
+          deleteChatImageFiles([attachedImage.localUri]).catch(() => {});
+        }
+        setAttachedImage(prepared);
+        setAttachedImageIsExistingRef(false);
+      } catch (err: any) {
+        showError(
+          err?.message ||
+            "Could not prepare the selected photo. Please try a different image.",
+        );
+      } finally {
+        setIsPreparingImage(false);
+      }
+    },
+    [
+      isSending,
+      isPreparingImage,
+      attachedImage,
+      attachedImageIsExistingRef,
+      showError,
+    ],
+  );
+
+  const handleRemoveAttachedImage = useCallback(() => {
+    if (attachedImage?.localUri && !attachedImageIsExistingRef) {
+      deleteChatImageFiles([attachedImage.localUri]).catch(() => {});
+    }
+    setAttachedImage(null);
+    setAttachedImageIsExistingRef(false);
+  }, [attachedImage, attachedImageIsExistingRef]);
+
+  const handleCancelEditMessage = useCallback(() => {
+    setEditingMessageId(null);
+    setInputText("");
+    if (attachedImage?.localUri && !attachedImageIsExistingRef) {
+      deleteChatImageFiles([attachedImage.localUri]).catch(() => {});
+    }
+    setAttachedImage(null);
+    setAttachedImageIsExistingRef(false);
+  }, [attachedImage, attachedImageIsExistingRef]);
+
   const handleRetryMessage = useCallback(
-    (errorMessage: AiChatMessage) => {
+    (targetMessage: AiChatMessage) => {
       if (isSending) return;
-      const msgs = activeSessionRef.current.messages;
-      const errIdx = msgs.findIndex((m) => m.id === errorMessage.id);
-      if (errIdx !== msgs.length - 1) return; // Only retry if it's the latest message
+      const plan = resolveMessageRetryPlan(
+        activeSessionRef.current.messages,
+        targetMessage,
+      );
+      if (!plan) return;
 
-      const prevUserMsg = errIdx > 0 && msgs[errIdx - 1]?.role === "user"
-        ? msgs[errIdx - 1]
-        : null;
+      if (plan.kind === "regenerate_in_place") {
+        executeSendTurn(plan.promptText, {
+          userAudioUri: plan.userAudioUri,
+          userAudioDurationMs: plan.userAudioDurationMs,
+          userImageUri: plan.userImageUri,
+          replaceAssistantMessageId: plan.replaceAssistantMessageId,
+          overrideHistoryBeforeSend: plan.historyBeforeTurn,
+        }).catch(() => {});
+        return;
+      }
 
-      const promptToRetry =
-        errorMessage.retryPrompt?.trim() || prevUserMsg?.text?.trim() || "";
-      const audioToRetry = prevUserMsg?.audioUri;
-
-      if (!promptToRetry && !audioToRetry) return;
-      sendMessage(promptToRetry, {
-        userAudioUri: audioToRetry,
-        userAudioDurationMs: prevUserMsg?.audioDurationMs,
-        replaceErrorMessageId: errorMessage.id,
-        reuseExistingUserMessage: Boolean(prevUserMsg),
+      // Owner message retry: resend exact payload (including image/audio)
+      executeSendTurn(plan.promptText, {
+        userAudioUri: plan.userAudioUri,
+        userAudioDurationMs: plan.userAudioDurationMs,
+        userImageUri: plan.userImageUri,
       }).catch(() => {});
     },
-    [isSending, sendMessage],
+    [isSending, executeSendTurn],
+  );
+
+  const handleOpenMessageMenu = useCallback(
+    (message: AiChatMessage, anchor: MessageMenuAnchor) => {
+      triggerHaptic("medium");
+      setMessageMenuTarget({ message, anchor });
+    },
+    [],
+  );
+
+  const handleDismissMessageMenu = useCallback(() => {
+    setMessageMenuTarget(null);
+  }, []);
+
+  const handleSelectMessageMenuAction = useCallback(
+    (actionId: ChatMessageMenuActionId) => {
+      const target = messageMenuTarget?.message;
+      setMessageMenuTarget(null);
+      if (!target) return;
+
+      if (actionId === "copy") {
+        const plain = formatMessageForCopy(target.text);
+        if (plain) {
+          Clipboard.setString(plain);
+          showSuccess("Copied to clipboard");
+        }
+        return;
+      }
+
+      if (actionId === "edit" && target.role === "user") {
+        if (isSending) return;
+        const editableText =
+          target.imageUri && target.text.trim() === "Photo attachment"
+            ? ""
+            : target.text;
+        setEditingMessageId(target.id);
+        setInputText(editableText);
+        if (attachedImage?.localUri && !attachedImageIsExistingRef) {
+          deleteChatImageFiles([attachedImage.localUri]).catch(() => {});
+        }
+        if (target.imageUri) {
+          setAttachedImage({
+            localUri: target.imageUri,
+            mimeType: "image/jpeg",
+            width: target.imageWidth || 0,
+            height: target.imageHeight || 0,
+            sizeBytes: 0,
+            base64: "",
+          });
+          setAttachedImageIsExistingRef(true);
+        } else {
+          setAttachedImage(null);
+          setAttachedImageIsExistingRef(false);
+        }
+        return;
+      }
+
+      if (actionId === "retry") {
+        handleRetryMessage(target);
+      }
+    },
+    [
+      messageMenuTarget,
+      isSending,
+      attachedImage,
+      attachedImageIsExistingRef,
+      handleRetryMessage,
+      showSuccess,
+    ],
   );
 
   // Native AAC Voice Recording (sends the REAL recording directly to Gemini!)
@@ -1493,13 +2012,25 @@ export function useAiChatScreen() {
               ? parseTransactionDate(action.date, action.time)
               : undefined;
 
+            const effectiveCategoryId =
+              (await exactRuleCategoryId({
+                description: action.description,
+                parsedCategoryId: action.categoryId,
+                parsedWalletId: action.accountId,
+              })) || action.categoryId;
+            learnFromUserCorrection({
+              merchant: action.description,
+              categoryId: effectiveCategoryId,
+              walletId: action.accountId,
+              categoryName: action.categoryName,
+            }).catch(() => {});
             await dispatch(
               updateTransaction({
                 id: action.transactionId,
                 updates: {
                   amount: String(action.amount),
                   type: action.type,
-                  categoryId: action.categoryId || "",
+                  categoryId: effectiveCategoryId || "",
                   budgetId: action.budgetId ?? "",
                   accountId: action.accountId,
                   description: action.description,
@@ -1524,11 +2055,30 @@ export function useAiChatScreen() {
             savedCount += 1;
           } else {
             const safeDate = parseTransactionDate(action.date, action.time);
+            const effectiveCategoryId =
+              (await exactRuleCategoryId({
+                description: action.description,
+                parsedCategoryId: action.categoryId,
+                parsedWalletId: action.accountId,
+              })) || action.categoryId;
+            learnFromUserCorrection({
+              merchant: action.description,
+              categoryId: effectiveCategoryId,
+              walletId: action.accountId,
+              categoryName: action.categoryName,
+            }).catch(() => {});
+            if (action.type === "expense" && effectiveCategoryId) {
+              recordCapturePattern({
+                categoryId: effectiveCategoryId,
+                amount: action.amount,
+                date: safeDate,
+              }).catch(() => {});
+            }
             await dispatch(
               addTransaction({
                 amount: String(action.amount),
                 type: action.type,
-                categoryId: action.categoryId || "",
+                categoryId: effectiveCategoryId || "",
                 budgetId: action.budgetId,
                 accountId: action.accountId,
                 description: action.description,
@@ -1929,6 +2479,19 @@ export function useAiChatScreen() {
     playbackDurationMs,
     sendMessage,
     handleRetryMessage,
+    attachedImage,
+    isPreparingImage,
+    showImageSourceModal,
+    setShowImageSourceModal,
+    editingMessageId,
+    messageMenuTarget,
+    handleOpenImagePicker,
+    handlePickChatImage,
+    handleRemoveAttachedImage,
+    handleCancelEditMessage,
+    handleOpenMessageMenu,
+    handleDismissMessageMenu,
+    handleSelectMessageMenuAction,
     handleToggleVoiceRecording,
     handleCancelVoiceRecording,
     toggleVoiceReplies,

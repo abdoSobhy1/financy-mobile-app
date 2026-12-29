@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   BackHandler,
   FlatList,
+  Image,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -36,6 +37,10 @@ import { VoiceEntryEditorModal } from "../../voice/components/VoiceEntryEditorMo
 import { AiChatBubble } from "../components/AiChatBubble";
 import { AiChatDrawer } from "../components/AiChatDrawer";
 import { AiMemoryModal } from "../components/AiMemoryModal";
+import {
+  AiImageSourceModal,
+  AiMessageMenuModal,
+} from "../components/AiMessageMenuModal";
 import { AiModelPickerModal } from "../components/AiModelPickerModal";
 import { AiVoicePickerModal } from "../components/AiVoicePickerModal";
 import { useAiChatScreen } from "../hooks/useAiChatScreen";
@@ -116,6 +121,19 @@ export const AiChatScreen: React.FC = () => {
     playbackDurationMs,
     sendMessage,
     handleRetryMessage,
+    attachedImage,
+    isPreparingImage,
+    showImageSourceModal,
+    setShowImageSourceModal,
+    editingMessageId,
+    messageMenuTarget,
+    handleOpenImagePicker,
+    handlePickChatImage,
+    handleRemoveAttachedImage,
+    handleCancelEditMessage,
+    handleOpenMessageMenu,
+    handleDismissMessageMenu,
+    handleSelectMessageMenuAction,
     handleToggleVoiceRecording,
     handleCancelVoiceRecording,
     toggleVoiceReplies,
@@ -306,7 +324,11 @@ export const AiChatScreen: React.FC = () => {
   }, [messages.length, lastMessageLen, isSending]);
 
   const isArabicReply = language === "ar";
-  const canSend = inputText.trim().length > 0 && !isSending && !isRecording;
+  const canSend =
+    (inputText.trim().length > 0 || Boolean(attachedImage)) &&
+    !isSending &&
+    !isRecording &&
+    !isPreparingImage;
 
   const drawerBackdropBg = isDark ? colors.background : colors.surfaceVariant;
   const ChatBackdropTarget = getNativeLiquidGlass() ? View : BlurTargetView;
@@ -602,6 +624,7 @@ export const AiChatScreen: React.FC = () => {
                 ]}
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
+                onScrollBeginDrag={handleDismissMessageMenu}
                 renderItem={({ item, index }) => {
                   const isLast = index === messages.length - 1;
                   const isPlayingThis = playingMessageId === item.id;
@@ -638,6 +661,7 @@ export const AiChatScreen: React.FC = () => {
                     onSeekVoice={handleSeekVoice}
                     onSkipVoice={handleSkipVoice}
                     onRetry={handleRetryMessage}
+                    onLongPress={handleOpenMessageMenu}
                     onEditProposalAction={handleEditProposedAction}
                     onConfirmProposal={handleConfirmProposedActions}
                     onCancelProposal={handleCancelProposedActions}
@@ -828,6 +852,118 @@ export const AiChatScreen: React.FC = () => {
               </View>
             ) : null}
 
+            {/* Editing Message Banner */}
+            {editingMessageId ? (
+              <View
+                style={[
+                  styles.editBannerStrip,
+                  {
+                    backgroundColor: colors.primaryContainer,
+                    borderTopColor: colors.primary,
+                  },
+                ]}
+              >
+                <View style={styles.editBannerLeft}>
+                  <Ionicons
+                    name="create-outline"
+                    size={16}
+                    color={colors.onPrimaryContainer}
+                  />
+                  <Text
+                    style={[
+                      styles.editBannerText,
+                      { color: colors.onPrimaryContainer },
+                    ]}
+                  >
+                    Editing message
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={handleCancelEditMessage}
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel editing message"
+                  style={styles.editBannerCancelBtn}
+                >
+                  <Ionicons
+                    name="close"
+                    size={18}
+                    color={colors.onPrimaryContainer}
+                  />
+                </TouchableOpacity>
+              </View>
+            ) : null}
+
+            {/* Attached Image Preview Strip (1 photo per message) */}
+            {attachedImage || isPreparingImage ? (
+              <View
+                style={[
+                  styles.imagePreviewStrip,
+                  {
+                    backgroundColor: isDark
+                      ? glass.modalSurface
+                      : colors.surface,
+                    borderTopColor: colors.outlineVariant,
+                  },
+                ]}
+              >
+                {isPreparingImage ? (
+                  <View style={styles.preparingImageRow}>
+                    <ActivityIndicator size="small" color={colors.primary} />
+                    <Text
+                      style={[
+                        styles.preparingImageText,
+                        { color: colors.onSurfaceVariant },
+                      ]}
+                    >
+                      Preparing image...
+                    </Text>
+                  </View>
+                ) : attachedImage ? (
+                  <View style={styles.attachedImageRow}>
+                    <Image
+                      source={{ uri: attachedImage.localUri }}
+                      style={styles.composerThumb}
+                      resizeMode="cover"
+                      accessibilityLabel="Selected photo preview"
+                    />
+                    <View style={styles.attachedImageMeta}>
+                      <Text
+                        style={[
+                          styles.attachedImageTitle,
+                          { color: colors.onSurface },
+                        ]}
+                      >
+                        Photo attached
+                      </Text>
+                      <Text
+                        style={[
+                          styles.attachedImageHint,
+                          { color: colors.onSurfaceVariant },
+                        ]}
+                      >
+                        One photo per message
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={handleRemoveAttachedImage}
+                      accessibilityRole="button"
+                      accessibilityLabel="Remove attached photo"
+                      style={[
+                        styles.removeImageBtn,
+                        { backgroundColor: colors.surfaceVariant },
+                      ]}
+                    >
+                      <Ionicons
+                        name="close"
+                        size={18}
+                        color={colors.onSurfaceVariant}
+                      />
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
             {/* Floating iOS 26 Liquid Glass Capsule Composer (Apple HIG Navigation/Control Layer) */}
             <View
               pointerEvents="box-none"
@@ -850,6 +986,37 @@ export const AiChatScreen: React.FC = () => {
                 style={styles.composerCapsule}
                 contentStyle={styles.inputWrap}
               >
+                <TouchableOpacity
+                  onPress={handleOpenImagePicker}
+                  disabled={isSending || isRecording || isPreparingImage}
+                  activeOpacity={0.8}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Attach photo"
+                  style={[
+                    styles.attachButton,
+                    {
+                      backgroundColor: attachedImage
+                        ? colors.primaryContainer
+                        : isDark
+                          ? "rgba(255, 255, 255, 0.12)"
+                          : "rgba(15, 23, 42, 0.07)",
+                      opacity:
+                        isSending || isRecording || isPreparingImage ? 0.5 : 1,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name="image-outline"
+                    size={19}
+                    color={
+                      attachedImage
+                        ? colors.onPrimaryContainer
+                        : glow.accentVibrant
+                    }
+                  />
+                </TouchableOpacity>
+
                 <TouchableOpacity
                   onPress={handleToggleVoiceRecording}
                   disabled={isSending}
@@ -884,7 +1051,11 @@ export const AiChatScreen: React.FC = () => {
                       : inputText
                   }
                   onChangeText={setInputText}
-                  placeholder="Ask about your finances..."
+                  placeholder={
+                    attachedImage
+                      ? "Add an optional caption..."
+                      : "Ask about your finances..."
+                  }
                   placeholderTextColor={colors.onSurfaceVariant}
                   multiline
                   maxLength={600}
@@ -1021,6 +1192,22 @@ export const AiChatScreen: React.FC = () => {
           onClose={() => setShowCreateCategoryModal(false)}
           onCreateCategory={handleQuickCreateCategory}
           type={proposalEditData.type}
+        />
+
+        <AiMessageMenuModal
+          visible={Boolean(messageMenuTarget)}
+          message={messageMenuTarget?.message ?? null}
+          anchor={messageMenuTarget?.anchor ?? null}
+          disabled={isSending}
+          onSelectAction={handleSelectMessageMenuAction}
+          onClose={handleDismissMessageMenu}
+        />
+
+        <AiImageSourceModal
+          visible={showImageSourceModal}
+          onSelectCamera={() => handlePickChatImage("camera")}
+          onSelectGallery={() => handlePickChatImage("gallery")}
+          onClose={() => setShowImageSourceModal(false)}
         />
       </View>
     </GestureDetector>
@@ -1292,6 +1479,79 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 19,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  attachButton: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  editBannerStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderTopWidth: 1,
+  },
+  editBannerLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  editBannerText: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  editBannerCancelBtn: {
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  imagePreviewStrip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  preparingImageRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    minHeight: 48,
+  },
+  preparingImageText: {
+    fontSize: 13,
+    fontWeight: "500",
+  },
+  attachedImageRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  composerThumb: {
+    width: 52,
+    height: 52,
+    borderRadius: 12,
+  },
+  attachedImageMeta: {
+    flex: 1,
+  },
+  attachedImageTitle: {
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  attachedImageHint: {
+    fontSize: 12,
+    marginTop: 1,
+  },
+  removeImageBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     alignItems: "center",
     justifyContent: "center",
   },

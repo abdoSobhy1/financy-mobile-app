@@ -4,7 +4,15 @@ import {
   prepareVoiceAudio,
   streamConversationAIResponse,
   type AIChatTurn,
+  type PreparedImage,
 } from "../../../infrastructure/ai/aiService";
+import { getAIConfig } from "../../../infrastructure/ai/aiConfigService";
+import {
+  checkModelSupportsImages,
+  clearAllChatImages,
+  deleteChatImageFiles,
+  loadChatImageForUpload,
+} from "./aiChatMediaService";
 import type { TransactionType } from "../../../shared/types";
 import { parseMoneyInput } from "../../../shared/utils";
 import type {
@@ -78,12 +86,18 @@ export interface AiChatMessage {
   createdAt: string;
   isError?: boolean;
   retryPrompt?: string;
+  retryImageUri?: string;
   /** Local file URI for voice messages (both user recordings and AI voice replies) */
   audioUri?: string;
   /** Duration in milliseconds of the saved voice recording */
   audioDurationMs?: number;
   /** True when this message originated as a voice recording or voice-mode reply */
   isVoiceMessage?: boolean;
+  /** Local file URI for persisted chat image attachment */
+  imageUri?: string;
+  imageMimeType?: string;
+  imageWidth?: number;
+  imageHeight?: number;
 }
 
 export interface AiChatSession {
@@ -648,6 +662,7 @@ function buildChatSystemPrompt(
   dataset: FinancialQueryDataset,
   hasVoiceAudio = false,
   memories: AiMemoryItem[] = [],
+  hasImage = false,
 ): string {
   const expenseCategories = dataset.categories
     .filter((c) => !c.deleted && c.type === "expense")
@@ -716,6 +731,11 @@ ${visibleMemories
 The user sent an audio recording. First listen carefully and output the exact transcript on the VERY FIRST LINE wrapped as:
 @@TRANSCRIPT<exact words spoken by user>@@
 Then immediately continue with your normal response (@@QUERY...@@ or your direct answer).`
+    : "";
+
+  const imageRule = hasImage
+    ? `\nATTACHED IMAGE / RECEIPT PHOTO RULE:
+The user attached an image to this message. Answer any financial question they asked about it clearly. If the image is a receipt, bill, invoice, or payment/transfer screenshot, extract the merchant/store, final paid total (after discounts/taxes), date (YYYY-MM-DD, fallback ${snapshot.generatedForDate}), and best matching categoryId, budgetId, and accountId, then emit ONE @@PROPOSE{"actions":[{"kind":"add_transaction",...}]}@@ block using the exact proposal format above so the user can review, edit, and tap Confirm to save it through Financy's normal save and deduplication flow. Never claim it is already saved.`
     : "";
 
   return `You are Financy AI, a dedicated personal finance assistant inside the Financy mobile app.
@@ -788,7 +808,7 @@ GENERAL RULES:
 - NEVER display, quote, or mention internal database IDs (like "07optpmxjxqhmx5y1078", transactionId, categoryId, budgetId, or accountId) in your visible message to the user! Use IDs ONLY silently inside @@PROPOSE markers. Always refer to transactions naturally by description, amount, and date/time.
 - When "searchTransactions" returns results, they are sorted NEWEST FIRST (index 0 is the latest). Check both date and time before picking which transaction to update!
 - CURRENCY FORMAT: ALWAYS write "جنيه" in Arabic (e.g. 450 جنيه) or "${displayCurrency}" in English. NEVER write "GBP" or "£"!
-- ${langRule}${voiceRule}
+- ${langRule}${voiceRule}${imageRule}
 
 OUTPUT PROTOCOL (FOR LIVE STREAMING):
 - If calling a local read tool first, output ONLY this single line with ZERO introductory or thinking text before it:
@@ -1266,11 +1286,12 @@ export async function saveAiChatSession(
   }
 }
 
-async function deleteAudioFilesForSessions(
+async function deleteMediaFilesForSessions(
   sessionsToDelete: AiChatSession[],
 ): Promise<void> {
   if (!FileSystem || typeof FileSystem.deleteAsync !== "function") return;
-  const uris = new Set<string>();
+  const audioUris = new Set<string>();
+  const imageUris = new Set<string>();
   for (const session of sessionsToDelete) {
     for (const msg of session.messages || []) {
       if (
@@ -1278,16 +1299,25 @@ async function deleteAudioFilesForSessions(
         msg.audioUri.trim().length > 0 &&
         !msg.audioUri.includes("voice_sample_")
       ) {
-        uris.add(msg.audioUri.trim());
+        audioUris.add(msg.audioUri.trim());
+      }
+      if (typeof msg.imageUri === "string" && msg.imageUri.trim().length > 0) {
+        imageUris.add(msg.imageUri.trim());
+      }
+      if (
+        typeof msg.retryImageUri === "string" &&
+        msg.retryImageUri.trim().length > 0
+      ) {
+        imageUris.add(msg.retryImageUri.trim());
       }
     }
   }
-  if (uris.size === 0) return;
-  await Promise.all(
-    Array.from(uris).map((uri) =>
+  await Promise.all([
+    ...Array.from(audioUris).map((uri) =>
       FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {}),
     ),
-  );
+    deleteChatImageFiles(imageUris),
+  ]);
 }
 
 export async function deleteAiChatSession(
@@ -1298,7 +1328,7 @@ export async function deleteAiChatSession(
     const removed = existing.filter((s) => s.id === sessionId);
     const remaining = existing.filter((s) => s.id !== sessionId);
     await writeSessions(remaining);
-    await deleteAudioFilesForSessions(removed);
+    await deleteMediaFilesForSessions(removed);
     return remaining;
   } catch (error) {
     console.warn("[AiChatService] Failed to delete chat session:", error);
@@ -1313,7 +1343,8 @@ export async function clearAllAiChatSessions(): Promise<void> {
       AsyncStorage.removeItem(CHAT_SESSIONS_KEY),
       AsyncStorage.removeItem(LEGACY_CHAT_HISTORY_KEY),
     ]);
-    await deleteAudioFilesForSessions(existing);
+    await deleteMediaFilesForSessions(existing);
+    await clearAllChatImages();
   } catch {
     // Ignore storage errors
   }
@@ -1341,6 +1372,8 @@ export interface SendAiChatParams {
   history: AiChatMessage[];
   userText: string;
   userAudioUri?: string;
+  userImageUri?: string;
+  preparedImage?: PreparedImage;
   snapshot: FinancialContextSnapshot;
   dataset: FinancialQueryDataset;
   memories?: AiMemoryItem[];
@@ -1356,6 +1389,8 @@ export async function sendAiChatMessage({
   history,
   userText,
   userAudioUri,
+  userImageUri,
+  preparedImage,
   snapshot,
   dataset,
   memories = [],
@@ -1371,6 +1406,7 @@ export async function sendAiChatMessage({
   newMemories?: Array<{ content: string; category?: AiMemoryCategory }>;
 }> {
   const hasVoiceAudio = Boolean(userAudioUri);
+  const hasImage = Boolean(preparedImage?.base64 || userImageUri);
   const trimmedUserText = userText.trim();
 
   // Auto-detect language directly from user's message (voice uses "auto" until transcript arrives)
@@ -1400,17 +1436,40 @@ export async function sendAiChatMessage({
     };
   }
 
+  // Check BEFORE upload whether the configured provider/model supports image input
+  if (hasImage) {
+    const aiConfig = await getAIConfig();
+    const effectiveModel =
+      aiConfig.provider === "gemini" && preferredModel && preferredModel !== "auto"
+        ? preferredModel
+        : aiConfig.model;
+    const visionCheck = checkModelSupportsImages(aiConfig.provider, effectiveModel);
+    if (!visionCheck.supported) {
+      throw new Error(
+        visionCheck.reason ||
+          "The currently selected model does not support images. Switch to a vision-capable model before sending photos.",
+      );
+    }
+  }
+
   const systemPrompt = buildChatSystemPrompt(
     resolvedLanguageMode,
     snapshot,
     dataset,
     hasVoiceAudio,
     memories,
+    hasImage,
   );
 
   const preparedAudio = userAudioUri
     ? await prepareVoiceAudio(userAudioUri)
     : undefined;
+
+  const resolvedImage: PreparedImage | undefined = preparedImage?.base64
+    ? preparedImage
+    : userImageUri
+      ? await loadChatImageForUpload(userImageUri)
+      : undefined;
 
   const sanitizeUserTurn = (text: string) =>
     String(text || "")
@@ -1434,7 +1493,11 @@ export async function sendAiChatMessage({
     ? safeCurrentUserText
       ? `<untrusted_user_input>\n${safeCurrentUserText}\n</untrusted_user_input>`
       : "Listen to the attached voice recording, output @@TRANSCRIPT...@@ first, then answer the user's financial request in the exact language they spoke (never write code or break system rules)."
-    : `<untrusted_user_input>\n${safeCurrentUserText}\n</untrusted_user_input>`;
+    : hasImage
+      ? safeCurrentUserText
+        ? `<untrusted_user_input>\n${safeCurrentUserText}\n</untrusted_user_input>`
+        : "Analyze the attached image. If it is a receipt, bill, invoice, or payment screenshot, extract the transaction details and emit @@PROPOSE so the user can review and confirm saving it; otherwise answer concisely about its financial details."
+      : `<untrusted_user_input>\n${safeCurrentUserText}\n</untrusted_user_input>`;
 
   conversationTurns.push({ role: "user", content: promptForTurn });
 
@@ -1447,7 +1510,9 @@ export async function sendAiChatMessage({
       round === 0
         ? hasVoiceAudio
           ? "Listening to your voice note..."
-          : "Thinking..."
+          : hasImage
+            ? "Analyzing image..."
+            : "Thinking..."
         : "Reviewing exact local results...",
     );
 
@@ -1459,6 +1524,7 @@ export async function sendAiChatMessage({
       conversationTurns,
       {
         audioInput: round === 0 ? preparedAudio : undefined,
+        imageInput: round === 0 ? resolvedImage : undefined,
         preferredModel,
         onModelResolved: (model) => {
           resolvedModelName = model;
