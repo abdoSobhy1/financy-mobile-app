@@ -1720,18 +1720,6 @@ export async function streamConversationAIResponse(
       });
     }
 
-    if (options?.imageInput?.base64) {
-      const lastTurn = geminiContents[geminiContents.length - 1];
-      if (lastTurn && lastTurn.role === "user") {
-        lastTurn.parts.push({
-          inlineData: {
-            mimeType: options.imageInput.mimeType,
-            data: options.imageInput.base64,
-          },
-        });
-      }
-    }
-
     // Attach raw user voice recording directly to the latest user turn!
     if (options.audioInput?.base64) {
       const lastTurn = geminiContents[geminiContents.length - 1];

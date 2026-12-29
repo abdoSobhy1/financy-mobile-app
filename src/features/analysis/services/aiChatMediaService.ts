@@ -80,17 +80,28 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return out;
 }
 
+export function isValidJpegMagic(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 4 &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  );
+}
+
 /**
  * Strips all JPEG EXIF / XMP / ICC / COM metadata segments (APP1..APP15, COM)
  * from raw JPEG bytes while keeping SOI, JFIF (APP0), quantization/Huffman tables,
  * SOF, and SOS entropy-coded scan data untouched.
  *
- * Guarantees GPS/location/camera EXIF can never survive even if a platform
- * image encoder copies metadata.
+ * Strictly asserts valid JPEG magic bytes (FF D8 FF) and refuses non-JPEG or
+ * corrupted input so unstripped original photos can never be uploaded.
  */
 export function stripJpegExifBytes(input: Uint8Array): Uint8Array {
-  if (input.length < 4 || input[0] !== 0xff || input[1] !== 0xd8) {
-    return input;
+  if (!isValidJpegMagic(input)) {
+    throw new Error(
+      "Image processing failed: invalid JPEG data. Photo was not uploaded.",
+    );
   }
 
   const chunks: Uint8Array[] = [input.subarray(0, 2)]; // SOI (FF D8)
@@ -151,6 +162,11 @@ export function stripJpegExifBytes(input: Uint8Array): Uint8Array {
   for (const c of chunks) {
     output.set(c, pos);
     pos += c.length;
+  }
+  if (!isValidJpegMagic(output)) {
+    throw new Error(
+      "Image processing failed: output is not a valid JPEG. Photo was not uploaded.",
+    );
   }
   return output;
 }
@@ -338,20 +354,26 @@ export async function prepareAndPersistChatImage(
 
   let rawBase64 = manipulated.base64 || "";
   if (!rawBase64) {
+    // Never fall back to reading sourceUri (the original unmanipulated photo with GPS EXIF)
+    if (!manipulated.uri || manipulated.uri === sourceUri) {
+      throw new Error(
+        "Image processing failed before metadata removal. Photo was not uploaded.",
+      );
+    }
     const readB64 =
       deps.readBase64File ??
       ((uri: string) =>
         FileSystem.readAsStringAsync(uri, {
           encoding: FileSystem.EncodingType.Base64,
         }));
-    rawBase64 = await readB64(manipulated.uri || sourceUri);
+    rawBase64 = await readB64(manipulated.uri);
   }
 
   if (!rawBase64) {
-    throw new Error("Could not read the selected image. Please try another photo.");
+    throw new Error("Could not read the processed image. Please try another photo.");
   }
 
-  // Strip any EXIF / GPS / XMP segments at the binary level
+  // Strip any EXIF / GPS / XMP segments at the binary level (asserts JPEG magic bytes)
   let cleaned = stripJpegExifFromBase64(rawBase64);
 
   // If still slightly above limit, retry once with tighter compression
@@ -362,9 +384,12 @@ export async function prepareAndPersistChatImage(
       { compress: 0.6, format: jpegFormat, base64: true },
     );
     const tighterB64 = tighter.base64 || "";
-    if (tighterB64) {
-      cleaned = stripJpegExifFromBase64(tighterB64);
+    if (!tighterB64) {
+      throw new Error(
+        "Image compression failed. Photo was not uploaded.",
+      );
     }
+    cleaned = stripJpegExifFromBase64(tighterB64);
   }
 
   if (cleaned.sizeBytes > maxBytes) {

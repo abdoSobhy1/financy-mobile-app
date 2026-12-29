@@ -12,18 +12,22 @@ import {
   clearAllChatImages,
   deleteChatImageFiles,
   getChatImagesDirectory,
+  loadChatImageForUpload,
   MAX_CHAT_IMAGE_BYTES,
   prepareAndPersistChatImage,
   stripJpegExifBytes,
 } from "../../src/features/analysis/services/aiChatMediaService";
 import {
   computeClampedMenuPosition,
+  executeGuardedEditSubmission,
   formatMessageForCopy,
   getMessageMenuActions,
   hasFollowingAiReplies,
   prepareConversationForEdit,
   resolveMessageRetryPlan,
+  resolveRegenerateFailureMessages,
 } from "../../src/features/analysis/model/chatMessageActions";
+import { streamConversationAIResponse } from "../../src/infrastructure/ai/aiService";
 import {
   clearAllAiChatSessions,
   deleteAiChatSession,
@@ -293,10 +297,14 @@ export async function runAiChatImagesAndMenuTests(): Promise<void> {
     assert.ok(!diskUtf8.includes("GPSLatitude"), "Persisted JPEG on disk must have zero GPS EXIF");
     assert.ok(!diskUtf8.includes("Exif"), "Persisted JPEG on disk must have zero EXIF header");
 
-    // Oversize compressed image must reject with clear English error
+    // Oversize compressed image must reject with clear English error (valid JPEG magic bytes)
     const hugeFakeBytes = new Uint8Array(MAX_CHAT_IMAGE_BYTES + 1024);
     hugeFakeBytes[0] = 0xff;
     hugeFakeBytes[1] = 0xd8;
+    hugeFakeBytes[2] = 0xff;
+    hugeFakeBytes[3] = 0xda;
+    hugeFakeBytes[hugeFakeBytes.length - 2] = 0xff;
+    hugeFakeBytes[hugeFakeBytes.length - 1] = 0xd9;
     const hugeB64 = bytesToBase64(hugeFakeBytes);
     await assert.rejects(
       () =>
@@ -417,6 +425,225 @@ export async function runAiChatImagesAndMenuTests(): Promise<void> {
     fs.writeFileSync(tempDraft, diskBytes);
     await deleteChatImageFiles([`file://${tempDraft.replace(/\\/g, "/")}`]);
     assert.equal(fs.existsSync(tempDraft), false);
+
+    // ── Regression Bug 1: streamConversationAIResponse attaches image ONCE as inlineData ──
+    {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const geminiGateway: any = require("../../src/infrastructure/ai/geminiGateway");
+      const origStreamHosted = geminiGateway.streamWithHostedGemini;
+      let capturedContents: any[] = [];
+      try {
+        geminiGateway.streamWithHostedGemini = async (
+          _models: string[],
+          contents: any[],
+          onChunk: (delta: string) => void,
+        ) => {
+          capturedContents = contents;
+          onChunk("Receipt looks good");
+          return { text: "Receipt looks good", model: "gemini-3.8-flash" };
+        };
+        await streamConversationAIResponse(
+          "System prompt",
+          [{ role: "user", content: "Check this receipt" }],
+          {
+            imageInput: { base64: persisted.base64, mimeType: "image/jpeg" },
+            onChunk: () => {},
+          },
+        );
+        const lastTurn = capturedContents[capturedContents.length - 1];
+        const imageParts = (lastTurn?.parts || []).filter(
+          (p: any) => p?.inlineData?.mimeType === "image/jpeg",
+        );
+        assert.equal(
+          imageParts.length,
+          1,
+          "Bug 1: streaming path must attach image exactly ONCE as inlineData",
+        );
+      } finally {
+        geminiGateway.streamWithHostedGemini = origStreamHosted;
+      }
+    }
+
+    // ── Regression Bug 2: edit-replace validates vision model BEFORE clearing state or deleting files ──
+    {
+      fs.mkdirSync(imgDirPath, { recursive: true });
+      const droppedImgPath = path.join(imgDirPath, "dropped_later.jpg");
+      fs.writeFileSync(droppedImgPath, diskBytes);
+      const droppedUri = `file://${droppedImgPath.replace(/\\/g, "/")}`;
+      const editConvo: AiChatMessage[] = [
+        { id: "eu1", role: "user", text: "First", imageUri: persisted.localUri, createdAt: "2026-12-29T10:00:00.000Z" },
+        { id: "ea1", role: "assistant", text: "First reply", createdAt: "2026-12-29T10:00:05.000Z" },
+        { id: "eu2", role: "user", text: "Second", imageUri: droppedUri, createdAt: "2026-12-29T10:01:00.000Z" },
+      ];
+      let cleared = false;
+      let sentCalled = false;
+      const failValidation = await executeGuardedEditSubmission({
+        messages: editConvo,
+        targetMessageId: "eu1",
+        mode: "replace",
+        textToSend: "Edited",
+        retainedImageUri: persisted.localUri,
+        validateBeforeSend: async () => {
+          const check = checkModelSupportsImages("groq", "llama-3.3-70b-versatile");
+          return { ok: check.supported, error: check.reason };
+        },
+        onClearDraft: () => {
+          cleared = true;
+        },
+        onSend: async () => {
+          sentCalled = true;
+          return true;
+        },
+        onDeleteFiles: async (imgs) => {
+          await deleteChatImageFiles(imgs);
+        },
+      });
+      assert.equal(failValidation.ok, false, "Bug 2: unsupported vision model must fail validation");
+      assert.equal(cleared, false, "Bug 2: composer/edit state must NOT be cleared on validation failure");
+      assert.equal(sentCalled, false, "Bug 2: send must NOT run on validation failure");
+      assert.equal(fs.existsSync(droppedImgPath), true, "Bug 2: files must NOT be deleted on validation failure");
+
+      // Send failure must also not delete dropped files
+      const failSend = await executeGuardedEditSubmission({
+        messages: editConvo,
+        targetMessageId: "eu1",
+        mode: "replace",
+        textToSend: "Edited",
+        retainedImageUri: persisted.localUri,
+        validateBeforeSend: async () => ({ ok: true }),
+        onClearDraft: () => {},
+        onSend: async () => false,
+        onDeleteFiles: async (imgs) => {
+          await deleteChatImageFiles(imgs);
+        },
+      });
+      assert.equal(failSend.ok, false);
+      assert.equal(fs.existsSync(droppedImgPath), true, "Bug 2: files must NOT be deleted when send fails");
+    }
+
+    // ── Regression Bug 3: regenerate keeps original AI reply intact when regeneration fails ──
+    {
+      const origAi: AiChatMessage = {
+        id: "ai_keep",
+        role: "assistant",
+        text: "Your original helpful financial answer.",
+        createdAt: "2026-12-29T10:00:05.000Z",
+      };
+      const regenErr: AiChatMessage = {
+        id: "ai_keep",
+        role: "assistant",
+        text: "No internet connection for AI chat.",
+        isError: true,
+        createdAt: "2026-12-29T10:01:00.000Z",
+      };
+      const outcome = resolveRegenerateFailureMessages(
+        [userMsg, { ...origAi, text: "Partial streamed..." }],
+        "ai_keep",
+        origAi,
+        regenErr,
+      );
+      assert.equal(outcome.preservedOriginal, true, "Bug 3: original non-error AI reply must survive failure");
+      assert.equal(outcome.messages[1].text, origAi.text);
+      assert.equal(outcome.messages[1].isError, undefined);
+    }
+
+    // ── Regression Bug 4: EXIF strip rejects non-JPEG & never falls back to original sourceUri with GPS ──
+    {
+      const fakePngWithGps = new Uint8Array(Buffer.from("\x89PNG\r\n\x1a\nGPSLatitude=30.0444N", "binary"));
+      assert.throws(
+        () => stripJpegExifBytes(fakePngWithGps),
+        /invalid JPEG/i,
+        "Bug 4: stripJpegExifBytes must reject non-JPEG bytes instead of returning them untouched",
+      );
+
+      let readSourceCalled = false;
+      await assert.rejects(
+        () =>
+          prepareAndPersistChatImage("file:///source/original_with_gps.jpg", {
+            baseDir: tmpBaseUri,
+            getFileInfo: async () => ({ exists: true, size: 1024 }),
+            getImageSize: async () => ({ width: 800, height: 600 }),
+            manipulateAsync: async () => ({
+              uri: "file:///source/original_with_gps.jpg",
+              width: 800,
+              height: 600,
+              base64: "",
+            }),
+            readBase64File: async () => {
+              readSourceCalled = true;
+              return exifBase64;
+            },
+          }),
+        /metadata removal/i,
+        "Bug 4: must error out instead of falling back to reading original sourceUri",
+      );
+      assert.equal(readSourceCalled, false, "Bug 4: original sourceUri must never be read when manipulation fails");
+
+      await assert.rejects(
+        () =>
+          loadChatImageForUpload("file:///corrupt.bin", {
+            readBase64File: async () => bytesToBase64(fakePngWithGps),
+          }),
+        /invalid JPEG/i,
+        "Bug 4: loadChatImageForUpload must assert JPEG magic bytes before upload",
+      );
+    }
+
+    // ── Regression Bug 5: user retry historyBeforeTurn (no dup), image-only retry strips placeholder, session switch clears draft ──
+    {
+      // 5a. Owner retry passes history strictly BEFORE the retried turn (question sent once, not twice)
+      const u2Retry = resolveMessageRetryPlan(convo, u2);
+      assert.ok(u2Retry);
+      assert.deepEqual(
+        u2Retry.historyBeforeTurn.map((m) => m.id),
+        ["u1", "a1"],
+        "Bug 5: owner retry historyBeforeTurn must exclude the retried message itself",
+      );
+
+      // 5b. Image-only retry must NOT send literal text "Photo attachment"
+      const imgOnlyUser: AiChatMessage = {
+        id: "u_img_only",
+        role: "user",
+        text: "Photo attachment",
+        imageUri: persisted.localUri,
+        createdAt: "2026-12-29T10:05:00.000Z",
+      };
+      const imgOnlyAi: AiChatMessage = {
+        id: "a_img_only",
+        role: "assistant",
+        text: "Parsed receipt",
+        createdAt: "2026-12-29T10:05:05.000Z",
+      };
+      const imgOnlyErr: AiChatMessage = {
+        id: "e_img_only",
+        role: "assistant",
+        text: "Network error",
+        isError: true,
+        retryPrompt: "Photo attachment",
+        retryImageUri: persisted.localUri,
+        createdAt: "2026-12-29T10:05:10.000Z",
+      };
+      const ownerImgRetry = resolveMessageRetryPlan([imgOnlyUser, imgOnlyAi], imgOnlyUser);
+      assert.equal(ownerImgRetry?.promptText, "", "Bug 5: owner image-only retry must not send literal 'Photo attachment'");
+      assert.equal(ownerImgRetry?.userImageUri, persisted.localUri);
+      const aiImgRetry = resolveMessageRetryPlan([imgOnlyUser, imgOnlyAi], imgOnlyAi);
+      assert.equal(aiImgRetry?.promptText, "", "Bug 5: AI regenerate on image-only turn must not send 'Photo attachment'");
+      const errImgRetry = resolveMessageRetryPlan([imgOnlyUser, imgOnlyErr], imgOnlyErr);
+      assert.equal(errImgRetry?.promptText, "", "Bug 5: error retry on image-only turn must not send 'Photo attachment'");
+
+      // 5c. Session switch clears edit/attachment state in useAiChatScreen
+      const hookSrc = fs.readFileSync(
+        path.resolve(__dirname, "../../src/features/analysis/hooks/useAiChatScreen.ts"),
+        "utf8",
+      );
+      for (const fnName of ["handleNewChat", "handleSelectSession", "handleDeleteSession", "handleClearAllSessions"]) {
+        const fnStart = hookSrc.indexOf(`const ${fnName} =`);
+        assert.ok(fnStart >= 0, `${fnName} must exist`);
+        const slice = hookSrc.slice(fnStart, fnStart + 500);
+        assert.ok(slice.includes("clearComposerDraftState()"), `Bug 5: ${fnName} must clear attachment/edit draft state`);
+      }
+    }
+
     await clearAllChatImages(tmpBaseUri);
   } finally {
     FileSystem.documentDirectory = prevDocDir;

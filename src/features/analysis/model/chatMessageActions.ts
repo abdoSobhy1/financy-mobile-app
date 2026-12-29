@@ -194,12 +194,22 @@ export interface ResolvedRetryPlan {
   historyBeforeTurn: AiChatMessage[];
 }
 
+function normalizeRetryPromptText(
+  rawText: string | undefined,
+  hasImage: boolean,
+): string {
+  const trimmed = (rawText || "").trim();
+  if (hasImage && trimmed === "Photo attachment") return "";
+  return trimmed;
+}
+
 /**
  * Resolves the exact payload & history for Retry on any message:
  * - Assistant (normal or error): regenerates that AI reply IN PLACE using the
  *   preceding user turn (including text, image, and audio) and the history prior
  *   to that user turn.
- * - Owner message: resends the exact same payload (text, image, and audio).
+ * - Owner message: resends the exact same payload (text, image, and audio) with
+ *   history prior to that turn so the question is sent once, not twice.
  */
 export function resolveMessageRetryPlan(
   messages: AiChatMessage[],
@@ -215,12 +225,13 @@ export function resolveMessageRetryPlan(
       userIdx -= 1;
     }
     const prevUser = userIdx >= 0 ? messages[userIdx] : null;
-    const promptText =
+    const userImageUri = targetMessage.retryImageUri || prevUser?.imageUri;
+    const userAudioUri = prevUser?.audioUri;
+    const rawPrompt =
       (targetMessage.isError ? targetMessage.retryPrompt?.trim() : "") ||
       prevUser?.text?.trim() ||
       "";
-    const userImageUri = targetMessage.retryImageUri || prevUser?.imageUri;
-    const userAudioUri = prevUser?.audioUri;
+    const promptText = normalizeRetryPromptText(rawPrompt, Boolean(userImageUri));
 
     if (!promptText && !userImageUri && !userAudioUri) return null;
 
@@ -237,9 +248,10 @@ export function resolveMessageRetryPlan(
   }
 
   // Owner message: resend the exact same payload (including image/audio)
-  const promptText = targetMessage.text.trim();
+  // with history prior to this turn so the question is never duplicated.
   const userImageUri = targetMessage.imageUri;
   const userAudioUri = targetMessage.audioUri;
+  const promptText = normalizeRetryPromptText(targetMessage.text, Boolean(userImageUri));
   if (!promptText && !userImageUri && !userAudioUri) return null;
 
   return {
@@ -249,8 +261,78 @@ export function resolveMessageRetryPlan(
     userImageUri,
     userAudioUri,
     userAudioDurationMs: targetMessage.audioDurationMs,
-    historyBeforeTurn: [...messages],
+    historyBeforeTurn: messages.slice(0, idx),
   };
+}
+
+/**
+ * Restores the original non-error assistant reply if an in-place regeneration fails,
+ * or replaces an error message with the updated error.
+ */
+export function resolveRegenerateFailureMessages(
+  messages: AiChatMessage[],
+  targetId: string,
+  originalAssistantMessage: AiChatMessage | null,
+  errorMessage: AiChatMessage,
+): { messages: AiChatMessage[]; preservedOriginal: boolean } {
+  if (originalAssistantMessage && !originalAssistantMessage.isError) {
+    return {
+      messages: messages.map((m) =>
+        m.id === targetId ? originalAssistantMessage : m,
+      ),
+      preservedOriginal: true,
+    };
+  }
+  return {
+    messages: messages.map((m) => (m.id === targetId ? errorMessage : m)),
+    preservedOriginal: false,
+  };
+}
+
+/**
+ * Runs edit-replace/append with upfront validation BEFORE clearing composer
+ * state or deleting dropped media files. On validation or send failure,
+ * nothing is deleted and on validation failure nothing is cleared.
+ */
+export async function executeGuardedEditSubmission(params: {
+  messages: AiChatMessage[];
+  targetMessageId: string;
+  mode: EditApplyMode;
+  textToSend: string;
+  retainedImageUri: string | null;
+  validateBeforeSend: () => Promise<{ ok: boolean; error?: string }>;
+  onClearDraft: () => void;
+  onSend: (baseMessages: AiChatMessage[]) => Promise<boolean>;
+  onDeleteFiles: (imageUris: string[], audioUris: string[]) => Promise<void>;
+}): Promise<{ ok: boolean; error?: string }> {
+  const validation = await params.validateBeforeSend();
+  if (!validation.ok) {
+    return { ok: false, error: validation.error };
+  }
+
+  const prepared = prepareConversationForEdit(
+    params.messages,
+    params.targetMessageId,
+    params.mode,
+    params.retainedImageUri,
+  );
+
+  params.onClearDraft();
+  const sentOk = await params.onSend(prepared.baseMessages);
+  if (!sentOk) {
+    return { ok: false };
+  }
+
+  if (
+    prepared.removedImageUris.length > 0 ||
+    prepared.removedAudioUris.length > 0
+  ) {
+    await params.onDeleteFiles(
+      prepared.removedImageUris,
+      prepared.removedAudioUris,
+    );
+  }
+  return { ok: true };
 }
 
 /**
