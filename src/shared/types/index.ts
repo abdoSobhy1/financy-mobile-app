@@ -174,6 +174,7 @@ export interface TransactionFormData {
   categoryId: string;
   budgetId?: string;
   accountId?: string;
+  toAccountId?: string;
   receiptUri?: string;
   description: string;
   date: Date;

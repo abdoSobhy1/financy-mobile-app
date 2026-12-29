@@ -243,7 +243,7 @@ async function finalizeCapturedTransaction(params: {
   timestampMs: number;
   wallets: WalletAccount[];
   categories?: Array<{ id: string; name: string; type?: string; deleted?: boolean }>;
-  budgets?: Record<string, any>;
+  budgets?: Record<string, Budget> | Budget[] | null;
   titlePrefix?: string;
 }): Promise<ParsedTransaction | null> {
   const {
@@ -322,9 +322,12 @@ async function finalizeCapturedTransaction(params: {
   // Pre-fill matching budget so the Pending review screen already has category,
   // wallet, and budget filled in before the user confirms or discards.
   if (parsed.type !== "transfer" && parsed.categoryId && !parsed.budgetId) {
-    const budgetList = budgets
-      ? Object.values(budgets)
-      : await db.budgets.getAllBudgets().catch(() => []);
+    const budgetList =
+      budgets != null
+        ? Array.isArray(budgets)
+          ? budgets
+          : Object.values(budgets)
+        : await db.budgets.getAllBudgets().catch(() => []);
     const matched = findMatchingBudgetForCategory(
       budgetList.filter((b: any) => b && !b.deleted),
       parsed.categoryId,
@@ -334,7 +337,10 @@ async function finalizeCapturedTransaction(params: {
 
   // Owner preference: ALL SMS & bank/InstaPay notifications route strictly to
   // Pending Review (pending_proposals) — never auto-saving directly to transactions.
-  // Keep reference-level and minute-bucket dedupe so re-deliveries never duplicate.
+  // Only send "pending-review" after a verified insert; if DB is not ready or
+  // insert fails, fall back to a prefilled manual AddTransaction notification so
+  // the capture is never silently lost.
+  let persistedToPending = false;
   try {
     if (DatabaseManager.getInstance().isReady() && parsed.amount && parsed.amount > 0) {
       const database = DatabaseManager.getInstance().getDatabase();
@@ -388,12 +394,13 @@ async function finalizeCapturedTransaction(params: {
         now: timestampMs,
       });
       parsed.proposalId = proposal.id;
+      persistedToPending = true;
     }
-  } catch {
-    // Non-fatal in mock environments without SQLite
+  } catch (err) {
+    console.warn("[SmsService] Pending insert failed; falling back to manual prefill notification:", err);
   }
 
-  // Strip raw SMS plaintext before persisting pending notification payload (Privacy Guardrail #3)
+  // Strip raw SMS plaintext before persisting notification payload (Privacy Guardrail #3)
   const sanitizedParsed: ParsedTransaction = { ...parsed, rawText: "" };
   const customNotifId = `${source === "sms" ? "sms" : "appnotif"}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   await storeSmsTransaction(customNotifId, sanitizedParsed);
@@ -404,11 +411,17 @@ async function finalizeCapturedTransaction(params: {
     content: {
       title: `${titlePrefix}${notifContent.title}`,
       body: notifContent.body,
-      data: {
-        type: "pending-review",
-        smsNotifId: customNotifId,
-        proposalId: parsed.proposalId || undefined,
-      },
+      data: persistedToPending
+        ? {
+            type: "pending-review",
+            smsNotifId: customNotifId,
+            proposalId: parsed.proposalId,
+          }
+        : {
+            type: "sms-transaction",
+            smsNotifId: customNotifId,
+            fallbackManualAdd: true,
+          },
       sound: true,
     },
     trigger: null,
@@ -501,6 +514,8 @@ export async function processIncomingSms(
     analyzedByAI: analysis.analyzedByAI,
     timestampMs: message.timestamp || Date.now(),
     wallets: wallets || [],
+    categories: categories || [],
+    budgets,
   });
 }
 
@@ -579,6 +594,8 @@ export async function processIncomingAppNotification(
     analyzedByAI: analysis.analyzedByAI,
     timestampMs: notif.timestamp || Date.now(),
     wallets: wallets || [],
+    categories: categories || [],
+    budgets,
     titlePrefix: senderLabel === "INSTAPAY" ? "InstaPay: " : "",
   });
 }

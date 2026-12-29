@@ -789,8 +789,17 @@ class NotificationService {
         if (result.ok && result.created.length > 0) {
           const first = result.created[0];
           const count = result.created.length;
-          const summaryBody =
-            count === 1
+          const [settings, hideBalancesRaw] = await Promise.all([
+            loadSmartNudgeSettings(),
+            AsyncStorage.getItem("dashboardHideBalances").catch(() => null),
+          ]);
+          const hideDetails =
+            settings.lockScreenDetail === "minimal" || hideBalancesRaw === "true";
+          const summaryBody = hideDetails
+            ? count === 1
+              ? "1 entry saved to Pending. Tap to review."
+              : `${count} entries saved to Pending. Tap to review.`
+            : count === 1
               ? `${first.amount} ${first.currency} (${first.description}) saved to Pending. Tap to review.`
               : `${count} entries saved to Pending. Tap to review and confirm.`;
           await Notifications.scheduleNotificationAsync({

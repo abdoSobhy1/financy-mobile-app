@@ -360,15 +360,18 @@ export function useAppBootstrap() {
         return;
       }
 
-      // Pending Review notification (from Notification Quick Reply, SMS, or Bank Notification)
-      if (data?.type === "pending-review" || data?.type === "sms-transaction") {
+      // Pending Review notification (from Notification Quick Reply, SMS, or Bank Notification).
+      // When fallbackManualAdd is true (DB wasn't ready / insert failed), skip straight to
+      // the prefilled manual AddTransaction screen so the capture is never lost.
+      if (
+        (data?.type === "pending-review" || data?.type === "sms-transaction") &&
+        !data?.fallbackManualAdd
+      ) {
         const requestNotifId = response.notification.request.identifier;
         const payloadNotifId =
           data?.smsNotifId && data.smsNotifId !== "pending"
             ? String(data.smsNotifId)
             : null;
-        if (payloadNotifId) await clearSmsTransaction(payloadNotifId).catch(() => {});
-        if (requestNotifId) await clearSmsTransaction(requestNotifId).catch(() => {});
 
         const { listPendingProposals } = require("../../features/transactions/services/learningRulesService");
         const { mapPendingProposalsToVerifyEntries } = require("../../features/transactions/services/pendingCaptureService");
@@ -377,6 +380,8 @@ export function useAppBootstrap() {
           db.budgets.getAllBudgets().catch(() => []),
         ]);
         if (proposals.length > 0) {
+          if (payloadNotifId) await clearSmsTransaction(payloadNotifId).catch(() => {});
+          if (requestNotifId) await clearSmsTransaction(requestNotifId).catch(() => {});
           const entries = mapPendingProposalsToVerifyEntries(proposals, allBudgets);
           navigateWhenReady(() => {
             (navigationRef as any).navigate("Main", {
@@ -393,7 +398,9 @@ export function useAppBootstrap() {
           return;
         }
 
-        if (data?.type !== "sms-transaction") return;
+        // Fallback: if pending inbox is empty but a stored sms-transaction payload exists,
+        // fall through to manual AddTransaction prefill below.
+        if (data?.type !== "sms-transaction" && !payloadNotifId) return;
       }
 
       // Auto-saved SMS / App notification actions ("Undo" or "Change Category")
@@ -422,7 +429,7 @@ export function useAppBootstrap() {
         return;
       }
 
-      if (data?.type !== "sms-transaction") return;
+      if (data?.type !== "sms-transaction" && data?.type !== "pending-review") return;
 
       const requestNotifId = response.notification.request.identifier;
       const payloadNotifId =

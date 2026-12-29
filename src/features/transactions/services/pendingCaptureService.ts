@@ -104,7 +104,7 @@ export async function enqueueNotificationQuickReplyToPending(
       db.categories.getAllCategories().catch(() => [] as Category[]),
       db.budgets.getAllBudgets().catch(() => [] as Budget[]),
       db.wallets.getAllWallets().catch(() => []),
-      db.transactions.getAllTransactions().catch(() => []),
+      db.transactions.getRecentTransactions(50, false).catch(() => []),
       db.settings.getSettings().catch(() => null),
     ]);
 
@@ -220,4 +220,98 @@ export function mapPendingProposalsToVerifyEntries(
       rawText: "",
     };
   });
+}
+
+export interface PendingConfirmPayload {
+  amount: string;
+  type: "income" | "expense" | "transfer";
+  description: string;
+  date: Date;
+  categoryId?: string;
+  budgetId?: string;
+  note: string;
+  merchant?: string;
+  sender?: string;
+  accountId?: string;
+  toAccountId?: string;
+  proposalId?: string;
+  reference?: string;
+}
+
+/**
+ * Builds the exact confirm payload for a pending/verified entry, preserving
+ * transfer semantics (source wallet debited, destination wallet credited,
+ * no category or budget so transfers never count in expenses/budgets).
+ */
+export function buildPendingConfirmPayload(params: {
+  entry: ParsedTransaction;
+  resolvedCategoryId?: string;
+  resolvedBudgetId?: string;
+  resolvedDescription: string;
+  safeDate: Date;
+  fallbackNote?: string;
+  formatAmount: (value?: number) => string;
+}): { ok: true; payload: PendingConfirmPayload } | { ok: false; error: string } {
+  const { entry, resolvedDescription, safeDate, fallbackNote = "", formatAmount } = params;
+  const txType: "income" | "expense" | "transfer" =
+    entry.type === "transfer"
+      ? "transfer"
+      : entry.type === "income"
+        ? "income"
+        : "expense";
+
+  if (txType === "transfer") {
+    const srcWallet = (entry.accountId || "").trim();
+    const dstWallet = (entry.toAccountId || "").trim();
+    if (!srcWallet || !dstWallet || srcWallet === dstWallet) {
+      return {
+        ok: false,
+        error: "Please choose distinct source and destination wallets for this transfer.",
+      };
+    }
+    return {
+      ok: true,
+      payload: {
+        amount: formatAmount(entry.amount),
+        type: "transfer",
+        description: resolvedDescription || "Transfer",
+        date: safeDate,
+        categoryId: undefined,
+        budgetId: undefined,
+        note: entry.note || fallbackNote,
+        merchant: entry.entityName || entry.description,
+        sender: entry.sender,
+        accountId: srcWallet,
+        toAccountId: dstWallet,
+        proposalId: entry.proposalId,
+        reference: entry.reference,
+      },
+    };
+  }
+
+  if (!params.resolvedCategoryId) {
+    return {
+      ok: false,
+      error: "Please select or create a category before saving.",
+    };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      amount: formatAmount(entry.amount),
+      type: txType,
+      description:
+        resolvedDescription || (txType === "income" ? "Income" : "Expense"),
+      date: safeDate,
+      categoryId: params.resolvedCategoryId,
+      budgetId: txType === "expense" ? params.resolvedBudgetId : undefined,
+      note: entry.note || fallbackNote,
+      merchant: entry.entityName || entry.description,
+      sender: entry.sender,
+      accountId: entry.accountId,
+      proposalId: entry.proposalId,
+      reference: entry.reference,
+    },
+  };
 }

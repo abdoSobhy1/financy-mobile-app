@@ -10,18 +10,26 @@ import {
 } from "../../src/infrastructure/database";
 import { db } from "../../src/infrastructure/database/repositories";
 import {
+  buildPendingConfirmPayload,
   enqueueNotificationQuickReplyToPending,
   mapPendingProposalsToVerifyEntries,
 } from "../../src/features/transactions/services/pendingCaptureService";
 import {
+  enqueuePendingProposal,
   listPendingProposals,
   resolvePendingProposal,
 } from "../../src/features/transactions/services/learningRulesService";
+import { saveSmartNudgeSettings, DEFAULT_SMART_NUDGE_SETTINGS } from "../../src/infrastructure/notifications/nudgeEngine";
 import NotificationService, {
   NUDGE_ACTION_QUICK_REPLY,
   SMART_NUDGE_CATEGORY_ID,
 } from "../../src/infrastructure/notifications/notificationService";
-import { processIncomingSms } from "../../src/features/sms/services/smsService";
+import {
+  processIncomingAppNotification,
+  processIncomingSms,
+  retrieveSmsTransaction,
+} from "../../src/features/sms/services/smsService";
+import { formatMoneyInput, parseMoneyInput } from "../../src/shared/utils";
 
 function wrapNodeSqlite(raw: DatabaseSync): SqliteLikeDatabase {
   const flatten = (params: any[]) =>
@@ -191,6 +199,279 @@ export async function runPendingInboxAndQuickReplyTests(): Promise<void> {
     await resolvePendingProposal(transportVerify.proposalId!, "dismissed");
     const remainingPending = await listPendingProposals();
     assert.equal(remainingPending.length, 3, "Dismissed pending item no longer appears");
+
+    // ── Regression Bug 1 (BLOCKER): ATM withdrawal / transfer confirms as transfer, debits source, credits dest, 0 expenses/budgets ──
+    {
+      const atmProposal = await enqueuePendingProposal({
+        source: "sms",
+        parsed: {
+          amount: 500,
+          type: "transfer",
+          description: "ATM Cash Withdrawal",
+          accountId: "w_cib",
+          toAccountId: "default_cash",
+          sender: "CIB",
+          reference: "ATM_500_REF",
+          date: now,
+          confidence: 0.9,
+          rawText: "",
+        },
+        now: now.getTime(),
+      });
+      const mappedAtm = mapPendingProposalsToVerifyEntries([atmProposal], [budgetTransport]);
+      assert.equal(mappedAtm[0].type, "transfer");
+      assert.equal(mappedAtm[0].accountId, "w_cib");
+      assert.equal(mappedAtm[0].toAccountId, "default_cash");
+
+      const built = buildPendingConfirmPayload({
+        entry: { ...mappedAtm[0], date: now },
+        resolvedCategoryId: undefined,
+        resolvedBudgetId: undefined,
+        resolvedDescription: mappedAtm[0].description || "ATM Cash Withdrawal",
+        safeDate: now,
+        formatAmount: formatMoneyInput,
+      });
+      assert.equal(built.ok, true, "Bug 1: transfer confirm payload must succeed without a category");
+      if (built.ok) {
+        assert.equal(built.payload.type, "transfer");
+        assert.equal(built.payload.accountId, "w_cib");
+        assert.equal(built.payload.toAccountId, "default_cash");
+        assert.equal(built.payload.categoryId, undefined);
+        assert.equal(built.payload.budgetId, undefined);
+
+        await db.transactions.createTransaction({
+          amount: parseMoneyInput(built.payload.amount),
+          type: built.payload.type,
+          categoryId: built.payload.categoryId,
+          budgetId: built.payload.budgetId,
+          accountId: built.payload.accountId || "default_cash",
+          toAccountId: built.payload.toAccountId,
+          description: built.payload.description,
+          date: built.payload.date.toISOString(),
+          note: built.payload.note,
+          updatedAt: now.getTime(),
+        });
+      }
+      await resolvePendingProposal(atmProposal.id, "approved");
+
+      const walletsAfter = await db.wallets.getAllWallets();
+      const dash = await db.transactions.getDashboardAggregates({
+        startIso: new Date(now.getTime() - 86400000).toISOString(),
+        endIso: new Date(now.getTime() + 86400000).toISOString(),
+        prevStartIso: new Date(now.getTime() - 172800000).toISOString(),
+        prevEndIso: new Date(now.getTime() - 86400000).toISOString(),
+        todayStartIso: new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString(),
+        todayEndIso: new Date(now.getTime() + 86400000).toISOString(),
+        wallets: walletsAfter,
+        budgets: [{ id: budgetTransport.id, categoryId: budgetTransport.categoryId, deleted: false }],
+      });
+      assert.equal(dash.walletBalances["w_cib"], 4500, "Bug 1: source wallet debited by 500");
+      assert.equal(dash.walletBalances["default_cash"], 1500, "Bug 1: destination cash wallet credited by 500");
+      assert.equal(dash.totalExpenses, 0, "Bug 1: transfer must never count in totalExpenses");
+      assert.equal(dash.todayExpenses, 0, "Bug 1: transfer must never count in todayExpenses");
+      assert.equal(dash.budgetedExpenses, 0, "Bug 1: transfer must never count in budgetedExpenses");
+    }
+
+    // ── Regression Bug 2: DB not ready / pending insert failure falls back to manual AddTransaction prefill notification ──
+    {
+      scheduledNotifs.length = 0;
+      const origInit = dbManager.init.bind(dbManager);
+      (dbManager as any).isInitialized = false;
+      (dbManager as any).init = async () => {
+        throw new Error("SIMULATED_DB_NOT_READY");
+      };
+      try {
+        const fallbackRes = await processIncomingSms(
+          {
+            originatingAddress: "CIB",
+            body: "Paid 140.00 EGP at UBER on 29/12/26 Ref REF_DB_DOWN",
+            timestamp: now.getTime() + 5000,
+          },
+          {
+            categories: [{ id: catTransport.id, name: "Transport" }],
+            wallets: [
+              { id: "default_cash", name: "Cash", type: "cash" } as any,
+              { id: "w_cib", name: "CIB", type: "bank" } as any,
+            ],
+            budgets: { [budgetTransport.id]: budgetTransport },
+          },
+        );
+        assert.equal(fallbackRes?.proposalId, undefined, "Bug 2: no proposalId when DB not ready");
+        const lastNotif = scheduledNotifs[scheduledNotifs.length - 1];
+        assert.equal(
+          lastNotif?.content?.data?.type,
+          "sms-transaction",
+          "Bug 2: must NOT send pending-review notification when DB is not ready",
+        );
+        assert.equal(lastNotif?.content?.data?.fallbackManualAdd, true, "Bug 2: marks fallbackManualAdd");
+        const storedForManual = await retrieveSmsTransaction(lastNotif?.content?.data?.smsNotifId);
+        assert.ok(storedForManual, "Bug 2: parsed transaction stored for manual AddTransaction prefill");
+        assert.equal(storedForManual?.amount, 140);
+      } finally {
+        (dbManager as any).init = origInit;
+        (dbManager as any).isInitialized = true;
+      }
+
+      // Also verify when DB is ready but pending_proposals INSERT fails
+      scheduledNotifs.length = 0;
+      const rawDb = dbManager.getDatabase();
+      const origRunAsync = rawDb.runAsync.bind(rawDb);
+      (rawDb as any).runAsync = async (sql: string, ...args: any[]) => {
+        if (/INSERT\s+INTO\s+pending_proposals/i.test(sql)) {
+          throw new Error("SIMULATED_INSERT_FAILURE");
+        }
+        return origRunAsync(sql, ...args);
+      };
+      try {
+        const insertFailRes = await processIncomingSms(
+          {
+            originatingAddress: "CIB",
+            body: "Paid 145.00 EGP at UBER on 29/12/26 Ref REF_INSERT_FAIL",
+            timestamp: now.getTime() + 9000,
+          },
+          {
+            categories: [{ id: catTransport.id, name: "Transport" }],
+            wallets: [
+              { id: "default_cash", name: "Cash", type: "cash" } as any,
+              { id: "w_cib", name: "CIB", type: "bank" } as any,
+            ],
+            budgets: { [budgetTransport.id]: budgetTransport },
+          },
+        );
+        assert.equal(insertFailRes?.proposalId, undefined, "Bug 2: no proposalId when pending insert fails");
+        const failNotif = scheduledNotifs[scheduledNotifs.length - 1];
+        assert.equal(
+          failNotif?.content?.data?.type,
+          "sms-transaction",
+          "Bug 2: falls back to sms-transaction manual prefill when pending insert fails",
+        );
+        assert.equal(failNotif?.content?.data?.fallbackManualAdd, true);
+        const storedFail = await retrieveSmsTransaction(failNotif?.content?.data?.smsNotifId);
+        assert.equal(storedFail?.amount, 145);
+      } finally {
+        (rawDb as any).runAsync = origRunAsync;
+      }
+    }
+
+    // ── Regression Bug 3: Direct-reply handler uses bounded getRecentTransactions, NEVER getAllTransactions ──
+    {
+      const origGetAll = db.transactions.getAllTransactions;
+      const origGetRecent = db.transactions.getRecentTransactions;
+      let recentLimitUsed: number | undefined;
+      try {
+        (db.transactions as any).getAllTransactions = async () => {
+          throw new Error("FULL_TABLE_LOAD_FORBIDDEN");
+        };
+        (db.transactions as any).getRecentTransactions = async (limit?: number, includeSecret?: boolean) => {
+          recentLimitUsed = limit;
+          return origGetRecent.call(db.transactions, limit, includeSecret);
+        };
+        const boundedRes = await enqueueNotificationQuickReplyToPending("مواصلات 45", now);
+        assert.equal(boundedRes.ok, true, "Bug 3: direct reply must succeed without getAllTransactions");
+        assert.ok(
+          typeof recentLimitUsed === "number" && recentLimitUsed > 0 && recentLimitUsed <= 50,
+          `Bug 3: expected bounded recent limit <= 50, got ${recentLimitUsed}`,
+        );
+      } finally {
+        (db.transactions as any).getAllTransactions = origGetAll;
+        (db.transactions as any).getRecentTransactions = origGetRecent;
+      }
+    }
+
+    // ── Regression Bug 4: Reply confirmation notification respects lock-screen / hide-balances privacy ──
+    {
+      // Default lockScreenDetail is "minimal" -> amount & description hidden
+      scheduledNotifs.length = 0;
+      await saveSmartNudgeSettings({ ...DEFAULT_SMART_NUDGE_SETTINGS, lockScreenDetail: "minimal" });
+      await AsyncStorage.setItem("dashboardHideBalances", "false");
+      await notifService.handleNudgeResponse(
+        NUDGE_ACTION_QUICK_REPLY,
+        { nudgeId: "priv_1", intent: "cash_capture" },
+        now,
+        "مواصلات 73",
+      );
+      const minimalBody = String(scheduledNotifs[scheduledNotifs.length - 1]?.content?.body || "");
+      assert.ok(!minimalBody.includes("73"), `Bug 4: minimal lock-screen must hide amount, got: ${minimalBody}`);
+      assert.ok(!minimalBody.includes("مواصلات"), `Bug 4: minimal lock-screen must hide description, got: ${minimalBody}`);
+
+      // Full lock-screen + hideBalances=true -> still hidden
+      scheduledNotifs.length = 0;
+      await saveSmartNudgeSettings({ ...DEFAULT_SMART_NUDGE_SETTINGS, lockScreenDetail: "full" });
+      await AsyncStorage.setItem("dashboardHideBalances", "true");
+      await notifService.handleNudgeResponse(
+        NUDGE_ACTION_QUICK_REPLY,
+        { nudgeId: "priv_2", intent: "cash_capture" },
+        now,
+        "مواصلات 74",
+      );
+      const hiddenBalBody = String(scheduledNotifs[scheduledNotifs.length - 1]?.content?.body || "");
+      assert.ok(!hiddenBalBody.includes("74"), `Bug 4: hideBalances=true must hide amount, got: ${hiddenBalBody}`);
+
+      // Full lock-screen + hideBalances=false -> shows details
+      scheduledNotifs.length = 0;
+      await AsyncStorage.setItem("dashboardHideBalances", "false");
+      await notifService.handleNudgeResponse(
+        NUDGE_ACTION_QUICK_REPLY,
+        { nudgeId: "priv_3", intent: "cash_capture" },
+        now,
+        "مواصلات 75",
+      );
+      const fullBody = String(scheduledNotifs[scheduledNotifs.length - 1]?.content?.body || "");
+      assert.ok(fullBody.includes("75"), `Bug 4: full detail mode should show amount, got: ${fullBody}`);
+    }
+
+    // ── Regression Bug 5: Passed categories/budgets options forwarded to finalizeCapturedTransaction without DB re-read ──
+    {
+      const origGetCats = db.categories.getAllCategories;
+      const origGetBudgets = db.budgets.getAllBudgets;
+      try {
+        (db.categories as any).getAllCategories = async () => {
+          throw new Error("UNEXPECTED_CATEGORY_DB_REREAD");
+        };
+        (db.budgets as any).getAllBudgets = async () => {
+          throw new Error("UNEXPECTED_BUDGET_DB_REREAD");
+        };
+
+        const opts = {
+          categories: [
+            { id: catTransport.id, name: "Transport" },
+            { id: catFood.id, name: "Food" },
+          ],
+          wallets: [
+            { id: "default_cash", name: "Cash", type: "cash" } as any,
+            { id: "w_cib", name: "CIB", type: "bank" } as any,
+          ],
+          budgets: [budgetTransport],
+        };
+
+        const smsFwd = await processIncomingSms(
+          {
+            originatingAddress: "CIB",
+            body: "Paid 92.00 EGP at UBER on 29/12/26 Ref REF_FWD_SMS",
+            timestamp: now.getTime() + 10000,
+          },
+          opts,
+        );
+        assert.equal(smsFwd?.categoryId, catTransport.id, "Bug 5: SMS finalize uses forwarded categories");
+        assert.equal(smsFwd?.budgetId, budgetTransport.id, "Bug 5: SMS finalize uses forwarded budgets");
+
+        const appFwd = await processIncomingAppNotification(
+          {
+            packageName: "com.egyptianbanks.instapay",
+            appLabel: "INSTAPAY",
+            title: "InstaPay",
+            body: "InstaPay — You have sent 64.00 EGP to UBER via InstaPay",
+            timestamp: now.getTime() + 20000,
+          },
+          opts,
+        );
+        assert.equal(appFwd?.categoryId, catTransport.id, "Bug 5: App notif finalize uses forwarded categories");
+        assert.equal(appFwd?.budgetId, budgetTransport.id, "Bug 5: App notif finalize uses forwarded budgets");
+      } finally {
+        (db.categories as any).getAllCategories = origGetCats;
+        (db.budgets as any).getAllBudgets = origGetBudgets;
+      }
+    }
 
     console.log("pendingInboxAndQuickReply tests passed");
   } finally {

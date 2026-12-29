@@ -19,6 +19,10 @@ import {
   resolvePendingProposal,
   resolveWithLearnedRules,
 } from "../../transactions/services/learningRulesService";
+import {
+  buildPendingConfirmPayload,
+  type PendingConfirmPayload,
+} from "../../transactions/services/pendingCaptureService";
 import { findMatchingBudgetForCategory } from "../../budgets/utils/budgetMatching";
 import { walletService } from "../../wallets/services/walletService";
 import type { WalletAccount } from "../../../shared/types";
@@ -269,69 +273,69 @@ export function useVoiceVerifyScreen() {
       return;
     }
 
-    const preparedPayloads: Array<{
-      amount: string;
-      type: "income" | "expense";
-      description: string;
-      date: Date;
-      categoryId: string;
-      budgetId?: string;
-      note: string;
-      merchant?: string;
-      sender?: string;
-      accountId?: string;
-      proposalId?: string;
-      reference?: string;
-    }> = [];
+    const preparedPayloads: PendingConfirmPayload[] = [];
     const now = new Date();
 
     for (let i = 0; i < parsedTransactions.length; i += 1) {
       const t = parsedTransactions[i];
-      const txType: "income" | "expense" = t.type === "income" ? "income" : "expense";
-      const resolvedCategoryId = resolveValidCategoryId(t.categoryId, txType);
-      if (!resolvedCategoryId) {
-        showError("Please select or create a category before saving.");
-        handleEdit(i);
-        return;
-      }
-      const resolvedDesc =
-        resolveDescription(t.description, resolvedCategoryId) ||
-        (txType === "income" ? "Income" : "Expense");
+      const isTransfer = t.type === "transfer";
+      const nonTransferType: "income" | "expense" =
+        t.type === "income" ? "income" : "expense";
+      const resolvedCategoryId = isTransfer
+        ? undefined
+        : resolveValidCategoryId(t.categoryId, nonTransferType);
+      const resolvedDesc = resolveDescription(t.description, resolvedCategoryId);
       const safeDate = parseTransactionDate(
         source === "ocr" ? now : (t.date || summary?.date || now),
         undefined,
         now,
       );
       const autoBudget =
-        txType === "expense" && !t.budgetId
+        !isTransfer && nonTransferType === "expense" && !t.budgetId && resolvedCategoryId
           ? findMatchingBudgetForCategory(
               budgets.filter((b) => b && !b.deleted),
               resolvedCategoryId,
             )?.id
           : undefined;
-      preparedPayloads.push({
-        amount: formatMoneyInput(t.amount),
-        type: txType,
-        description: resolvedDesc,
-        date: safeDate,
-        categoryId: resolvedCategoryId,
-        budgetId: resolveValidBudgetId(t.budgetId || autoBudget, txType),
-        note: t.note || (summary?.merchant ? `From: ${summary.merchant}` : ""),
-        merchant: t.entityName || t.description,
-        sender: t.sender,
-        accountId: t.accountId,
-        proposalId: t.proposalId,
-        reference: t.reference,
+      const built = buildPendingConfirmPayload({
+        entry: t,
+        resolvedCategoryId,
+        resolvedBudgetId: isTransfer
+          ? undefined
+          : resolveValidBudgetId(t.budgetId || autoBudget, nonTransferType),
+        resolvedDescription: resolvedDesc,
+        safeDate,
+        fallbackNote: summary?.merchant ? `From: ${summary.merchant}` : "",
+        formatAmount: formatMoneyInput,
       });
+      if (!built.ok) {
+        showError(built.error);
+        if (!isTransfer) handleEdit(i);
+        return;
+      }
+      preparedPayloads.push(built.payload);
     }
 
     setIsSaving(true);
     let savedCount = 0;
     try {
       for (const payload of preparedPayloads) {
-        const { merchant, sender, accountId, proposalId, reference, ...txPayload } = payload;
+        const {
+          merchant,
+          sender,
+          accountId,
+          toAccountId,
+          proposalId,
+          reference,
+          ...txPayload
+        } = payload;
         const createdTx: any = await dispatch(
-          addTransaction({ ...txPayload, ...(accountId ? { accountId } : {}) } as any),
+          addTransaction({
+            ...txPayload,
+            categoryId: txPayload.categoryId || "",
+            ...(accountId ? { accountId } : {}),
+            ...(toAccountId ? { toAccountId } : {}),
+          } as any),
         ).unwrap();
         savedCount += 1;
         if (proposalId) {
@@ -349,24 +353,31 @@ export function useVoiceVerifyScreen() {
             proposalId,
           }).catch(() => {});
         }
-        // Learn from the user's confirmation, threading the real
-        // sender/account instead of assuming cash. Category-name
-        // descriptions are skipped inside learnFromUserCorrection.
-        learnFromUserCorrection({
-          merchant: merchant || payload.description,
-          sender,
-          categoryId: payload.categoryId,
-          walletId: accountId,
-          categoryName: categoriesMap[payload.categoryId]?.name,
-          source: "learned",
-        }).catch(() => {});
-        const amt = parseMoneyInput(payload.amount);
-        if (payload.type === "expense" && amt > 0) {
-          recordCapturePattern({
+        if (payload.type === "transfer") {
+          if (sender && accountId) {
+            learnFromUserCorrection({
+              sender,
+              walletId: accountId,
+              source: "learned",
+            }).catch(() => {});
+          }
+        } else if (payload.categoryId) {
+          learnFromUserCorrection({
+            merchant: merchant || payload.description,
+            sender,
             categoryId: payload.categoryId,
-            amount: amt,
-            date: payload.date,
+            walletId: accountId,
+            categoryName: categoriesMap[payload.categoryId]?.name,
+            source: "learned",
           }).catch(() => {});
+          const amt = parseMoneyInput(payload.amount);
+          if (payload.type === "expense" && amt > 0) {
+            recordCapturePattern({
+              categoryId: payload.categoryId,
+              amount: amt,
+              date: payload.date,
+            }).catch(() => {});
+          }
         }
       }
       showSuccess(`Saved ${savedCount} transaction${savedCount !== 1 ? "s" : ""}`);

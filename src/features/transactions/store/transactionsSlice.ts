@@ -193,12 +193,14 @@ export const fetchDashboardAggregates = createAsyncThunk<
 export const addTransaction = createAsyncThunk(
   "transactions/addTransaction",
   async (transactionData: TransactionFormData, { getState }) => {
+    const isTransfer = transactionData.type === "transfer";
     const transaction: Omit<Transaction, "id" | "createdAt"> = {
       amount: parseMoneyInput(transactionData.amount),
       type: transactionData.type,
-      categoryId: transactionData.categoryId,
-      budgetId: transactionData.budgetId || undefined,
+      categoryId: isTransfer ? undefined : transactionData.categoryId || undefined,
+      budgetId: isTransfer ? undefined : transactionData.budgetId || undefined,
       accountId: transactionData.accountId || "default_cash",
+      toAccountId: isTransfer ? transactionData.toAccountId : undefined,
       receiptUri: transactionData.receiptUri,
       description: transactionData.description,
       date: transactionData.date.toISOString(),
@@ -206,7 +208,9 @@ export const addTransaction = createAsyncThunk(
       updatedAt: Date.now(),
     };
     const created = await db.transactions.createTransaction(transaction);
-    await checkAndTriggerBudgetAlert(created, getState());
+    if (!isTransfer) {
+      await checkAndTriggerBudgetAlert(created, getState());
+    }
     return created;
   },
 );
