@@ -1191,7 +1191,7 @@ export const AiChatScreen: React.FC = () => {
           visible={showCreateCategoryModal}
           onClose={() => setShowCreateCategoryModal(false)}
           onCreateCategory={handleQuickCreateCategory}
-          type={proposalEditData.type}
+          type={proposalEditData.type === "income" ? "income" : "expense"}
         />
 
         <AiMessageMenuModal

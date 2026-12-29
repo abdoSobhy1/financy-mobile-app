@@ -624,6 +624,7 @@ export function AiChatBubble({
 
                   const canEditRow =
                     isPending &&
+                    !disabled &&
                     act.type !== "transfer" &&
                     act.kind !== "delete_transaction" &&
                     Boolean(onEditProposalAction);
@@ -679,6 +680,7 @@ export function AiChatBubble({
                     >
                       {isPending && message.proposedActions!.length > 1 ? (
                         <TouchableOpacity
+                          disabled={disabled || isConfirmingProposal}
                           onPress={() => toggleActionSelection(act.id)}
                           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                         >
@@ -775,13 +777,14 @@ export function AiChatBubble({
                 <View style={styles.proposalButtonsRow}>
                   <TouchableOpacity
                     onPress={() => onCancelProposal(message.id)}
-                    disabled={isConfirmingProposal}
+                    disabled={disabled || isConfirmingProposal}
                     activeOpacity={0.78}
                     style={[
                       styles.proposalCancelBtn,
                       {
                         borderColor: colors.outlineVariant,
                         backgroundColor: colors.surface,
+                        opacity: disabled || isConfirmingProposal ? 0.55 : 1,
                       },
                     ]}
                   >
@@ -800,7 +803,7 @@ export function AiChatBubble({
                       onConfirmProposal(message.id, selectedActionIds)
                     }
                     disabled={
-                      isConfirmingProposal || selectedActionIds.length === 0
+                      disabled || isConfirmingProposal || selectedActionIds.length === 0
                     }
                     activeOpacity={0.82}
                     style={[
@@ -808,7 +811,7 @@ export function AiChatBubble({
                       {
                         backgroundColor: colors.primary,
                         opacity:
-                          isConfirmingProposal || selectedActionIds.length === 0
+                          disabled || isConfirmingProposal || selectedActionIds.length === 0
                             ? 0.55
                             : 1,
                       },

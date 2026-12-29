@@ -9,9 +9,10 @@ export interface VoiceEntryEditData {
   amount: string;
   description: string;
   categoryId: string;
-  type: "income" | "expense";
+  type: "income" | "expense" | "transfer";
   budgetId?: string;
   accountId?: string;
+  toAccountId?: string;
 }
 
 interface VoiceEntryEditorModalProps<T extends VoiceEntryEditData = VoiceEntryEditData> {
@@ -97,90 +98,106 @@ export function VoiceEntryEditorModal<T extends VoiceEntryEditData = VoiceEntryE
       <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
         Transaction Type
       </Text>
-      <FilterChips
-        variant="segmented"
-        options={["Expense", "Income"]}
-        selected={editData.type === "income" ? "Income" : "Expense"}
-        onSelect={(val) =>
-          setEditData((prev) => ({
-            ...prev,
-            type: val === "Income" ? "income" : "expense",
-            categoryId: "",
-            budgetId: undefined,
-          }))
-        }
-        style={{ marginBottom: 18 }}
-      />
-
-      <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
-        Category
-      </Text>
-      <ScrollView
-        horizontal
-        nestedScrollEnabled
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ gap: 8, paddingBottom: 6 }}
-        style={{ marginBottom: 14 }}>
-        {categoryIds.map((id) => {
-          const c = categoriesMap[id];
-          if (!c || c.deleted || c.type !== editData.type) return null;
-          const isSelected = editData.categoryId === id;
-          const resolved = resolveCategoryColor(c.color, isDark);
-          return (
-            <GlassChip
-              key={id}
-              label={c.name}
-              icon={c.icon || "pricetag"}
-              selected={isSelected}
-              selectedColor={resolved.fg}
-              iconColor={resolved.fg}
-              iconBgColor={resolved.bg}
-              onPress={() => setEditData((prev) => ({ ...prev, categoryId: id }))}
-            />
-          );
-        })}
-
-        <GlassChip
-          label="New Category"
-          icon="add-circle-outline"
-          dashed
-          onPress={() => setShowCreateCategoryModal(true)}
+      {editData.type === "transfer" ? (
+        <View style={{ flexDirection: "row", marginBottom: 18 }}>
+          <GlassChip
+            label="Transfer"
+            icon="swap-horizontal-outline"
+            selected
+            onPress={() => {}}
+          />
+        </View>
+      ) : (
+        <FilterChips
+          variant="segmented"
+          options={["Expense", "Income"]}
+          selected={editData.type === "income" ? "Income" : "Expense"}
+          onSelect={(val) =>
+            setEditData((prev) => ({
+              ...prev,
+              type: val === "Income" ? "income" : "expense",
+              categoryId: "",
+              budgetId: undefined,
+              toAccountId: undefined,
+            }))
+          }
+          style={{ marginBottom: 18 }}
         />
-      </ScrollView>
+      )}
 
-      <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
-        Budget (Optional)
-      </Text>
-      <ScrollView
-        horizontal
-        nestedScrollEnabled
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ gap: 8, paddingBottom: 6 }}
-        style={{ marginBottom: 14 }}>
-        <GlassChip
-          label="None"
-          selected={!editData.budgetId}
-          onPress={() => setEditData((prev) => ({ ...prev, budgetId: undefined }))}
-        />
-        {budgetIds.map((id) => {
-          const b = budgetsMap[id];
-          if (!b || b.deleted) return null;
-          return (
+      {editData.type !== "transfer" ? (
+        <>
+          <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
+            Category
+          </Text>
+          <ScrollView
+            horizontal
+            nestedScrollEnabled
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 8, paddingBottom: 6 }}
+            style={{ marginBottom: 14 }}>
+            {categoryIds.map((id) => {
+              const c = categoriesMap[id];
+              if (!c || c.deleted || c.type !== editData.type) return null;
+              const isSelected = editData.categoryId === id;
+              const resolved = resolveCategoryColor(c.color, isDark);
+              return (
+                <GlassChip
+                  key={id}
+                  label={c.name}
+                  icon={c.icon || "pricetag"}
+                  selected={isSelected}
+                  selectedColor={resolved.fg}
+                  iconColor={resolved.fg}
+                  iconBgColor={resolved.bg}
+                  onPress={() => setEditData((prev) => ({ ...prev, categoryId: id }))}
+                />
+              );
+            })}
+
             <GlassChip
-              key={id}
-              label={b.name}
-              icon="wallet-outline"
-              selected={editData.budgetId === id}
-              onPress={() => setEditData((prev) => ({ ...prev, budgetId: id }))}
+              label="New Category"
+              icon="add-circle-outline"
+              dashed
+              onPress={() => setShowCreateCategoryModal(true)}
             />
-          );
-        })}
-      </ScrollView>
+          </ScrollView>
+
+          <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
+            Budget (Optional)
+          </Text>
+          <ScrollView
+            horizontal
+            nestedScrollEnabled
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 8, paddingBottom: 6 }}
+            style={{ marginBottom: 14 }}>
+            <GlassChip
+              label="None"
+              selected={!editData.budgetId}
+              onPress={() => setEditData((prev) => ({ ...prev, budgetId: undefined }))}
+            />
+            {budgetIds.map((id) => {
+              const b = budgetsMap[id];
+              if (!b || b.deleted) return null;
+              return (
+                <GlassChip
+                  key={id}
+                  label={b.name}
+                  icon="wallet-outline"
+                  selected={editData.budgetId === id}
+                  onPress={() => setEditData((prev) => ({ ...prev, budgetId: id }))}
+                />
+              );
+            })}
+          </ScrollView>
+        </>
+      ) : null}
 
       {wallets && wallets.length > 0 ? (
         <>
           <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
-            Wallet
+            {editData.type === "transfer" ? "From Wallet" : "Wallet"}
           </Text>
           <ScrollView
             horizontal
@@ -198,6 +215,30 @@ export function VoiceEntryEditorModal<T extends VoiceEntryEditData = VoiceEntryE
               />
             ))}
           </ScrollView>
+
+          {editData.type === "transfer" ? (
+            <>
+              <Text style={[typography.label, { color: colors.onSurfaceVariant, marginBottom: 8 }]}>
+                To Wallet
+              </Text>
+              <ScrollView
+                horizontal
+                nestedScrollEnabled
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 8, paddingBottom: 6 }}
+                style={{ marginBottom: 10 }}>
+                {wallets.map((w) => (
+                  <GlassChip
+                    key={w.id}
+                    label={w.name}
+                    icon={w.icon || "wallet-outline"}
+                    selected={editData.toAccountId === w.id}
+                    onPress={() => setEditData((prev) => ({ ...prev, toAccountId: w.id }))}
+                  />
+                ))}
+              </ScrollView>
+            </>
+          ) : null}
         </>
       ) : null}
     </Modal>

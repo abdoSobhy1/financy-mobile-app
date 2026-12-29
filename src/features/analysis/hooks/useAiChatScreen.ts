@@ -407,6 +407,8 @@ export function useAiChatScreen() {
   selectedModelIdRef.current = selectedModelId;
   const memoriesRef = useRef<AiMemoryItem[]>(memories);
   memoriesRef.current = memories;
+  const isSendingRef = useRef(false);
+  const confirmingProposalRef = useRef(false);
 
   const initialPromptHandledRef = useRef(false);
   const speechTokenRef = useRef(0);
@@ -1037,422 +1039,483 @@ export function useAiChatScreen() {
         reuseExistingUserMessage?: boolean;
         overrideBaseMessages?: AiChatMessage[];
         overrideHistoryBeforeSend?: AiChatMessage[];
+        alreadyLockedSending?: boolean;
+        deferPersistenceUntilSuccess?: boolean;
+        rollbackSessionOnFailure?: AiChatSession;
       },
     ): Promise<boolean> => {
       const hasAudio = Boolean(options?.userAudioUri);
       const effectiveImageUri = options?.userImageUri;
       const hasImage = Boolean(effectiveImageUri || options?.preparedImage?.base64);
       const textToSend = (rawText ?? inputText).trim();
-      if ((!textToSend && !hasAudio && !hasImage) || isSending) return false;
+      if (!textToSend && !hasAudio && !hasImage) return false;
 
-      // Upfront vision-support check before appending or uploading an image
-      if (hasImage) {
-        try {
-          const aiConfig = await getAIConfig();
-          const effectiveModel =
-            aiConfig.provider === "gemini" &&
-            selectedModelIdRef.current &&
-            selectedModelIdRef.current !== "auto"
-              ? selectedModelIdRef.current
-              : aiConfig.model;
-          const visionCheck = checkModelSupportsImages(
-            aiConfig.provider,
-            effectiveModel,
-          );
-          if (!visionCheck.supported) {
-            showError(
-              visionCheck.reason ||
-                "The selected model does not support images. Switch to a vision-capable model before sending photos.",
-            );
-            return false;
-          }
-        } catch {
-          // Proceed and let sendAiChatMessage surface any config issue
+      if (!options?.alreadyLockedSending) {
+        if (isSendingRef.current || isSending || confirmingProposalRef.current) {
+          return false;
         }
+        isSendingRef.current = true;
+        setIsSending(true);
       }
 
-      await handleStopSpeaking();
-
-      const currentSession = activeSessionRef.current;
-      const isRegenerateInPlace = Boolean(options?.replaceAssistantMessageId);
-      let baseMessages = options?.overrideBaseMessages ?? currentSession.messages;
-      if (options?.replaceErrorMessageId) {
-        baseMessages = baseMessages.filter(
-          (m) => m.id !== options.replaceErrorMessageId,
-        );
-      }
-
-      const replaceAssistantIdx = isRegenerateInPlace
-        ? baseMessages.findIndex(
-            (m) => m.id === options?.replaceAssistantMessageId,
-          )
-        : -1;
-      const originalAssistantMsg =
-        isRegenerateInPlace && replaceAssistantIdx >= 0
-          ? baseMessages[replaceAssistantIdx]
-          : null;
-
-      const historyBeforeSend = options?.overrideHistoryBeforeSend
-        ? options.overrideHistoryBeforeSend
-        : options?.reuseExistingUserMessage
-          ? baseMessages.slice(0, -1)
-          : baseMessages;
-
-      const userMsgId = options?.reuseExistingUserMessage
-        ? baseMessages[baseMessages.length - 1]?.id || `user_${Date.now()}`
-        : `user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-
-      const userMsg: AiChatMessage = options?.reuseExistingUserMessage
-        ? baseMessages[baseMessages.length - 1]
-        : {
-            id: userMsgId,
-            role: "user",
-            text:
-              textToSend ||
-              (hasAudio ? "Voice message" : "Photo attachment"),
-            createdAt: new Date().toISOString(),
-            audioUri: options?.userAudioUri,
-            audioDurationMs: options?.userAudioDurationMs,
-            isVoiceMessage: hasAudio,
-            ...(effectiveImageUri
-              ? {
-                  imageUri: effectiveImageUri,
-                  imageMimeType: options?.preparedImage?.mimeType || "image/jpeg",
-                  imageWidth: options?.imageWidth,
-                  imageHeight: options?.imageHeight,
-                }
-              : {}),
-          };
-
-      const draftAssistantId = isRegenerateInPlace && options?.replaceAssistantMessageId
-        ? options.replaceAssistantMessageId
-        : `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const wantVoiceReply = voiceRepliesEnabledRef.current;
-
-      // For regenerate-in-place, keep the original assistant reply intact until
-      // the new reply actually succeeds (never blank or persist an empty message).
-      const messagesWithUser: AiChatMessage[] = isRegenerateInPlace
-        ? baseMessages
-        : options?.reuseExistingUserMessage
-          ? baseMessages
-          : [...baseMessages, userMsg];
-
-      const sessionWithUser: AiChatSession = {
-        ...currentSession,
-        periodFilter,
-        language,
-        updatedAt: new Date().toISOString(),
-        messages: messagesWithUser,
-      };
-
-      activeSessionRef.current = sessionWithUser;
-      setActiveSession(sessionWithUser);
-      if (rawText === undefined && !hasAudio) {
-        setInputText("");
-      }
-      setIsSending(true);
-      setStatusText(
-        hasAudio
-          ? "Listening to your voice note..."
-          : hasImage
-            ? "Analyzing image..."
-            : isRegenerateInPlace
-              ? "Regenerating reply..."
-              : "Thinking...",
-      );
-      if (!isRegenerateInPlace) {
-        saveAiChatSession(sessionWithUser)
-          .then((updatedList) => setSessions(updatedList))
-          .catch(() => {});
-      }
-
-      let draftInserted = false;
-      let latestUserTranscript: string | undefined;
-
-      const detectedTurnLang: AiAnalysisLanguage = textToSend
-        ? detectMessageLanguage(textToSend, languageRef.current)
-        : languageRef.current;
-
-      // Progressive live voice streamer when Voice Reply mode is ON
       let liveVoiceStreamer: ReturnType<typeof createLiveVoiceStreamer> | null =
         null;
-      const myVoiceToken = ++speechTokenRef.current;
-      if (wantVoiceReply) {
-        liveVoiceStreamer = createLiveVoiceStreamer(
-          detectedTurnLang,
-          `ai_${draftAssistantId}.wav`,
-          {
-            voiceName: selectedVoiceNameRef.current,
-            onChunkStarted: () => {
-              if (speechTokenRef.current === myVoiceToken) {
-                setLoadingSpeechMessageId(null);
-                setStreamingVoiceMessageId(draftAssistantId);
-              }
-            },
-            onAudioSaved: (saved) => {
-              updateSessionMessage(
-                currentSession.id,
-                draftAssistantId,
-                (m) => ({
-                  ...m,
-                  audioUri: saved.uri,
-                  audioDurationMs: saved.durationMs,
-                  isVoiceMessage: true,
-                }),
-                true,
-              );
-            },
-            onPlaybackDone: () => {
-              if (speechTokenRef.current === myVoiceToken) {
-                setStreamingVoiceMessageId(null);
-                setLoadingSpeechMessageId(null);
-              }
-            },
-          },
-        );
-        activeVoiceStreamerRef.current = liveVoiceStreamer;
-      }
+      let turnSucceeded = false;
+      let turnFailedOrCancelled = false;
+      const savedAudioBox: { current: { uri: string; durationMs: number } | null } = {
+        current: null,
+      };
+      const isRegenerateInPlace = Boolean(options?.replaceAssistantMessageId);
+      const deferPersist =
+        isRegenerateInPlace || Boolean(options?.deferPersistenceUntilSuccess);
 
       try {
-        const [freshDataset, freshMemories] = await Promise.all([
-          loadFreshAiDataset(dataset),
-          getAiMemories().catch(() => memoriesRef.current),
-        ]);
-        setTransactions(freshDataset.transactions);
-        setWallets(freshDataset.wallets);
-        setMemories(freshMemories);
-        const freshSnapshot = buildFinancialContext({
-          periodLabel: periodFilter,
-          startDate: dateRange.startDate,
-          endDate: dateRange.endDate,
-          transactions: freshDataset.transactions,
-          categories: freshDataset.categories,
-          budgets: freshDataset.budgets,
-          debts: freshDataset.debts,
-          debtPayments: freshDataset.debtPayments,
-          wallets: freshDataset.wallets,
-          currency: freshDataset.currency,
-          billingPeriodStartDay: freshDataset.billingPeriodStartDay,
-          includeSecretVaults: freshDataset.includeSecretVaults,
-        });
-        const result = await sendAiChatMessage({
-          history: historyBeforeSend,
-          userText: textToSend,
-          userAudioUri: options?.userAudioUri,
-          userImageUri: effectiveImageUri,
-          preparedImage: options?.preparedImage,
-          snapshot: freshSnapshot,
-          dataset: freshDataset,
-          memories: freshMemories,
-          language: "auto",
-          preferredModel: selectedModelIdRef.current,
-          onStatusChange: setStatusText,
-          onResetDraft: () => {
-            if (draftInserted && activeSessionRef.current.id === currentSession.id) {
-              draftInserted = false;
-              setStreamingMessageId(null);
-              if (isRegenerateInPlace && originalAssistantMsg) {
-                updateSessionMessage(
-                  currentSession.id,
-                  draftAssistantId,
-                  () => originalAssistantMsg,
-                  false,
-                );
-              } else {
-                setActiveSession({
-                  ...activeSessionRef.current,
-                  messages: activeSessionRef.current.messages.filter(
-                    (m) => m.id !== draftAssistantId,
-                  ),
-                });
-              }
-            }
-          },
-          onUserTranscript: (transcript) => {
-            latestUserTranscript = transcript;
-            updateSessionMessage(
-              currentSession.id,
-              userMsgId,
-              (m) => ({ ...m, text: transcript }),
-              false,
+        // Upfront vision-support check before appending or uploading an image
+        if (hasImage) {
+          try {
+            const aiConfig = await getAIConfig();
+            const effectiveModel =
+              aiConfig.provider === "gemini" &&
+              selectedModelIdRef.current &&
+              selectedModelIdRef.current !== "auto"
+                ? selectedModelIdRef.current
+                : aiConfig.model;
+            const visionCheck = checkModelSupportsImages(
+              aiConfig.provider,
+              effectiveModel,
             );
-          },
-          onStreamText: (visibleText) => {
-            if (activeSessionRef.current.id !== currentSession.id) return;
-            const liveLang = detectMessageLanguage(visibleText, detectedTurnLang);
-            if (!draftInserted) {
-              draftInserted = true;
-              setStreamingMessageId(draftAssistantId);
-              if (wantVoiceReply) {
-                setLoadingSpeechMessageId(draftAssistantId);
-              }
-              if (isRegenerateInPlace) {
+            if (!visionCheck.supported) {
+              showError(
+                visionCheck.reason ||
+                  "The selected model does not support images. Switch to a vision-capable model before sending photos.",
+              );
+              return false;
+            }
+          } catch {
+            // Proceed and let sendAiChatMessage surface any config issue
+          }
+        }
+
+        await handleStopSpeaking();
+
+        const currentSession = activeSessionRef.current;
+        let baseMessages = options?.overrideBaseMessages ?? currentSession.messages;
+        if (options?.replaceErrorMessageId) {
+          baseMessages = baseMessages.filter(
+            (m) => m.id !== options.replaceErrorMessageId,
+          );
+        }
+
+        const replaceAssistantIdx = isRegenerateInPlace
+          ? baseMessages.findIndex(
+              (m) => m.id === options?.replaceAssistantMessageId,
+            )
+          : -1;
+        const originalAssistantMsg =
+          isRegenerateInPlace && replaceAssistantIdx >= 0
+            ? baseMessages[replaceAssistantIdx]
+            : null;
+
+        const historyBeforeSend = options?.overrideHistoryBeforeSend
+          ? options.overrideHistoryBeforeSend
+          : options?.reuseExistingUserMessage
+            ? baseMessages.slice(0, -1)
+            : baseMessages;
+
+        const userMsgId = options?.reuseExistingUserMessage
+          ? baseMessages[baseMessages.length - 1]?.id || `user_${Date.now()}`
+          : `user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+        const userMsg: AiChatMessage = options?.reuseExistingUserMessage
+          ? baseMessages[baseMessages.length - 1]
+          : {
+              id: userMsgId,
+              role: "user",
+              text:
+                textToSend ||
+                (hasAudio ? "Voice message" : "Photo attachment"),
+              createdAt: new Date().toISOString(),
+              audioUri: options?.userAudioUri,
+              audioDurationMs: options?.userAudioDurationMs,
+              isVoiceMessage: hasAudio,
+              ...(effectiveImageUri
+                ? {
+                    imageUri: effectiveImageUri,
+                    imageMimeType: options?.preparedImage?.mimeType || "image/jpeg",
+                    imageWidth: options?.imageWidth,
+                    imageHeight: options?.imageHeight,
+                  }
+                : {}),
+            };
+
+        const draftAssistantId =
+          isRegenerateInPlace && options?.replaceAssistantMessageId
+            ? options.replaceAssistantMessageId
+            : `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const wantVoiceReply = voiceRepliesEnabledRef.current;
+
+        // For regenerate-in-place, keep the original assistant reply intact until
+        // the new reply actually succeeds (never blank or persist an empty message).
+        const messagesWithUser: AiChatMessage[] = isRegenerateInPlace
+          ? baseMessages
+          : options?.reuseExistingUserMessage
+            ? baseMessages
+            : [...baseMessages, userMsg];
+
+        const sessionWithUser: AiChatSession = {
+          ...currentSession,
+          periodFilter,
+          language,
+          updatedAt: new Date().toISOString(),
+          messages: messagesWithUser,
+        };
+
+        activeSessionRef.current = sessionWithUser;
+        setActiveSession(sessionWithUser);
+        if (rawText === undefined && !hasAudio) {
+          setInputText("");
+        }
+        setStatusText(
+          hasAudio
+            ? "Listening to your voice note..."
+            : hasImage
+              ? "Analyzing image..."
+              : isRegenerateInPlace
+                ? "Regenerating reply..."
+                : "Thinking...",
+        );
+        if (!deferPersist) {
+          saveAiChatSession(sessionWithUser)
+            .then((updatedList) => setSessions(updatedList))
+            .catch(() => {});
+        }
+
+        let draftInserted = false;
+        let latestUserTranscript: string | undefined;
+
+        const detectedTurnLang: AiAnalysisLanguage = textToSend
+          ? detectMessageLanguage(textToSend, languageRef.current)
+          : languageRef.current;
+
+        // Progressive live voice streamer when Voice Reply mode is ON
+        const myVoiceToken = ++speechTokenRef.current;
+        if (wantVoiceReply) {
+          liveVoiceStreamer = createLiveVoiceStreamer(
+            detectedTurnLang,
+            `ai_${draftAssistantId}.wav`,
+            {
+              voiceName: selectedVoiceNameRef.current,
+              onChunkStarted: () => {
+                if (speechTokenRef.current === myVoiceToken) {
+                  setLoadingSpeechMessageId(null);
+                  setStreamingVoiceMessageId(draftAssistantId);
+                }
+              },
+              onAudioSaved: (saved) => {
+                if (turnFailedOrCancelled) return;
+                savedAudioBox.current = saved;
+                if (deferPersist && !turnSucceeded) {
+                  return;
+                }
                 updateSessionMessage(
                   currentSession.id,
                   draftAssistantId,
                   (m) => ({
                     ...m,
-                    text: visibleText,
-                    language: liveLang,
-                    isError: false,
-                    isVoiceMessage: wantVoiceReply,
+                    audioUri: saved.uri,
+                    audioDurationMs: saved.durationMs,
+                    isVoiceMessage: true,
                   }),
-                  false,
+                  true,
                 );
-              } else {
-                const draftMsg: AiChatMessage = {
-                  id: draftAssistantId,
-                  role: "assistant",
-                  text: visibleText,
-                  language: liveLang,
-                  isVoiceMessage: wantVoiceReply,
-                  createdAt: new Date().toISOString(),
-                };
-                const updatedMsgs = activeSessionRef.current.messages.map((m) =>
-                  m.id === userMsgId && latestUserTranscript
-                    ? { ...m, text: latestUserTranscript }
-                    : m,
-                );
-                setActiveSession({
-                  ...activeSessionRef.current,
-                  messages: [...updatedMsgs, draftMsg],
-                });
+              },
+              onPlaybackDone: () => {
+                if (speechTokenRef.current === myVoiceToken) {
+                  setStreamingVoiceMessageId(null);
+                  setLoadingSpeechMessageId(null);
+                }
+              },
+            },
+          );
+          activeVoiceStreamerRef.current = liveVoiceStreamer;
+        }
+
+        try {
+          const [freshDataset, freshMemories] = await Promise.all([
+            loadFreshAiDataset(dataset),
+            getAiMemories().catch(() => memoriesRef.current),
+          ]);
+          setTransactions(freshDataset.transactions);
+          setWallets(freshDataset.wallets);
+          setMemories(freshMemories);
+          const freshSnapshot = buildFinancialContext({
+            periodLabel: periodFilter,
+            startDate: dateRange.startDate,
+            endDate: dateRange.endDate,
+            transactions: freshDataset.transactions,
+            categories: freshDataset.categories,
+            budgets: freshDataset.budgets,
+            debts: freshDataset.debts,
+            debtPayments: freshDataset.debtPayments,
+            wallets: freshDataset.wallets,
+            currency: freshDataset.currency,
+            billingPeriodStartDay: freshDataset.billingPeriodStartDay,
+            includeSecretVaults: freshDataset.includeSecretVaults,
+          });
+          const result = await sendAiChatMessage({
+            history: historyBeforeSend,
+            userText: textToSend,
+            userAudioUri: options?.userAudioUri,
+            userImageUri: effectiveImageUri,
+            preparedImage: options?.preparedImage,
+            snapshot: freshSnapshot,
+            dataset: freshDataset,
+            memories: freshMemories,
+            language: "auto",
+            preferredModel: selectedModelIdRef.current,
+            onStatusChange: setStatusText,
+            onResetDraft: () => {
+              if (draftInserted && activeSessionRef.current.id === currentSession.id) {
+                draftInserted = false;
+                setStreamingMessageId(null);
+                if (isRegenerateInPlace && originalAssistantMsg) {
+                  updateSessionMessage(
+                    currentSession.id,
+                    draftAssistantId,
+                    () => originalAssistantMsg,
+                    false,
+                  );
+                } else {
+                  setActiveSession({
+                    ...activeSessionRef.current,
+                    messages: activeSessionRef.current.messages.filter(
+                      (m) => m.id !== draftAssistantId,
+                    ),
+                  });
+                }
               }
-            } else {
+            },
+            onUserTranscript: (transcript) => {
+              latestUserTranscript = transcript;
               updateSessionMessage(
                 currentSession.id,
-                draftAssistantId,
-                (m) => ({ ...m, text: visibleText }),
+                userMsgId,
+                (m) => ({ ...m, text: transcript }),
                 false,
               );
+            },
+            onStreamText: (visibleText) => {
+              if (activeSessionRef.current.id !== currentSession.id) return;
+              const liveLang = detectMessageLanguage(visibleText, detectedTurnLang);
+              if (!draftInserted) {
+                draftInserted = true;
+                setStreamingMessageId(draftAssistantId);
+                if (wantVoiceReply) {
+                  setLoadingSpeechMessageId(draftAssistantId);
+                }
+                if (isRegenerateInPlace) {
+                  updateSessionMessage(
+                    currentSession.id,
+                    draftAssistantId,
+                    (m) => ({
+                      ...m,
+                      text: visibleText,
+                      language: liveLang,
+                      isError: false,
+                      isVoiceMessage: wantVoiceReply,
+                    }),
+                    false,
+                  );
+                } else {
+                  const draftMsg: AiChatMessage = {
+                    id: draftAssistantId,
+                    role: "assistant",
+                    text: visibleText,
+                    language: liveLang,
+                    isVoiceMessage: wantVoiceReply,
+                    createdAt: new Date().toISOString(),
+                  };
+                  const updatedMsgs = activeSessionRef.current.messages.map((m) =>
+                    m.id === userMsgId && latestUserTranscript
+                      ? { ...m, text: latestUserTranscript }
+                      : m,
+                  );
+                  setActiveSession({
+                    ...activeSessionRef.current,
+                    messages: [...updatedMsgs, draftMsg],
+                  });
+                }
+              } else {
+                updateSessionMessage(
+                  currentSession.id,
+                  draftAssistantId,
+                  (m) => ({ ...m, text: visibleText }),
+                  false,
+                );
+              }
+
+              liveVoiceStreamer?.pushStreamedText(visibleText);
+            },
+          });
+
+          turnSucceeded = true;
+
+          const finalTranscript = result.userTranscript || latestUserTranscript;
+          if (result.assistantMessage.language) {
+            setLanguageState(result.assistantMessage.language);
+          }
+
+          let newlySavedMemoryTexts: string[] | undefined;
+          if (result.newMemories && result.newMemories.length > 0) {
+            const batchRes = await addAiMemoriesBatch(result.newMemories, "ai");
+            setMemories(batchRes.memories);
+            if (batchRes.addedItems.length > 0) {
+              newlySavedMemoryTexts = batchRes.addedItems.map((m) => m.content);
             }
-
-            liveVoiceStreamer?.pushStreamedText(visibleText);
-          },
-        });
-
-        const finalTranscript = result.userTranscript || latestUserTranscript;
-        if (result.assistantMessage.language) {
-          setLanguageState(result.assistantMessage.language);
-        }
-
-        let newlySavedMemoryTexts: string[] | undefined;
-        if (result.newMemories && result.newMemories.length > 0) {
-          const batchRes = await addAiMemoriesBatch(result.newMemories, "ai");
-          setMemories(batchRes.memories);
-          if (batchRes.addedItems.length > 0) {
-            newlySavedMemoryTexts = batchRes.addedItems.map((m) => m.content);
           }
-        }
 
-        const finalAssistant: AiChatMessage = {
-          ...result.assistantMessage,
-          id: draftAssistantId,
-          isVoiceMessage: wantVoiceReply || result.assistantMessage.isVoiceMessage,
-          ...(newlySavedMemoryTexts ? { memoriesSaved: newlySavedMemoryTexts } : {}),
-        };
+          const savedAudio = savedAudioBox.current;
+          const finalAssistant: AiChatMessage = {
+            ...result.assistantMessage,
+            id: draftAssistantId,
+            isVoiceMessage: wantVoiceReply || result.assistantMessage.isVoiceMessage,
+            ...(savedAudio
+              ? {
+                  audioUri: savedAudio.uri,
+                  audioDurationMs: savedAudio.durationMs,
+                }
+              : {}),
+            ...(newlySavedMemoryTexts ? { memoriesSaved: newlySavedMemoryTexts } : {}),
+          };
 
-        const baseMessagesForFinish =
-          activeSessionRef.current.id === currentSession.id
-            ? activeSessionRef.current.messages
-            : sessionWithUser.messages;
-        const currentMsgs = baseMessagesForFinish.map((m) =>
-          m.id === userMsgId && finalTranscript
-            ? { ...m, text: finalTranscript }
-            : m,
-        );
-        const alreadyHasDraft = currentMsgs.some(
-          (m) => m.id === draftAssistantId,
-        );
-        const finalMessages = alreadyHasDraft
-          ? currentMsgs.map((m) =>
-              m.id === draftAssistantId
-                ? {
-                    ...finalAssistant,
-                    audioUri: m.audioUri || finalAssistant.audioUri,
-                    audioDurationMs:
-                      m.audioDurationMs || finalAssistant.audioDurationMs,
-                  }
-                : m,
-            )
-          : [...currentMsgs, finalAssistant];
-
-        const completedSession: AiChatSession = {
-          ...sessionWithUser,
-          updatedAt: new Date().toISOString(),
-          messages: finalMessages,
-        };
-
-        if (activeSessionRef.current.id === completedSession.id) {
-          activeSessionRef.current = completedSession;
-          setActiveSession(completedSession);
-        }
-        setStreamingMessageId(null);
-        saveAiChatSession(completedSession)
-          .then((updatedList) => setSessions(updatedList))
-          .catch(() => {});
-
-        if (liveVoiceStreamer && finalAssistant.text) {
-          liveVoiceStreamer.finish(finalAssistant.text).catch(() => {});
-        }
-        return true;
-      } catch (err: any) {
-        liveVoiceStreamer?.cancel();
-        setStreamingMessageId(null);
-        setStreamingVoiceMessageId(null);
-        setLoadingSpeechMessageId(null);
-
-        const errText = formatChatErrorMessage(err);
-        const errorMsg: AiChatMessage = {
-          id: isRegenerateInPlace ? draftAssistantId : `err_${Date.now()}`,
-          role: "assistant",
-          text: errText,
-          language: "en",
-          createdAt: new Date().toISOString(),
-          isError: true,
-          retryPrompt: textToSend || latestUserTranscript,
-          ...(effectiveImageUri ? { retryImageUri: effectiveImageUri } : {}),
-        };
-
-        const baseMessagesForError =
-          activeSessionRef.current.id === currentSession.id
-            ? activeSessionRef.current.messages
-            : sessionWithUser.messages;
-
-        let nextMessages: AiChatMessage[];
-        if (isRegenerateInPlace) {
-          const outcome = resolveRegenerateFailureMessages(
-            baseMessagesForError,
-            draftAssistantId,
-            originalAssistantMsg,
-            errorMsg,
+          const baseMessagesForFinish =
+            activeSessionRef.current.id === currentSession.id
+              ? activeSessionRef.current.messages
+              : sessionWithUser.messages;
+          const currentMsgs = baseMessagesForFinish.map((m) =>
+            m.id === userMsgId && finalTranscript
+              ? { ...m, text: finalTranscript }
+              : m,
           );
-          nextMessages = outcome.messages;
-          if (outcome.preservedOriginal) {
-            showError(errText);
-          }
-        } else {
-          nextMessages = [
-            ...baseMessagesForError.filter((m) => m.id !== draftAssistantId),
-            errorMsg,
-          ];
-        }
+          const alreadyHasDraft = currentMsgs.some(
+            (m) => m.id === draftAssistantId,
+          );
+          const finalMessages = alreadyHasDraft
+            ? currentMsgs.map((m) =>
+                m.id === draftAssistantId
+                  ? {
+                      ...finalAssistant,
+                      audioUri:
+                        savedAudio?.uri ||
+                        finalAssistant.audioUri ||
+                        (isRegenerateInPlace ? undefined : m.audioUri),
+                      audioDurationMs:
+                        savedAudio?.durationMs ||
+                        finalAssistant.audioDurationMs ||
+                        (isRegenerateInPlace ? undefined : m.audioDurationMs),
+                    }
+                  : m,
+              )
+            : [...currentMsgs, finalAssistant];
 
-        const failedSession: AiChatSession = {
-          ...sessionWithUser,
-          updatedAt: new Date().toISOString(),
-          messages: nextMessages,
-        };
-        if (activeSessionRef.current.id === failedSession.id) {
-          activeSessionRef.current = failedSession;
-          setActiveSession(failedSession);
+          const completedSession: AiChatSession = {
+            ...sessionWithUser,
+            updatedAt: new Date().toISOString(),
+            messages: finalMessages,
+          };
+
+          if (activeSessionRef.current.id === completedSession.id) {
+            activeSessionRef.current = completedSession;
+            setActiveSession(completedSession);
+          }
+          setStreamingMessageId(null);
+          saveAiChatSession(completedSession)
+            .then((updatedList) => setSessions(updatedList))
+            .catch(() => {});
+
+          if (liveVoiceStreamer && finalAssistant.text) {
+            liveVoiceStreamer.finish(finalAssistant.text).catch(() => {});
+          }
+          return true;
+        } catch (err: any) {
+          turnFailedOrCancelled = true;
+          liveVoiceStreamer?.cancel();
+          setStreamingMessageId(null);
+          setStreamingVoiceMessageId(null);
+          setLoadingSpeechMessageId(null);
+
+          const errText = formatChatErrorMessage(err);
+
+          // Edit-replace rollback: restore the full original conversation and
+          // never persist a truncated session on send failure.
+          if (options?.rollbackSessionOnFailure) {
+            const restored = options.rollbackSessionOnFailure;
+            if (activeSessionRef.current.id === restored.id) {
+              activeSessionRef.current = restored;
+              setActiveSession(restored);
+            }
+            showError(errText);
+            return false;
+          }
+
+          const errorMsg: AiChatMessage = {
+            id: isRegenerateInPlace ? draftAssistantId : `err_${Date.now()}`,
+            role: "assistant",
+            text: errText,
+            language: "en",
+            createdAt: new Date().toISOString(),
+            isError: true,
+            retryPrompt: textToSend || latestUserTranscript,
+            ...(effectiveImageUri ? { retryImageUri: effectiveImageUri } : {}),
+          };
+
+          const baseMessagesForError =
+            activeSessionRef.current.id === currentSession.id
+              ? activeSessionRef.current.messages
+              : sessionWithUser.messages;
+
+          let nextMessages: AiChatMessage[];
+          let shouldPersistFailure = true;
+          if (isRegenerateInPlace) {
+            const outcome = resolveRegenerateFailureMessages(
+              baseMessagesForError,
+              draftAssistantId,
+              originalAssistantMsg,
+              errorMsg,
+            );
+            nextMessages = outcome.messages;
+            if (outcome.preservedOriginal) {
+              shouldPersistFailure = false;
+              showError(errText);
+            }
+          } else {
+            nextMessages = [
+              ...baseMessagesForError.filter((m) => m.id !== draftAssistantId),
+              errorMsg,
+            ];
+          }
+
+          const failedSession: AiChatSession = {
+            ...sessionWithUser,
+            updatedAt: new Date().toISOString(),
+            messages: nextMessages,
+          };
+          if (activeSessionRef.current.id === failedSession.id) {
+            activeSessionRef.current = failedSession;
+            setActiveSession(failedSession);
+          }
+          if (shouldPersistFailure) {
+            saveAiChatSession(failedSession)
+              .then((updatedList) => setSessions(updatedList))
+              .catch(() => {});
+          }
+          return false;
         }
-        saveAiChatSession(failedSession)
-          .then((updatedList) => setSessions(updatedList))
-          .catch(() => {});
-        return false;
       } finally {
-        setIsSending(false);
+        if (!options?.alreadyLockedSending) {
+          isSendingRef.current = false;
+          setIsSending(false);
+        }
         refreshQuotaSummary().catch(() => {});
       }
     },
@@ -1478,75 +1541,99 @@ export function useAiChatScreen() {
       textToSend: string,
       draftImage: PersistedChatImage | null,
     ) => {
-      if (isSending) return;
+      if (isSendingRef.current || isSending || confirmingProposalRef.current) return;
       const hasImage = Boolean(draftImage?.localUri || draftImage?.base64);
       if (!textToSend && !hasImage) return;
 
-      const outcome = await executeGuardedEditSubmission({
-        messages: activeSessionRef.current.messages,
-        targetMessageId,
-        mode,
-        textToSend,
-        retainedImageUri: draftImage?.localUri ?? null,
-        validateBeforeSend: async () => {
-          if (!hasImage) return { ok: true };
-          const aiConfig = await getAIConfig();
-          const effectiveModel =
-            aiConfig.provider === "gemini" &&
-            selectedModelIdRef.current &&
-            selectedModelIdRef.current !== "auto"
-              ? selectedModelIdRef.current
-              : aiConfig.model;
-          const visionCheck = checkModelSupportsImages(
-            aiConfig.provider,
-            effectiveModel,
-          );
-          if (!visionCheck.supported) {
-            return {
-              ok: false,
-              error:
-                visionCheck.reason ||
-                "The selected model does not support images. Switch to a vision-capable model before sending photos.",
-            };
-          }
-          return { ok: true };
-        },
-        onClearDraft: () => {
-          setEditingMessageId(null);
-          setAttachedImage(null);
-          setAttachedImageIsExistingRef(false);
-          setInputText("");
-        },
-        onSend: (baseMessages) =>
-          executeSendTurn(textToSend, {
-            userImageUri: draftImage?.localUri,
-            preparedImage: draftImage?.base64
-              ? { base64: draftImage.base64, mimeType: draftImage.mimeType }
-              : undefined,
-            imageWidth: draftImage?.width,
-            imageHeight: draftImage?.height,
-            overrideBaseMessages: baseMessages,
-            overrideHistoryBeforeSend: baseMessages,
-          }),
-        onDeleteFiles: async (removedImageUris, removedAudioUris) => {
-          if (removedImageUris.length > 0) {
-            await deleteChatImageFiles(removedImageUris).catch(() => {});
-          }
-          if (removedAudioUris.length > 0) {
-            await Promise.all(
-              removedAudioUris.map((uri) =>
-                FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {}),
-              ),
-            );
-          }
-        },
-      });
+      // Close double-submit window synchronously before any async validation await
+      isSendingRef.current = true;
+      setIsSending(true);
+      const originalSessionSnapshot = activeSessionRef.current;
+      const wasExistingImageRef = attachedImageIsExistingRef;
 
-      if (!outcome.ok && outcome.error) {
-        showError(outcome.error);
+      try {
+        const outcome = await executeGuardedEditSubmission({
+          messages: originalSessionSnapshot.messages,
+          targetMessageId,
+          mode,
+          textToSend,
+          retainedImageUri: draftImage?.localUri ?? null,
+          validateBeforeSend: async () => {
+            if (!hasImage) return { ok: true };
+            const aiConfig = await getAIConfig();
+            const effectiveModel =
+              aiConfig.provider === "gemini" &&
+              selectedModelIdRef.current &&
+              selectedModelIdRef.current !== "auto"
+                ? selectedModelIdRef.current
+                : aiConfig.model;
+            const visionCheck = checkModelSupportsImages(
+              aiConfig.provider,
+              effectiveModel,
+            );
+            if (!visionCheck.supported) {
+              return {
+                ok: false,
+                error:
+                  visionCheck.reason ||
+                  "The selected model does not support images. Switch to a vision-capable model before sending photos.",
+              };
+            }
+            return { ok: true };
+          },
+          onClearDraft: () => {
+            setEditingMessageId(null);
+            setAttachedImage(null);
+            setAttachedImageIsExistingRef(false);
+            setInputText("");
+          },
+          onRestoreDraft:
+            mode === "replace"
+              ? () => {
+                  setEditingMessageId(targetMessageId);
+                  setAttachedImage(draftImage);
+                  setAttachedImageIsExistingRef(wasExistingImageRef);
+                  setInputText(textToSend);
+                }
+              : undefined,
+          onSend: (baseMessages) =>
+            executeSendTurn(textToSend, {
+              userImageUri: draftImage?.localUri,
+              preparedImage: draftImage?.base64
+                ? { base64: draftImage.base64, mimeType: draftImage.mimeType }
+                : undefined,
+              imageWidth: draftImage?.width,
+              imageHeight: draftImage?.height,
+              overrideBaseMessages: baseMessages,
+              overrideHistoryBeforeSend: baseMessages,
+              alreadyLockedSending: true,
+              deferPersistenceUntilSuccess: mode === "replace",
+              rollbackSessionOnFailure:
+                mode === "replace" ? originalSessionSnapshot : undefined,
+            }),
+          onDeleteFiles: async (removedImageUris, removedAudioUris) => {
+            if (removedImageUris.length > 0) {
+              await deleteChatImageFiles(removedImageUris).catch(() => {});
+            }
+            if (removedAudioUris.length > 0) {
+              await Promise.all(
+                removedAudioUris.map((uri) =>
+                  FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {}),
+                ),
+              );
+            }
+          },
+        });
+
+        if (!outcome.ok && outcome.error) {
+          showError(outcome.error);
+        }
+      } finally {
+        isSendingRef.current = false;
+        setIsSending(false);
       }
     },
-    [isSending, executeSendTurn, showError],
+    [isSending, attachedImageIsExistingRef, executeSendTurn, showError],
   );
 
   const sendMessage = useCallback(
@@ -1560,7 +1647,14 @@ export function useAiChatScreen() {
         reuseExistingUserMessage?: boolean;
       },
     ) => {
-      if (isSending || isPreparingImage) return;
+      if (
+        isSendingRef.current ||
+        isSending ||
+        isPreparingImage ||
+        confirmingProposalRef.current
+      ) {
+        return;
+      }
 
       const isDirectComposerSend = rawText === undefined && !options?.userAudioUri;
       const draftImage = isDirectComposerSend ? attachedImage : null;
@@ -1608,31 +1702,51 @@ export function useAiChatScreen() {
       }
 
       if (isDirectComposerSend && draftImage) {
-        // Verify model vision support BEFORE clearing the composer preview so user doesn't lose their photo
+        // Lock sending synchronously BEFORE awaiting vision validation so rapid taps cannot double-submit
+        isSendingRef.current = true;
+        setIsSending(true);
         try {
-          const aiConfig = await getAIConfig();
-          const effectiveModel =
-            aiConfig.provider === "gemini" &&
-            selectedModelIdRef.current &&
-            selectedModelIdRef.current !== "auto"
-              ? selectedModelIdRef.current
-              : aiConfig.model;
-          const visionCheck = checkModelSupportsImages(
-            aiConfig.provider,
-            effectiveModel,
-          );
-          if (!visionCheck.supported) {
-            showError(
-              visionCheck.reason ||
-                "The selected model does not support images. Switch to a vision-capable model before sending photos.",
+          // Verify model vision support BEFORE clearing the composer preview so user doesn't lose their photo
+          try {
+            const aiConfig = await getAIConfig();
+            const effectiveModel =
+              aiConfig.provider === "gemini" &&
+              selectedModelIdRef.current &&
+              selectedModelIdRef.current !== "auto"
+                ? selectedModelIdRef.current
+                : aiConfig.model;
+            const visionCheck = checkModelSupportsImages(
+              aiConfig.provider,
+              effectiveModel,
             );
-            return;
-          }
-        } catch {}
+            if (!visionCheck.supported) {
+              showError(
+                visionCheck.reason ||
+                  "The selected model does not support images. Switch to a vision-capable model before sending photos.",
+              );
+              return;
+            }
+          } catch {}
 
-        setAttachedImage(null);
-        setAttachedImageIsExistingRef(false);
-        setInputText("");
+          setAttachedImage(null);
+          setAttachedImageIsExistingRef(false);
+          setInputText("");
+
+          await executeSendTurn(rawText, {
+            ...options,
+            userImageUri: effectiveImageUri,
+            preparedImage: draftImage?.base64
+              ? { base64: draftImage.base64, mimeType: draftImage.mimeType }
+              : undefined,
+            imageWidth: draftImage?.width,
+            imageHeight: draftImage?.height,
+            alreadyLockedSending: true,
+          });
+        } finally {
+          isSendingRef.current = false;
+          setIsSending(false);
+        }
+        return;
       }
 
       await executeSendTurn(rawText, {
@@ -1788,7 +1902,7 @@ export function useAiChatScreen() {
 
   const handleRetryMessage = useCallback(
     (targetMessage: AiChatMessage) => {
-      if (isSending) return;
+      if (isSendingRef.current || isSending || confirmingProposalRef.current) return;
       const plan = resolveMessageRetryPlan(
         activeSessionRef.current.messages,
         targetMessage,
@@ -2048,7 +2162,14 @@ export function useAiChatScreen() {
 
   const handleConfirmProposedActions = useCallback(
     async (messageId: string, selectedActionIds: string[]) => {
-      if (confirmingProposalMessageId) return;
+      if (
+        isSendingRef.current ||
+        isSending ||
+        confirmingProposalRef.current ||
+        confirmingProposalMessageId
+      ) {
+        return;
+      }
       const session = activeSessionRef.current;
       const targetMsg = session.messages.find((m) => m.id === messageId);
       if (
@@ -2065,6 +2186,7 @@ export function useAiChatScreen() {
       );
       if (actionsToRun.length === 0) return;
 
+      confirmingProposalRef.current = true;
       setConfirmingProposalMessageId(messageId);
       let savedCount = 0;
       let didTransfer = false;
@@ -2202,10 +2324,12 @@ export function useAiChatScreen() {
           : rawErr || "Could not save transaction. Please try again.";
         showError(cleanErr);
       } finally {
+        confirmingProposalRef.current = false;
         setConfirmingProposalMessageId(null);
       }
     },
     [
+      isSending,
       confirmingProposalMessageId,
       transactions,
       dispatch,
@@ -2217,6 +2341,7 @@ export function useAiChatScreen() {
 
   const handleCancelProposedActions = useCallback(
     (messageId: string) => {
+      if (isSendingRef.current || isSending) return;
       const session = activeSessionRef.current;
       updateSessionMessage(
         session.id,
@@ -2228,7 +2353,7 @@ export function useAiChatScreen() {
         true,
       );
     },
-    [updateSessionMessage],
+    [isSending, updateSessionMessage],
   );
 
   const visibleEditorWallets = useMemo(
@@ -2244,6 +2369,7 @@ export function useAiChatScreen() {
 
   const handleEditProposedAction = useCallback(
     (messageId: string, actionId: string) => {
+      if (isSendingRef.current || isSending) return;
       const msg = activeSessionRef.current.messages.find(
         (m) => m.id === messageId,
       );
@@ -2263,7 +2389,7 @@ export function useAiChatScreen() {
       });
       setEditingProposalTarget({ messageId, actionId, index: idx });
     },
-    [],
+    [isSending],
   );
 
   const handleSetProposalEditorIndex = useCallback((idx: number | null) => {
@@ -2280,11 +2406,13 @@ export function useAiChatScreen() {
       return;
     }
 
+    const safeProposalType: "income" | "expense" =
+      proposalEditData.type === "income" ? "income" : "expense";
     const chosenCat = proposalEditData.categoryId
       ? categoriesMap[proposalEditData.categoryId]
       : undefined;
     const chosenBudget =
-      proposalEditData.type === "expense" && proposalEditData.budgetId
+      safeProposalType === "expense" && proposalEditData.budgetId
         ? budgetsMap[proposalEditData.budgetId]
         : undefined;
     const chosenWallet = proposalEditData.accountId
@@ -2294,7 +2422,7 @@ export function useAiChatScreen() {
     const cleanDesc =
       proposalEditData.description.trim() ||
       chosenCat?.name ||
-      (proposalEditData.type === "income" ? "Income" : "Expense");
+      (safeProposalType === "income" ? "Income" : "Expense");
 
     const session = activeSessionRef.current;
     updateSessionMessage(
@@ -2306,7 +2434,7 @@ export function useAiChatScreen() {
           a.id === editingProposalTarget.actionId
             ? {
                 ...a,
-                type: proposalEditData.type,
+                type: safeProposalType,
                 amount: Math.round(numericAmount * 100) / 100,
                 description: cleanDesc,
                 categoryId: chosenCat?.id || undefined,

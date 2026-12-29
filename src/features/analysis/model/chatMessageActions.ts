@@ -302,6 +302,7 @@ export async function executeGuardedEditSubmission(params: {
   retainedImageUri: string | null;
   validateBeforeSend: () => Promise<{ ok: boolean; error?: string }>;
   onClearDraft: () => void;
+  onRestoreDraft?: () => void;
   onSend: (baseMessages: AiChatMessage[]) => Promise<boolean>;
   onDeleteFiles: (imageUris: string[], audioUris: string[]) => Promise<void>;
 }): Promise<{ ok: boolean; error?: string }> {
@@ -320,6 +321,7 @@ export async function executeGuardedEditSubmission(params: {
   params.onClearDraft();
   const sentOk = await params.onSend(prepared.baseMessages);
   if (!sentOk) {
+    params.onRestoreDraft?.();
     return { ok: false };
   }
 

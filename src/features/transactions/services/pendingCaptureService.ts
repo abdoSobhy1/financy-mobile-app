@@ -251,8 +251,9 @@ export function buildPendingConfirmPayload(params: {
   safeDate: Date;
   fallbackNote?: string;
   formatAmount: (value?: number) => string;
+  validWalletIds?: Set<string>;
 }): { ok: true; payload: PendingConfirmPayload } | { ok: false; error: string } {
-  const { entry, resolvedDescription, safeDate, fallbackNote = "", formatAmount } = params;
+  const { entry, resolvedDescription, safeDate, fallbackNote = "", formatAmount, validWalletIds } = params;
   const txType: "income" | "expense" | "transfer" =
     entry.type === "transfer"
       ? "transfer"
@@ -263,10 +264,26 @@ export function buildPendingConfirmPayload(params: {
   if (txType === "transfer") {
     const srcWallet = (entry.accountId || "").trim();
     const dstWallet = (entry.toAccountId || "").trim();
-    if (!srcWallet || !dstWallet || srcWallet === dstWallet) {
+    if (!srcWallet || !dstWallet) {
       return {
         ok: false,
-        error: "Please choose distinct source and destination wallets for this transfer.",
+        error: "Select both source and destination wallets for this transfer.",
+      };
+    }
+    if (srcWallet === dstWallet) {
+      return {
+        ok: false,
+        error: "Source and destination wallets must be different. Tap Edit to pick wallets.",
+      };
+    }
+    if (
+      validWalletIds &&
+      validWalletIds.size > 0 &&
+      (!validWalletIds.has(srcWallet) || !validWalletIds.has(dstWallet))
+    ) {
+      return {
+        ok: false,
+        error: "Selected wallet is missing or unavailable. Tap Edit to pick valid wallets.",
       };
     }
     return {

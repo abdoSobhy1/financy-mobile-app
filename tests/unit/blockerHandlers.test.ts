@@ -1,0 +1,965 @@
+import assert from "node:assert/strict";
+import Module from "node:module";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import ts from "typescript";
+
+// ── Minimal stateful React hook harness for invoking real hooks in Node ──
+function createHookHarness<T>(renderHook: () => T) {
+  const states: any[] = [];
+  const refs: Array<{ current: any }> = [];
+  const memos: Array<{ deps: any[] | undefined; value: any }> = [];
+  const callbacks: Array<{ deps: any[] | undefined; fn: any }> = [];
+  const effects: Array<{ deps: any[] | undefined; cleanup?: (() => void) | void }> = [];
+
+  let stateIdx = 0;
+  let refIdx = 0;
+  let memoIdx = 0;
+  let cbIdx = 0;
+  let effectIdx = 0;
+  let latest!: T;
+  let isRendering = false;
+  let pendingRerender = false;
+  let pendingEffects: Array<{ idx: number; deps: any[] | undefined; effect: () => (() => void) | void }> = [];
+
+  const depsChanged = (prev: any[] | undefined, next: any[] | undefined) => {
+    if (!prev || !next || prev.length !== next.length) return true;
+    for (let i = 0; i < prev.length; i += 1) {
+      if (!Object.is(prev[i], next[i])) return true;
+    }
+    return false;
+  };
+
+  const reactMock = {
+    createElement: (type: any, props: any, ...children: any[]) => ({
+      type,
+      props: { ...(props || {}), children },
+    }),
+    Fragment: "Fragment",
+    useState: (initial: any) => {
+      const idx = stateIdx++;
+      if (!(idx in states)) {
+        states[idx] = typeof initial === "function" ? initial() : initial;
+      }
+      const setState = (update: any) => {
+        const nextVal =
+          typeof update === "function" ? update(states[idx]) : update;
+        if (!Object.is(states[idx], nextVal)) {
+          states[idx] = nextVal;
+          if (!isRendering) {
+            rerender();
+          } else {
+            pendingRerender = true;
+          }
+        }
+      };
+      return [states[idx], setState];
+    },
+    useRef: (initial: any) => {
+      const idx = refIdx++;
+      if (!refs[idx]) refs[idx] = { current: initial };
+      return refs[idx];
+    },
+    useMemo: (factory: () => any, deps?: any[]) => {
+      const idx = memoIdx++;
+      if (!memos[idx] || depsChanged(memos[idx].deps, deps)) {
+        memos[idx] = { deps, value: factory() };
+      }
+      return memos[idx].value;
+    },
+    useCallback: (fn: any, deps?: any[]) => {
+      const idx = cbIdx++;
+      if (!callbacks[idx] || depsChanged(callbacks[idx].deps, deps)) {
+        callbacks[idx] = { deps, fn };
+      }
+      return callbacks[idx].fn;
+    },
+    useEffect: (effect: () => (() => void) | void, deps?: any[]) => {
+      const idx = effectIdx++;
+      const prev = effects[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        pendingEffects.push({ idx, deps, effect });
+      }
+    },
+  };
+
+  const rerender = () => {
+    isRendering = true;
+    pendingEffects = [];
+    try {
+      stateIdx = 0;
+      refIdx = 0;
+      memoIdx = 0;
+      cbIdx = 0;
+      effectIdx = 0;
+      latest = renderHook();
+    } finally {
+      isRendering = false;
+    }
+    const toRun = pendingEffects.slice();
+    pendingEffects = [];
+    for (const item of toRun) {
+      effects[item.idx]?.cleanup?.();
+      effects[item.idx] = { deps: item.deps, cleanup: undefined };
+      effects[item.idx].cleanup = item.effect();
+    }
+    if (pendingRerender) {
+      pendingRerender = false;
+      rerender();
+    }
+    return latest;
+  };
+
+  const unmount = () => {
+    for (const eff of effects) {
+      eff?.cleanup?.();
+    }
+  };
+
+  return {
+    reactMock,
+    mount: () => rerender(),
+    current: () => latest,
+    rerender,
+    unmount,
+  };
+}
+
+function createRealSqliteAdapter(nativeDb: DatabaseSync) {
+  return {
+    execAsync: async (sql: string) => {
+      nativeDb.exec(sql);
+    },
+    getFirstAsync: async <T = any>(sql: string, ...rawParams: any[]): Promise<T | null> => {
+      const params =
+        rawParams.length === 1 && Array.isArray(rawParams[0]) ? rawParams[0] : rawParams;
+      const row = nativeDb.prepare(sql).get(...params);
+      return (row ?? null) as T | null;
+    },
+    getAllAsync: async <T = any>(sql: string, ...rawParams: any[]): Promise<T[]> => {
+      const params =
+        rawParams.length === 1 && Array.isArray(rawParams[0]) ? rawParams[0] : rawParams;
+      return nativeDb.prepare(sql).all(...params) as T[];
+    },
+    runAsync: async (sql: string, ...rawParams: any[]) => {
+      const params =
+        rawParams.length === 1 && Array.isArray(rawParams[0]) ? rawParams[0] : rawParams;
+      return nativeDb.prepare(sql).run(...params);
+    },
+    closeAsync: async () => {
+      nativeDb.close();
+    },
+  };
+}
+
+function findElements(node: any, predicate: (n: any) => boolean, out: any[] = []): any[] {
+  if (!node || typeof node !== "object") return out;
+  if (Array.isArray(node)) {
+    for (const child of node) findElements(child, predicate, out);
+    return out;
+  }
+  if (predicate(node)) out.push(node);
+  if (node.props?.children) {
+    findElements(node.props.children, predicate, out);
+  }
+  return out;
+}
+
+function extractText(node: any): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (!node || typeof node !== "object") return "";
+  if (Array.isArray(node)) return node.map(extractText).join("");
+  return extractText(node.props?.children);
+}
+
+function makeDeferred<T>() {
+  let resolve!: (val: T) => void;
+  let reject!: (err: any) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+export async function runBlockerHandlerTests(): Promise<void> {
+  // Register .tsx compiler for rendering real AiChatBubble
+  (require.extensions as any)[".tsx"] = function (mod: any, filename: string) {
+    const src = readFileSync(filename, "utf8");
+    const compiled = ts.transpileModule(src, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2020,
+        jsx: ts.JsxEmit.React,
+        esModuleInterop: true,
+        skipLibCheck: true,
+      },
+      fileName: filename,
+    });
+    return mod._compile(compiled.outputText, filename);
+  };
+
+  // Shared mutable test wiring for hooked React / Navigation / Redux / Toast / Alert
+  let activeReactMock: any = null;
+  const reactProxy: any = {
+    __esModule: true,
+    Fragment: "Fragment",
+    createElement: (...args: any[]) => activeReactMock.createElement(...args),
+    useState: (...args: any[]) => activeReactMock.useState(...args),
+    useRef: (...args: any[]) => activeReactMock.useRef(...args),
+    useMemo: (...args: any[]) => activeReactMock.useMemo(...args),
+    useCallback: (...args: any[]) => activeReactMock.useCallback(...args),
+    useEffect: (...args: any[]) => activeReactMock.useEffect(...args),
+  };
+  reactProxy.default = reactProxy;
+  let currentRouteParams: any = {};
+  const navCalls = { goBack: 0, replace: [] as any[], navigate: [] as any[] };
+  const toastCalls = { success: [] as string[], error: [] as string[] };
+  let reduxState: any = {
+    categories: { items: {}, ids: [] },
+    budgets: { items: {}, ids: [] },
+    transactions: { items: {}, dataVersion: 0 },
+    debts: { items: {}, payments: {} },
+    settings: { data: { currency: "EGP", billingPeriodStartDay: 1 } },
+  };
+  let dispatchImpl: (action: any) => any = () => ({ unwrap: async () => ({ id: "tx_mock" }) });
+  let lastAlert: { title: string; message?: string; buttons?: any[] } | null = null;
+  let sendAiChatMessageMock: (params: any) => Promise<any> = async () => ({
+    assistantMessage: {
+      id: "ai_new",
+      role: "assistant",
+      text: "Fresh reply",
+      createdAt: new Date().toISOString(),
+    },
+  });
+  let createLiveVoiceStreamerMock: (lang: any, file: string, cbs: any) => any = () => ({
+    pushStreamedText: () => {},
+    finish: async () => {},
+    cancel: () => {},
+  });
+  let getAIConfigMock: () => Promise<any> = async () => ({
+    provider: "gemini",
+    model: "gemini-3.8-flash",
+  });
+
+  const stableNavigation = {
+    goBack: () => {
+      navCalls.goBack += 1;
+    },
+    replace: (...args: any[]) => {
+      navCalls.replace.push(args);
+    },
+    navigate: (...args: any[]) => {
+      navCalls.navigate.push(args);
+    },
+  };
+  const stableDispatch = (action: any) => dispatchImpl(action);
+  const stableToast = {
+    showSuccess: (m: string) => toastCalls.success.push(m),
+    showError: (m: string) => toastCalls.error.push(m),
+  };
+  const stableLiveVoice = {
+    isSupported: false,
+    isActive: false,
+    activeChatSessionId: null,
+    expandLiveSession: () => {},
+    endLiveSession: async () => {},
+    startLiveSession: async () => {},
+  };
+
+  const loader = Module as any;
+  const origLoad = loader._load;
+  loader._load = function (request: string, parent: any, isMain: boolean) {
+    if (request === "react") return reactProxy;
+    if (request === "@react-navigation/native") {
+      return {
+        useNavigation: () => stableNavigation,
+        useRoute: () => ({ params: currentRouteParams }),
+      };
+    }
+    if (request === "react-redux") {
+      return {
+        useSelector: (sel: (s: any) => any) => sel(reduxState),
+        useDispatch: () => stableDispatch,
+      };
+    }
+    if (request === "../../../shared/ui" || request.endsWith("/shared/ui")) {
+      return {
+        useToast: () => stableToast,
+      };
+    }
+    if (request === "../../../shared/services/AlertService") {
+      return {
+        AlertService: {
+          alert: (title: string, message?: string, buttons?: any[]) => {
+            lastAlert = { title, message, buttons };
+          },
+        },
+      };
+    }
+    if (request === "../../auth/hooks/useIsOwner") {
+      return { useIsOwner: () => true };
+    }
+    if (request === "../providers/DeferredLiveVoiceProvider") {
+      return {
+        useLiveVoice: () => stableLiveVoice,
+      };
+    }
+    if (request === "../services/freshAiDataset") {
+      return {
+        loadFreshAiDataset: async (ds: any) => ({
+          ...ds,
+          transactions: ds?.transactions || [],
+          categories: ds?.categories || [],
+          budgets: ds?.budgets || [],
+          debts: ds?.debts || [],
+          debtPayments: ds?.debtPayments || [],
+          wallets: ds?.wallets || [],
+          currency: "EGP",
+          billingPeriodStartDay: 1,
+          includeSecretVaults: false,
+        }),
+      };
+    }
+    if (request === "@expo/vector-icons") {
+      return { Ionicons: "Ionicons" };
+    }
+    if (request.endsWith("/theme/ThemeProvider")) {
+      return {
+        useAppTheme: () => ({
+          isDark: false,
+          colors: {
+            primary: "#14B8A6",
+            onPrimary: "#FFFFFF",
+            primaryContainer: "#CCFBF1",
+            onPrimaryContainer: "#115E59",
+            surface: "#FFFFFF",
+            surfaceVariant: "#F1F5F9",
+            onBackground: "#0F172A",
+            onSurfaceVariant: "#64748B",
+            outlineVariant: "#CBD5E1",
+            error: "#DC2626",
+            errorContainer: "#FEE2E2",
+            onError: "#FFFFFF",
+            onErrorContainer: "#991B1B",
+          },
+          categoryPalette: {
+            green: { light: "#DCFCE7", dark: "#14532D", iconLight: "#15803D", iconDark: "#86EFAC" },
+            blue: { light: "#DBEAFE", dark: "#1E3A8A", iconLight: "#1D4ED8", iconDark: "#93C5FD" },
+            red: { light: "#FEE2E2", dark: "#7F1D1D", iconLight: "#DC2626", iconDark: "#FCA5A5" },
+          },
+        }),
+      };
+    }
+    if (request === "react-native") {
+      const base = origLoad.call(this, request, parent, isMain);
+      return {
+        ...base,
+        View: "View",
+        Text: "Text",
+        Image: "Image",
+        Pressable: "Pressable",
+        TouchableOpacity: "TouchableOpacity",
+        ActivityIndicator: "ActivityIndicator",
+        StyleSheet: {
+          create: (s: any) => s,
+          flatten: (s: any) => s,
+          hairlineWidth: 1,
+        },
+      };
+    }
+    return origLoad.call(this, request, parent, isMain);
+  };
+
+  // Seed real in-memory SQLite DB
+  const { DatabaseManager, runDatabaseMigrations } = require("../../src/infrastructure/database");
+  const { db } = require("../../src/infrastructure/database/repositories");
+  const { walletService } = require("../../src/features/wallets/services/walletService");
+  const { addTransaction } = require("../../src/features/transactions/store/transactionsSlice");
+  const { enqueuePendingProposal } = require("../../src/features/transactions/services/learningRulesService");
+  const AsyncStorage = require("@react-native-async-storage/async-storage").default;
+
+  const nativeDb = new DatabaseSync(":memory:");
+  const adapter = createRealSqliteAdapter(nativeDb);
+  await runDatabaseMigrations(adapter);
+  const dbManager = DatabaseManager.getInstance() as any;
+  dbManager.db = adapter;
+  dbManager.isInitialized = true;
+  dbManager.isInitializing = false;
+
+  try {
+    // ════════════════════════════════════════════════════════════════════════
+    // BLOCKER 1: Real useVoiceVerifyScreen handleEdit + saveEdit + handleConfirmAll
+    // ════════════════════════════════════════════════════════════════════════
+    const now = new Date();
+    nativeDb.exec(`
+      INSERT INTO wallets (id, name, type, initial_balance, is_secret, archived, updated_at, sync_updated_at, deleted, sync_status) VALUES
+        ('default_cash', 'Cash', 'cash', 1000, 0, 0, ${now.getTime()}, ${now.getTime()}, 0, 'synced'),
+        ('w_cib', 'CIB Bank', 'bank', 5000, 0, 0, ${now.getTime()}, ${now.getTime()}, 0, 'synced');
+    `);
+    await walletService.refreshCache();
+
+    const catFood = await db.categories.createCategory({
+      name: "Food",
+      type: "expense",
+      color: "#F97316",
+      icon: "fast-food-outline",
+      entryCount: 0,
+      updatedAt: now.getTime(),
+    });
+    const budgetFood = await db.budgets.createBudget({
+      name: "Food Budget",
+      amount: 3000,
+      currentBalance: 3000,
+      categoryId: catFood.id,
+      period: "monthly",
+      periodType: "monthly",
+      resetDay: 1,
+    });
+
+    reduxState = {
+      categories: { items: { [catFood.id]: catFood }, ids: [catFood.id] },
+      budgets: { items: { [budgetFood.id]: budgetFood }, ids: [budgetFood.id] },
+      transactions: { items: {}, dataVersion: 0 },
+      debts: { items: {}, payments: {} },
+      settings: { data: { currency: "EGP", billingPeriodStartDay: 1 } },
+    };
+
+    // Real addTransaction thunk execution backed by real SQLite DB
+    dispatchImpl = (action: any) => {
+      if (typeof action === "function") {
+        const promise = action(
+          () => {},
+          () => reduxState,
+          undefined,
+        );
+        return {
+          unwrap: async () => {
+            const res = await promise;
+            if (res?.error) throw new Error(res.payload || res.error.message);
+            return res?.payload ?? res;
+          },
+        };
+      }
+      return { unwrap: async () => action };
+    };
+
+    const { useVoiceVerifyScreen } = require("../../src/features/voice/hooks/useVoiceVerifyScreen");
+
+    // ── 1A: Editing a pending transfer preserves transfer type + source/dest wallets and debits+credits ──
+    const atmProp = await enqueuePendingProposal({
+      source: "sms",
+      parsed: {
+        amount: 500,
+        type: "transfer",
+        description: "ATM Withdrawal",
+        accountId: "w_cib",
+        toAccountId: "default_cash",
+        currency: "EGP",
+        date: now,
+        confidence: 0.9,
+        rawText: "",
+        sender: "CIB",
+        reference: "ATM_EDIT_1",
+      },
+      possibleDuplicate: false,
+      now: now.getTime(),
+    });
+
+    currentRouteParams = {
+      source: "pending",
+      parsedTransactions: [
+        {
+          amount: 500,
+          type: "transfer",
+          description: "ATM Withdrawal",
+          accountId: "w_cib",
+          toAccountId: "default_cash",
+          proposalId: atmProp.id,
+          sender: "CIB",
+          reference: "ATM_EDIT_1",
+          date: now.toISOString(),
+          rawText: "",
+        },
+      ],
+    };
+
+    const verifyHarness1 = createHookHarness(() => useVoiceVerifyScreen());
+    activeReactMock = verifyHarness1.reactMock;
+    verifyHarness1.mount();
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Invoke real handleEdit on transfer item
+    verifyHarness1.current().handleEdit(0);
+    assert.equal(verifyHarness1.current().editData.type, "transfer", "Blocker 1: handleEdit must preserve transfer type");
+    assert.equal(verifyHarness1.current().editData.accountId, "w_cib", "Blocker 1: handleEdit preserves source wallet");
+    assert.equal(verifyHarness1.current().editData.toAccountId, "default_cash", "Blocker 1: handleEdit preserves destination wallet");
+    assert.equal(verifyHarness1.current().editData.categoryId, "", "Blocker 1: transfer edit has no category");
+    assert.equal(verifyHarness1.current().editData.budgetId, undefined, "Blocker 1: transfer edit has no budget");
+
+    // Change amount 500 -> 600 and save via real saveEdit
+    verifyHarness1.current().setEditData((prev: any) => ({
+      ...prev,
+      amount: "600",
+      description: "Edited ATM Cash",
+    }));
+    verifyHarness1.current().saveEdit();
+
+    const editedEntry = verifyHarness1.current().parsedTransactions[0];
+    assert.equal(editedEntry.type, "transfer", "Blocker 1: saveEdit must NOT convert transfer to expense");
+    assert.equal(editedEntry.amount, 600);
+    assert.equal(editedEntry.accountId, "w_cib");
+    assert.equal(editedEntry.toAccountId, "default_cash");
+    assert.equal(editedEntry.categoryId, undefined);
+    assert.equal(editedEntry.budgetId, undefined);
+
+    // Confirm via real handleConfirmAll -> executes real addTransaction -> SQLite
+    await verifyHarness1.current().handleConfirmAll();
+    verifyHarness1.unmount();
+
+    const walletsAfter1A = await db.wallets.getAllWallets();
+    const dash1A = await db.transactions.getDashboardAggregates({
+      startIso: new Date(now.getTime() - 86400000).toISOString(),
+      endIso: new Date(now.getTime() + 86400000).toISOString(),
+      prevStartIso: new Date(now.getTime() - 172800000).toISOString(),
+      prevEndIso: new Date(now.getTime() - 86400000).toISOString(),
+      todayStartIso: new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString(),
+      todayEndIso: new Date(now.getTime() + 86400000).toISOString(),
+      wallets: walletsAfter1A,
+      budgets: [{ id: budgetFood.id, categoryId: budgetFood.categoryId, deleted: false }],
+    });
+    assert.equal(dash1A.walletBalances["w_cib"], 4400, "Blocker 1: edited transfer debits source wallet by 600");
+    assert.equal(dash1A.walletBalances["default_cash"], 1600, "Blocker 1: edited transfer credits destination wallet by 600");
+    assert.equal(dash1A.totalExpenses, 0, "Blocker 1: edited transfer never counted in expenses");
+    assert.equal(dash1A.budgetedExpenses, 0, "Blocker 1: edited transfer never counted in budgets");
+
+    // ── 1B: Invalid-wallet transfers (src==dst and phantom wallet) skip with per-item error, confirm valid rest, and succeed after wallet edit ──
+    navCalls.goBack = 0;
+    toastCalls.error.length = 0;
+    toastCalls.success.length = 0;
+
+    currentRouteParams = {
+      source: "pending",
+      parsedTransactions: [
+        {
+          amount: 200,
+          type: "transfer",
+          description: "Same Wallet Transfer",
+          accountId: "w_cib",
+          toAccountId: "w_cib",
+          date: now.toISOString(),
+          rawText: "",
+        },
+        {
+          amount: 75,
+          type: "expense",
+          description: "Lunch",
+          categoryId: catFood.id,
+          budgetId: budgetFood.id,
+          accountId: "default_cash",
+          date: now.toISOString(),
+          rawText: "",
+        },
+        {
+          amount: 300,
+          type: "transfer",
+          description: "Phantom Wallet Transfer",
+          accountId: "w_cib",
+          toAccountId: "w_phantom_deleted",
+          date: now.toISOString(),
+          rawText: "",
+        },
+      ],
+    };
+
+    const verifyHarness1B = createHookHarness(() => useVoiceVerifyScreen());
+    activeReactMock = verifyHarness1B.reactMock;
+    verifyHarness1B.mount();
+    await new Promise((r) => setTimeout(r, 10));
+
+    await verifyHarness1B.current().handleConfirmAll();
+
+    // Valid expense MUST have been confirmed; 2 invalid transfers remain with per-item errors
+    assert.equal(navCalls.goBack, 0, "Blocker 1: stays on screen when invalid items were skipped");
+    assert.equal(verifyHarness1B.current().parsedTransactions.length, 2, "Blocker 1: confirmed valid item removed, 2 invalid transfers remain");
+    assert.ok(verifyHarness1B.current().itemErrors[0], "Blocker 1: src==dst transfer receives per-item error");
+    assert.ok(verifyHarness1B.current().itemErrors[1], "Blocker 1: phantom-wallet transfer receives per-item error");
+
+    // Remedy both transfers via real handleEdit -> setEditData -> saveEdit
+    verifyHarness1B.current().handleEdit(0);
+    verifyHarness1B.current().setEditData((prev: any) => ({ ...prev, toAccountId: "default_cash" }));
+    verifyHarness1B.current().saveEdit();
+    assert.equal(verifyHarness1B.current().itemErrors[0], undefined, "Blocker 1: error clears after wallet edit");
+
+    verifyHarness1B.current().handleEdit(1);
+    verifyHarness1B.current().setEditData((prev: any) => ({ ...prev, toAccountId: "default_cash" }));
+    verifyHarness1B.current().saveEdit();
+    assert.equal(verifyHarness1B.current().itemErrors[1], undefined, "Blocker 1: phantom wallet error clears after edit");
+
+    await verifyHarness1B.current().handleConfirmAll();
+    verifyHarness1B.unmount();
+
+    assert.equal(navCalls.goBack, 1, "Blocker 1: navigates back once all remaining items succeed");
+    const dash1B = await db.transactions.getDashboardAggregates({
+      startIso: new Date(now.getTime() - 86400000).toISOString(),
+      endIso: new Date(now.getTime() + 86400000).toISOString(),
+      prevStartIso: new Date(now.getTime() - 172800000).toISOString(),
+      prevEndIso: new Date(now.getTime() - 86400000).toISOString(),
+      todayStartIso: new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString(),
+      todayEndIso: new Date(now.getTime() + 86400000).toISOString(),
+      wallets: walletsAfter1A,
+      budgets: [{ id: budgetFood.id, categoryId: budgetFood.categoryId, deleted: false }],
+    });
+    // w_cib: 4400 - 200 - 300 = 3900; default_cash: 1600 - 75 + 200 + 300 = 2025; totalExpenses = 75
+    assert.equal(dash1B.walletBalances["w_cib"], 3900, "Blocker 1: remedied transfers debit source wallet");
+    assert.equal(dash1B.walletBalances["default_cash"], 2025, "Blocker 1: remedied transfers credit destination wallet minus expense");
+    assert.equal(dash1B.totalExpenses, 75, "Blocker 1: only the 75 EGP expense counts as expense");
+
+    // ════════════════════════════════════════════════════════════════════════
+    // BLOCKERS 2 & 3: Real useAiChatScreen + real AiChatBubble
+    // ════════════════════════════════════════════════════════════════════════
+    const aiChatService = require("../../src/features/analysis/services/aiChatService");
+    const aiVoiceService = require("../../src/features/analysis/services/aiVoiceService");
+    const aiConfigService = require("../../src/infrastructure/ai/aiConfigService");
+
+    const origSendAiChatMessage = aiChatService.sendAiChatMessage;
+    const origCreateLiveVoiceStreamer = aiVoiceService.createLiveVoiceStreamer;
+    const origStopAiSpeech = aiVoiceService.stopAiSpeech;
+    const origGetAiConfig = aiConfigService.getAIConfig;
+
+    aiChatService.sendAiChatMessage = (p: any) => sendAiChatMessageMock(p);
+    aiVoiceService.createLiveVoiceStreamer = (l: any, f: string, c: any) =>
+      createLiveVoiceStreamerMock(l, f, c);
+    aiVoiceService.stopAiSpeech = async () => {};
+    aiConfigService.getAIConfig = () => getAIConfigMock();
+
+    try {
+      const { useAiChatScreen } = require("../../src/features/analysis/hooks/useAiChatScreen");
+      const { AiChatBubble } = require("../../src/features/analysis/components/AiChatBubble");
+
+      // ── BLOCKER 2A: Proposal confirm disabled while isSending & guarded in handleConfirmProposedActions ──
+      await AsyncStorage.clear();
+      const proposalMsg = {
+        id: "a1",
+        role: "assistant" as const,
+        text: "Original full reply with proposal",
+        audioUri: "file:///orig_reply.wav",
+        audioDurationMs: 2500,
+        isVoiceMessage: true,
+        createdAt: "2026-12-29T10:00:05.000Z",
+        proposalStatus: "pending" as const,
+        proposedActions: [
+          {
+            id: "act_1",
+            kind: "create_transaction" as const,
+            type: "expense" as const,
+            amount: 120,
+            description: "Groceries",
+            categoryId: catFood.id,
+            categoryName: "Food",
+            accountId: "default_cash",
+            accountName: "Cash",
+            date: "2026-12-29",
+          },
+        ],
+      };
+      const baseSession = {
+        id: "sess_blocker2",
+        title: "Blocker 2",
+        periodFilter: "This Month" as const,
+        language: "en" as const,
+        createdAt: "2026-12-29T10:00:00.000Z",
+        updatedAt: "2026-12-29T10:00:05.000Z",
+        messages: [
+          {
+            id: "u1",
+            role: "user" as const,
+            text: "Log 120 groceries",
+            createdAt: "2026-12-29T10:00:00.000Z",
+          },
+          proposalMsg,
+        ],
+      };
+      await aiChatService.saveAiChatSession(baseSession);
+
+      let confirmedDispatchCount = 0;
+      dispatchImpl = () => ({
+        unwrap: async () => {
+          confirmedDispatchCount += 1;
+          return { id: `tx_chat_${confirmedDispatchCount}` };
+        },
+      });
+
+      currentRouteParams = {};
+      const chatHarness2 = createHookHarness(() => useAiChatScreen());
+      activeReactMock = chatHarness2.reactMock;
+      chatHarness2.mount();
+      await new Promise((r) => setTimeout(r, 30));
+
+      assert.equal(chatHarness2.current().messages.length, 2, "Blocker 2: loaded persisted session");
+
+      const regenDeferred = makeDeferred<any>();
+      sendAiChatMessageMock = async () => regenDeferred.promise;
+
+      // Start regenerate via real handleRetryMessage
+      chatHarness2.current().handleRetryMessage(proposalMsg);
+      assert.equal(chatHarness2.current().isSending, true, "Blocker 2: isSending set synchronously on regenerate");
+
+      // Real AiChatBubble disables Confirm & Save and Cancel while isSending
+      const bubbleTree = AiChatBubble({
+        message: proposalMsg,
+        isLastMessage: true,
+        showFollowUps: false,
+        disabled: chatHarness2.current().isSending,
+        onConfirmProposal: chatHarness2.current().handleConfirmProposedActions,
+        onCancelProposal: chatHarness2.current().handleCancelProposedActions,
+        onSelectFollowUp: () => {},
+      });
+      const touchables = findElements(bubbleTree, (n) => n.type === "TouchableOpacity");
+      const confirmBtn = touchables.find((t) => extractText(t).includes("Confirm & Save"));
+      const cancelBtn = touchables.find((t) => extractText(t).includes("Cancel"));
+      assert.ok(confirmBtn, "Blocker 2: Confirm & Save button rendered");
+      assert.equal(confirmBtn.props.disabled, true, "Blocker 2: Confirm & Save MUST be disabled while isSending");
+      assert.equal(cancelBtn?.props?.disabled, true, "Blocker 2: Cancel MUST be disabled while isSending");
+
+      // Calling real handleConfirmProposedActions directly mid-regenerate MUST be blocked
+      await chatHarness2.current().handleConfirmProposedActions("a1", ["act_1"]);
+      assert.equal(confirmedDispatchCount, 0, "Blocker 2: handleConfirmProposedActions blocked while regenerate in flight");
+
+      // Regenerate fails -> original reply restored cleanly with 0 duplicate writes
+      regenDeferred.reject(new Error("Network error"));
+      await new Promise((r) => setTimeout(r, 30));
+
+      assert.equal(chatHarness2.current().isSending, false);
+      assert.equal(chatHarness2.current().messages[1].text, "Original full reply with proposal");
+      assert.equal(chatHarness2.current().messages[1].proposalStatus, "pending");
+      assert.equal(confirmedDispatchCount, 0);
+
+      // Now confirm once after regenerate settles -> saves exactly once
+      await chatHarness2.current().handleConfirmProposedActions("a1", ["act_1"]);
+      assert.equal(confirmedDispatchCount, 1, "Blocker 2: confirming after regenerate settles saves exactly once");
+
+      // ── BLOCKER 2B: Voice regenerate onAudioSaved does NOT persist partial text over original ──
+      // Reset session to clean original reply with voice replies enabled
+      const voiceOrigMsg = {
+        ...proposalMsg,
+        proposalStatus: "pending" as const,
+      };
+      await aiChatService.saveAiChatSession({
+        ...baseSession,
+        messages: [baseSession.messages[0], voiceOrigMsg],
+      });
+      chatHarness2.unmount();
+
+      const chatHarness2B = createHookHarness(() => useAiChatScreen());
+      activeReactMock = chatHarness2B.reactMock;
+      chatHarness2B.mount();
+      await new Promise((r) => setTimeout(r, 30));
+
+      chatHarness2B.current().toggleVoiceReplies();
+      assert.equal(chatHarness2B.current().voiceRepliesEnabled, true);
+
+      let partialAudioFired = false;
+      createLiveVoiceStreamerMock = (_lang, _file, cbs) => ({
+        pushStreamedText: () => {
+          if (!partialAudioFired) {
+            partialAudioFired = true;
+            cbs.onAudioSaved({ uri: "file:///partial_failed.wav", durationMs: 800 });
+          }
+        },
+        finish: async () => {},
+        cancel: () => {},
+      });
+      sendAiChatMessageMock = async (params) => {
+        params.onStreamText?.("Partial streamed text that will fail...");
+        throw new Error("Stream disconnected mid-way");
+      };
+
+      chatHarness2B.current().handleRetryMessage(voiceOrigMsg);
+      await new Promise((r) => setTimeout(r, 40));
+
+      assert.equal(partialAudioFired, true, "Blocker 2B: onAudioSaved fired during partial stream");
+      const persistedAfterVoiceFail = (await aiChatService.getAiChatSessions()).find(
+        (s: any) => s.id === "sess_blocker2",
+      );
+      assert.equal(
+        persistedAfterVoiceFail?.messages[1]?.text,
+        "Original full reply with proposal",
+        "Blocker 2B: voice regenerate onAudioSaved MUST NOT persist partial text over original",
+      );
+      assert.equal(
+        persistedAfterVoiceFail?.messages[1]?.audioUri,
+        "file:///orig_reply.wav",
+        "Blocker 2B: original audioUri preserved in storage on regenerate failure",
+      );
+      assert.equal(
+        chatHarness2B.current().messages[1].text,
+        "Original full reply with proposal",
+        "Blocker 2B: in-memory message restored to original",
+      );
+      chatHarness2B.unmount();
+
+      // ── BLOCKER 3A: Edit-replace send failure restores full original conversation & never persists truncation ──
+      await AsyncStorage.clear();
+      const fourMsgSession = {
+        id: "sess_blocker3",
+        title: "Blocker 3",
+        periodFilter: "This Month" as const,
+        language: "en" as const,
+        createdAt: "2026-12-29T10:00:00.000Z",
+        updatedAt: "2026-12-29T10:02:00.000Z",
+        messages: [
+          { id: "u1", role: "user" as const, text: "First question", createdAt: "2026-12-29T10:00:00.000Z" },
+          { id: "a1", role: "assistant" as const, text: "First answer", createdAt: "2026-12-29T10:00:05.000Z" },
+          { id: "u2", role: "user" as const, text: "Second question", createdAt: "2026-12-29T10:01:00.000Z" },
+          { id: "a2", role: "assistant" as const, text: "Second answer", createdAt: "2026-12-29T10:01:05.000Z" },
+        ],
+      };
+      await aiChatService.saveAiChatSession(fourMsgSession);
+
+      const chatHarness3 = createHookHarness(() => useAiChatScreen());
+      activeReactMock = chatHarness3.reactMock;
+      chatHarness3.mount();
+      await new Promise((r) => setTimeout(r, 30));
+
+      assert.deepEqual(
+        chatHarness3.current().messages.map((m: any) => m.id),
+        ["u1", "a1", "u2", "a2"],
+      );
+
+      // Enter edit mode on u1 via real menu handlers
+      chatHarness3.current().handleOpenMessageMenu(fourMsgSession.messages[0], {
+        x: 10,
+        y: 10,
+        width: 100,
+        height: 40,
+      });
+      chatHarness3.current().handleSelectMessageMenuAction("edit");
+      chatHarness3.current().setInputText("Edited first question");
+
+      sendAiChatMessageMock = async () => {
+        throw new Error("Offline during edit-replace");
+      };
+      lastAlert = null;
+      await chatHarness3.current().sendMessage();
+      assert.ok(lastAlert, "Blocker 3A: edit with following replies prompts Replace vs Send as new");
+      const replaceBtn = (lastAlert as any).buttons?.find(
+        (b: any) => b.text === "Replace from here",
+      );
+      assert.ok(replaceBtn, "Blocker 3A: Replace from here button present");
+
+      // Trigger Replace from here and wait for failed send to settle
+      replaceBtn.onPress();
+      await new Promise((r) => setTimeout(r, 40));
+
+      assert.deepEqual(
+        chatHarness3.current().messages.map((m: any) => m.id),
+        ["u1", "a1", "u2", "a2"],
+        "Blocker 3A: full original conversation restored in memory when edit-replace fails",
+      );
+      const persistedAfterEditFail = (await aiChatService.getAiChatSessions()).find(
+        (s: any) => s.id === "sess_blocker3",
+      );
+      assert.deepEqual(
+        persistedAfterEditFail?.messages.map((m: any) => m.id),
+        ["u1", "a1", "u2", "a2"],
+        "Blocker 3A: truncation MUST NOT be persisted when edit-replace send fails",
+      );
+      assert.equal(
+        chatHarness3.current().editingMessageId,
+        "u1",
+        "Blocker 3A: edit target restored on failure so user can retry",
+      );
+
+      // ── BLOCKER 3B: Double-submit window closed synchronously BEFORE async validation await ──
+      const configDeferred = makeDeferred<any>();
+      getAIConfigMock = () => configDeferred.promise;
+      let sendCallCount = 0;
+      sendAiChatMessageMock = async () => {
+        sendCallCount += 1;
+        return {
+          assistantMessage: {
+            id: "ai_replaced",
+            role: "assistant",
+            text: "Replaced reply",
+            createdAt: new Date().toISOString(),
+          },
+        };
+      };
+
+      // Put an image on u1 so edit-replace runs async getAIConfig() vision validation
+      const imgSession = {
+        ...fourMsgSession,
+        messages: [
+          {
+            ...fourMsgSession.messages[0],
+            imageUri: "file:///retained_receipt.jpg",
+          },
+          ...fourMsgSession.messages.slice(1),
+        ],
+      };
+      await aiChatService.saveAiChatSession(imgSession);
+      chatHarness3.unmount();
+
+      const chatHarness3B = createHookHarness(() => useAiChatScreen());
+      activeReactMock = chatHarness3B.reactMock;
+      chatHarness3B.mount();
+      await new Promise((r) => setTimeout(r, 30));
+
+      chatHarness3B.current().handleOpenMessageMenu(imgSession.messages[0], {
+        x: 10,
+        y: 10,
+        width: 100,
+        height: 40,
+      });
+      chatHarness3B.current().handleSelectMessageMenuAction("edit");
+      chatHarness3B.current().setInputText("Edited with image");
+
+      lastAlert = null;
+      await chatHarness3B.current().sendMessage();
+      const replaceBtn2 = (lastAlert as any).buttons?.find(
+        (b: any) => b.text === "Replace from here",
+      );
+      assert.ok(replaceBtn2);
+
+      // Fire Replace from here TWICE back-to-back while getAIConfig validation is still awaiting!
+      replaceBtn2.onPress();
+      assert.equal(
+        chatHarness3B.current().isSending,
+        true,
+        "Blocker 3B: isSending MUST be true synchronously BEFORE async validation await",
+      );
+      replaceBtn2.onPress();
+
+      // Resolve async validation and let send complete
+      configDeferred.resolve({ provider: "gemini", model: "gemini-3.8-flash" });
+      await new Promise((r) => setTimeout(r, 40));
+
+      assert.equal(
+        sendCallCount,
+        1,
+        "Blocker 3B: double-submit during validation await must invoke sendAiChatMessage exactly ONCE",
+      );
+      assert.equal(chatHarness3B.current().isSending, false);
+      chatHarness3B.unmount();
+    } finally {
+      aiChatService.sendAiChatMessage = origSendAiChatMessage;
+      aiVoiceService.createLiveVoiceStreamer = origCreateLiveVoiceStreamer;
+      aiVoiceService.stopAiSpeech = origStopAiSpeech;
+      aiConfigService.getAIConfig = origGetAiConfig;
+    }
+
+    console.log("blockerHandlers tests passed");
+  } finally {
+    loader._load = origLoad;
+    nativeDb.close();
+  }
+}
+
+if (require.main === module) {
+  runBlockerHandlerTests().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

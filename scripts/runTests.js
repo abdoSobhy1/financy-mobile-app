@@ -254,8 +254,10 @@ if (process.argv.includes("--login-sync-test")) {
   require("../tests/unit/aiChatImagesAndMenu.test.ts").runAiChatImagesAndMenuTests();
 } else if (process.argv.includes("--pending-quick-reply-test")) {
   require("../tests/unit/pendingInboxAndQuickReply.test.ts").runPendingInboxAndQuickReplyTests();
+} else if (process.argv.includes("--blocker-handlers-test")) {
+  require("../tests/unit/blockerHandlers.test.ts").runBlockerHandlerTests();
 } else {
-for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test", "--three-items-test", "--chat-media-menu-test", "--pending-quick-reply-test"]) {
+for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test", "--three-items-test", "--chat-media-menu-test", "--pending-quick-reply-test", "--blocker-handlers-test"]) {
   const regression = require("node:child_process").spawnSync(
     process.execPath, [__filename, flag], { stdio: "inherit" },
   );

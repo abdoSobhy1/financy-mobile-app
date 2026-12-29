@@ -156,13 +156,15 @@ export function useVoiceVerifyScreen() {
   }, [route.params?.receiptSummary]);
 
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [itemErrors, setItemErrors] = useState<Record<number, string>>({});
   const [editData, setEditData] = useState<{
     amount: string;
     description: string;
     categoryId: string;
-    type: "income" | "expense";
+    type: "income" | "expense" | "transfer";
     budgetId?: string;
     accountId?: string;
+    toAccountId?: string;
   }>({
     amount: "",
     description: "",
@@ -170,6 +172,7 @@ export function useVoiceVerifyScreen() {
     type: "expense",
     budgetId: undefined,
     accountId: undefined,
+    toAccountId: undefined,
   });
 
   const [showCreateCategoryModal, setShowCreateCategoryModal] = useState(false);
@@ -264,20 +267,27 @@ export function useVoiceVerifyScreen() {
   const handleConfirmAll = async () => {
     if (isSaving || parsedTransactions.length === 0) return;
 
-    const invalidAmountIdx = parsedTransactions.findIndex(
-      (t) => !Number.isFinite(Number(t.amount)) || Number(t.amount) <= 0,
+    const knownWallets =
+      wallets.length > 0
+        ? wallets
+        : await walletService.getWallets().catch(() => []);
+    const validWalletIds = new Set(
+      knownWallets
+        .filter((w) => w && !w.deleted && !w.archived)
+        .map((w) => w.id),
     );
-    if (invalidAmountIdx >= 0) {
-      showError("Please enter a valid amount greater than 0 before saving.");
-      handleEdit(invalidAmountIdx);
-      return;
-    }
 
-    const preparedPayloads: PendingConfirmPayload[] = [];
+    const validItems: Array<{ index: number; payload: PendingConfirmPayload }> = [];
+    const validationErrors: Record<number, string> = {};
     const now = new Date();
 
     for (let i = 0; i < parsedTransactions.length; i += 1) {
       const t = parsedTransactions[i];
+      if (!Number.isFinite(Number(t.amount)) || Number(t.amount) <= 0) {
+        validationErrors[i] = "Please enter a valid amount greater than 0 before saving.";
+        continue;
+      }
+
       const isTransfer = t.type === "transfer";
       const nonTransferType: "income" | "expense" =
         t.type === "income" ? "income" : "expense";
@@ -307,19 +317,32 @@ export function useVoiceVerifyScreen() {
         safeDate,
         fallbackNote: summary?.merchant ? `From: ${summary.merchant}` : "",
         formatAmount: formatMoneyInput,
+        validWalletIds: validWalletIds.size > 0 ? validWalletIds : undefined,
       });
       if (!built.ok) {
-        showError(built.error);
-        if (!isTransfer) handleEdit(i);
-        return;
+        validationErrors[i] = built.error;
+        continue;
       }
-      preparedPayloads.push(built.payload);
+      validItems.push({ index: i, payload: built.payload });
+    }
+
+    if (validItems.length === 0) {
+      setItemErrors(validationErrors);
+      const firstInvalidIdx = Number(Object.keys(validationErrors)[0] ?? 0);
+      showError(
+        validationErrors[firstInvalidIdx] ||
+          "Please fix the highlighted items before saving.",
+      );
+      handleEdit(firstInvalidIdx);
+      return;
     }
 
     setIsSaving(true);
     let savedCount = 0;
+    const savedIndices = new Set<number>();
     try {
-      for (const payload of preparedPayloads) {
+      for (const item of validItems) {
+        const { payload } = item;
         const {
           merchant,
           sender,
@@ -329,68 +352,97 @@ export function useVoiceVerifyScreen() {
           reference,
           ...txPayload
         } = payload;
-        const createdTx: any = await dispatch(
-          addTransaction({
-            ...txPayload,
-            categoryId: txPayload.categoryId || "",
-            ...(accountId ? { accountId } : {}),
-            ...(toAccountId ? { toAccountId } : {}),
-          } as any),
-        ).unwrap();
-        savedCount += 1;
-        if (proposalId) {
-          await resolvePendingProposal(proposalId, "approved").catch(() => {});
-          const amtNum = parseMoneyInput(payload.amount);
-          await recordConfirmedDedupe({
-            source: source === "pending" ? "pending" : source,
-            sender,
-            reference,
-            amount: amtNum,
-            type: payload.type,
-            merchant: merchant || payload.description,
-            timestampMs: payload.date.getTime(),
-            transactionId: createdTx?.id || "",
-            proposalId,
-          }).catch(() => {});
-        }
-        if (payload.type === "transfer") {
-          if (sender && accountId) {
-            learnFromUserCorrection({
+        try {
+          const createdTx: any = await dispatch(
+            addTransaction({
+              ...txPayload,
+              categoryId: txPayload.categoryId || "",
+              ...(accountId ? { accountId } : {}),
+              ...(toAccountId ? { toAccountId } : {}),
+            } as any),
+          ).unwrap();
+          savedIndices.add(item.index);
+          savedCount += 1;
+          if (proposalId) {
+            await resolvePendingProposal(proposalId, "approved").catch(() => {});
+            const amtNum = parseMoneyInput(payload.amount);
+            await recordConfirmedDedupe({
+              source: source === "pending" ? "pending" : source,
               sender,
+              reference,
+              amount: amtNum,
+              type: payload.type,
+              merchant: merchant || payload.description,
+              timestampMs: payload.date.getTime(),
+              transactionId: createdTx?.id || "",
+              proposalId,
+            }).catch(() => {});
+          }
+          if (payload.type === "transfer") {
+            if (sender && accountId) {
+              learnFromUserCorrection({
+                sender,
+                walletId: accountId,
+                source: "learned",
+              }).catch(() => {});
+            }
+          } else if (payload.categoryId) {
+            learnFromUserCorrection({
+              merchant: merchant || payload.description,
+              sender,
+              categoryId: payload.categoryId,
               walletId: accountId,
+              categoryName: categoriesMap[payload.categoryId]?.name,
               source: "learned",
             }).catch(() => {});
+            const amt = parseMoneyInput(payload.amount);
+            if (payload.type === "expense" && amt > 0) {
+              recordCapturePattern({
+                categoryId: payload.categoryId,
+                amount: amt,
+                date: payload.date,
+              }).catch(() => {});
+            }
           }
-        } else if (payload.categoryId) {
-          learnFromUserCorrection({
-            merchant: merchant || payload.description,
-            sender,
-            categoryId: payload.categoryId,
-            walletId: accountId,
-            categoryName: categoriesMap[payload.categoryId]?.name,
-            source: "learned",
-          }).catch(() => {});
-          const amt = parseMoneyInput(payload.amount);
-          if (payload.type === "expense" && amt > 0) {
-            recordCapturePattern({
-              categoryId: payload.categoryId,
-              amount: amt,
-              date: payload.date,
-            }).catch(() => {});
+        } catch (itemErr: any) {
+          validationErrors[item.index] =
+            itemErr?.message || "Failed to save transaction.";
+        }
+      }
+
+      const remaining: ParsedTransaction[] = [];
+      const remappedErrors: Record<number, string> = {};
+      for (let i = 0; i < parsedTransactions.length; i += 1) {
+        if (!savedIndices.has(i)) {
+          const nextIdx = remaining.length;
+          remaining.push(parsedTransactions[i]);
+          if (validationErrors[i]) {
+            remappedErrors[nextIdx] = validationErrors[i];
           }
         }
       }
-      showSuccess(`Saved ${savedCount} transaction${savedCount !== 1 ? "s" : ""}`);
-      if (source === "pending") {
-        navigation.goBack();
+
+      if (remaining.length === 0) {
+        setItemErrors({});
+        showSuccess(`Saved ${savedCount} transaction${savedCount !== 1 ? "s" : ""}`);
+        if (source === "pending") {
+          navigation.goBack();
+        } else {
+          navigation.replace("TransactionList");
+        }
       } else {
-        navigation.replace("TransactionList");
+        setParsedTransactions(remaining);
+        setItemErrors(remappedErrors);
+        if (savedCount > 0) {
+          showSuccess(`Saved ${savedCount} transaction${savedCount !== 1 ? "s" : ""}`);
+        }
+        const firstErr = Object.values(remappedErrors)[0];
+        showError(
+          firstErr
+            ? `Skipped ${remaining.length} item${remaining.length !== 1 ? "s" : ""}: ${firstErr}`
+            : `Skipped ${remaining.length} item${remaining.length !== 1 ? "s" : ""} that need attention.`,
+        );
       }
-    } catch (e: any) {
-      if (savedCount > 0) {
-        setParsedTransactions((prev) => prev.slice(savedCount));
-      }
-      showError(e?.message || "Failed to save transactions");
     } finally {
       setIsSaving(false);
     }
@@ -486,13 +538,21 @@ export function useVoiceVerifyScreen() {
   // ── Edit helpers ────────────────────────────────────────────────────
   const handleEdit = (index: number) => {
     const tx = parsedTransactions[index];
+    if (!tx) return;
+    const txType: "income" | "expense" | "transfer" =
+      tx.type === "transfer"
+        ? "transfer"
+        : tx.type === "income"
+          ? "income"
+          : "expense";
     setEditData({
       amount: tx.amount?.toString() || "",
       description: tx.description || "",
-      categoryId: tx.categoryId || "",
-      type: tx.type === "income" ? "income" : "expense",
-      budgetId: tx.budgetId,
+      categoryId: txType === "transfer" ? "" : tx.categoryId || "",
+      type: txType,
+      budgetId: txType === "transfer" ? undefined : tx.budgetId,
       accountId: tx.accountId,
+      toAccountId: txType === "transfer" ? tx.toAccountId : undefined,
     });
     setEditingIndex(index);
   };
@@ -500,7 +560,12 @@ export function useVoiceVerifyScreen() {
   const saveEdit = () => {
     if (editingIndex === null) return;
     const amountVal = parseMoneyInput(editData.amount);
-    const resolvedDescription = resolveDescription(editData.description, editData.categoryId);
+    const isTransfer = editData.type === "transfer";
+    const resolvedDescription = isTransfer
+      ? (editData.description || "").trim() ||
+        parsedTransactions[editingIndex]?.description ||
+        "Transfer"
+      : resolveDescription(editData.description, editData.categoryId);
 
     if (editingIndex >= parsedTransactions.length) {
       // Adding a new manual item
@@ -508,10 +573,11 @@ export function useVoiceVerifyScreen() {
         ...prev,
         {
           amount: amountVal > 0 ? amountVal : 0,
-          description: resolvedDescription || "New Item",
-          categoryId: editData.categoryId,
-          budgetId: editData.budgetId,
+          description: resolvedDescription || (isTransfer ? "Transfer" : "New Item"),
+          categoryId: isTransfer ? undefined : editData.categoryId,
+          budgetId: isTransfer ? undefined : editData.budgetId,
           accountId: editData.accountId,
+          ...(isTransfer ? { toAccountId: editData.toAccountId } : {}),
           confidence: 1.0,
           rawText: resolvedDescription,
           type: editData.type,
@@ -520,16 +586,26 @@ export function useVoiceVerifyScreen() {
       ]);
     } else {
       const updated = [...parsedTransactions];
+      const existing = updated[editingIndex];
       updated[editingIndex] = {
-        ...updated[editingIndex],
-        amount: amountVal > 0 ? amountVal : updated[editingIndex].amount,
+        ...existing,
+        amount: amountVal > 0 ? amountVal : existing.amount,
         description: resolvedDescription,
-        categoryId: editData.categoryId,
+        categoryId: isTransfer ? undefined : editData.categoryId,
         type: editData.type,
-        budgetId: editData.budgetId,
-        accountId: editData.accountId || updated[editingIndex].accountId,
+        budgetId: isTransfer ? undefined : editData.budgetId,
+        accountId: editData.accountId || existing.accountId,
+        toAccountId: isTransfer
+          ? editData.toAccountId || existing.toAccountId
+          : undefined,
       };
       setParsedTransactions(updated);
+      setItemErrors((prev) => {
+        if (!prev[editingIndex]) return prev;
+        const next = { ...prev };
+        delete next[editingIndex];
+        return next;
+      });
     }
     setEditingIndex(null);
   };
@@ -539,6 +615,15 @@ export function useVoiceVerifyScreen() {
     if (target?.proposalId) {
       resolvePendingProposal(target.proposalId, "dismissed").catch(() => {});
     }
+    setItemErrors((prev) => {
+      const next: Record<number, string> = {};
+      for (const [k, msg] of Object.entries(prev)) {
+        const idx = Number(k);
+        if (idx < index) next[idx] = msg;
+        else if (idx > index) next[idx - 1] = msg;
+      }
+      return next;
+    });
     setParsedTransactions((prev) => {
       const next = prev.filter((_, i) => i !== index);
       if (source === "pending" && next.length === 0) {
@@ -701,6 +786,7 @@ export function useVoiceVerifyScreen() {
     audioUri,
     isAiParsed,
     parsedTransactions,
+    itemErrors,
     editingIndex,
     setEditingIndex,
     editData,

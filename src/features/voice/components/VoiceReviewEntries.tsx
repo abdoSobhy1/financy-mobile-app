@@ -11,6 +11,7 @@ import { Card, IconChip } from "../../../shared/ui";
 interface VoiceReviewEntriesProps {
   source: VoiceVerifyScreenController["source"];
   parsedTransactions: VoiceVerifyScreenController["parsedTransactions"];
+  itemErrors?: VoiceVerifyScreenController["itemErrors"];
   summary: VoiceVerifyScreenController["summary"];
   totalAmount: VoiceVerifyScreenController["totalAmount"];
   itemsSum: VoiceVerifyScreenController["itemsSum"];
@@ -34,6 +35,7 @@ interface VoiceReviewEntriesProps {
 export function VoiceReviewEntries({
   source,
   parsedTransactions,
+  itemErrors,
   summary,
   totalAmount,
   itemsSum,
@@ -271,37 +273,44 @@ export function VoiceReviewEntries({
         const category = tx.categoryId ? categoriesMap[tx.categoryId] : null;
         const budget = tx.budgetId && budgetsMap ? budgetsMap[tx.budgetId] : null;
         const wallet = tx.accountId && wallets ? wallets.find((w) => w.id === tx.accountId) : null;
+        const toWallet = tx.toAccountId && wallets ? wallets.find((w) => w.id === tx.toAccountId) : null;
+        const itemError = itemErrors?.[index];
         const iconColor = category?.color || colors.primary;
         const transactionType = tx.type || "expense";
         const isIncome = transactionType === "income";
+        const isTransfer = transactionType === "transfer";
         const typeLabel = isIncome
           ? "Income"
-          : transactionType === "transfer"
+          : isTransfer
             ? "Transfer"
             : "Expense";
         const typeBackground = isIncome
           ? colors.primaryContainer
-          : transactionType === "transfer"
+          : isTransfer
             ? colors.secondaryContainer
             : colors.errorContainer;
         const typeForeground = isIncome
           ? colors.onPrimaryContainer
-          : transactionType === "transfer"
+          : isTransfer
             ? colors.onSecondaryContainer
             : colors.onErrorContainer;
-        const itemLabel = tx.description?.trim() || category?.name || "Item";
+        const itemLabel = tx.description?.trim() || category?.name || (isTransfer ? "Transfer" : "Item");
 
         return (
           <Card
             variant="elevated"
             style={StyleSheet.flatten([
               styles.card,
-              { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.outlineVariant },
+              {
+                backgroundColor: colors.surface,
+                borderWidth: 1,
+                borderColor: itemError ? colors.error : colors.outlineVariant,
+              },
             ])}>
             <View style={styles.cardTop}>
               <View style={styles.cardLeft}>
                 <IconChip
-                  icon={(category?.icon || "pricetag") as React.ComponentProps<typeof Ionicons>["name"]}
+                  icon={(isTransfer ? "swap-horizontal-outline" : category?.icon || "pricetag") as React.ComponentProps<typeof Ionicons>["name"]}
                   color={iconColor}
                   size="md"
                   style={{ marginRight: 12 }}
@@ -325,19 +334,27 @@ export function VoiceReviewEntries({
                         {typeLabel}
                       </Text>
                     </View>
-                    <View style={[styles.categoryPill, { backgroundColor: colors.surfaceVariant }]}>
-                      <Text style={[typography.label, { color: colors.onSurfaceVariant }]}>
-                        {category?.name || "Uncategorized"}
-                      </Text>
-                    </View>
-                    {budget && !budget.deleted ? (
+                    {!isTransfer ? (
+                      <View style={[styles.categoryPill, { backgroundColor: colors.surfaceVariant }]}>
+                        <Text style={[typography.label, { color: colors.onSurfaceVariant }]}>
+                          {category?.name || "Uncategorized"}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {!isTransfer && budget && !budget.deleted ? (
                       <View style={[styles.categoryPill, { backgroundColor: colors.primaryContainer }]}>
                         <Text style={[typography.label, { color: colors.onPrimaryContainer }]}>
                           {budget.name}
                         </Text>
                       </View>
                     ) : null}
-                    {wallet ? (
+                    {isTransfer ? (
+                      <View style={[styles.categoryPill, { backgroundColor: colors.surfaceVariant }]}>
+                        <Text style={[typography.label, { color: colors.onSurfaceVariant }]}>
+                          {`${wallet?.name || "Missing wallet"} to ${toWallet?.name || "Missing wallet"}`}
+                        </Text>
+                      </View>
+                    ) : wallet ? (
                       <View style={[styles.categoryPill, { backgroundColor: colors.surfaceVariant }]}>
                         <Text style={[typography.label, { color: colors.onSurfaceVariant }]}>
                           {wallet.name}
@@ -353,23 +370,32 @@ export function VoiceReviewEntries({
                       {tx.note}
                     </Text>
                   ) : null}
+                  {itemError ? (
+                    <Text
+                      style={[typography.caption, { color: colors.error, marginTop: 6, fontWeight: "600" }]}
+                    >
+                      {itemError}
+                    </Text>
+                  ) : null}
                 </View>
               </View>
 
-              <Text style={[typography.bodyLarge, { color: isIncome ? colors.primary : colors.error, fontWeight: "700" }]}>
-                {isIncome ? "+" : "-"}{formatCurrency(tx.amount || 0)}
+              <Text style={[typography.bodyLarge, { color: isIncome ? colors.primary : isTransfer ? colors.onSurface : colors.error, fontWeight: "700" }]}>
+                {isIncome ? "+" : isTransfer ? "" : "-"}{formatCurrency(tx.amount || 0)}
               </Text>
             </View>
 
             <View style={styles.cardActions}>
               <TouchableOpacity
                 accessibilityRole="button"
-                accessibilityLabel={`Edit ${itemLabel}`}
+                accessibilityLabel={itemError && isTransfer ? `Fix wallets for ${itemLabel}` : `Edit ${itemLabel}`}
                 hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
                 style={styles.actionBtn}
                 onPress={() => handleEdit(index)}>
-                <Ionicons name="pencil" size={14} color={colors.primary} />
-                <Text style={[typography.label, { color: colors.primary, marginLeft: 4 }]}>Edit</Text>
+                <Ionicons name="pencil" size={14} color={itemError ? colors.error : colors.primary} />
+                <Text style={[typography.label, { color: itemError ? colors.error : colors.primary, marginLeft: 4 }]}>
+                  {itemError && isTransfer ? "Fix wallets" : "Edit"}
+                </Text>
               </TouchableOpacity>
               <TouchableOpacity
                 accessibilityRole="button"

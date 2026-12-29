@@ -24,6 +24,7 @@ export const VoiceVerifyScreen: React.FC = () => {
     audioUri,
     isAiParsed,
     parsedTransactions,
+    itemErrors,
     editingIndex,
     setEditingIndex,
     editData,
@@ -85,7 +86,7 @@ export const VoiceVerifyScreen: React.FC = () => {
         <View style={{ width: 36 }} />
       </View>
 
-      <VoiceReviewEntries source={source} parsedTransactions={parsedTransactions} summary={summary} totalAmount={totalAmount} itemsSum={itemsSum} discount={discount} rawText={rawText} imageUri={imageUri} audioUri={audioUri} isAiParsed={isAiParsed} handleEnhanceWithAI={handleEnhanceWithAI} isEnhancingAI={isEnhancingAI} categoriesMap={categoriesMap} budgetsMap={budgetsMap} wallets={wallets} handleEdit={handleEdit} handleRemove={handleRemove} handleAddAnotherVoice={handleAddAnotherVoice} setEditData={setEditData} setEditingIndex={setEditingIndex} />
+      <VoiceReviewEntries source={source} parsedTransactions={parsedTransactions} itemErrors={itemErrors} summary={summary} totalAmount={totalAmount} itemsSum={itemsSum} discount={discount} rawText={rawText} imageUri={imageUri} audioUri={audioUri} isAiParsed={isAiParsed} handleEnhanceWithAI={handleEnhanceWithAI} isEnhancingAI={isEnhancingAI} categoriesMap={categoriesMap} budgetsMap={budgetsMap} wallets={wallets} handleEdit={handleEdit} handleRemove={handleRemove} handleAddAnotherVoice={handleAddAnotherVoice} setEditData={setEditData} setEditingIndex={setEditingIndex} />
 
       {/* Footer Actions */}
       <View
@@ -153,7 +154,7 @@ export const VoiceVerifyScreen: React.FC = () => {
         visible={showCreateCategoryModal}
         onClose={() => setShowCreateCategoryModal(false)}
         onCreateCategory={handleQuickCreateCategory}
-        type={editData.type}
+        type={editData.type === "income" ? "income" : "expense"}
       />
       </SafeAreaView>
     </View>
