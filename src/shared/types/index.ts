@@ -262,7 +262,7 @@ export type TransactionStackParamList = {
   VoiceInput: { existingTransactions?: ParsedTransaction[]; autoStart?: boolean } | undefined;
   VoiceVerify: {
     parsedTransactions: Array<Omit<ParsedTransaction, "date"> & { date?: Date | string }>;
-    source?: "voice" | "ocr";
+    source?: "voice" | "ocr" | "pending";
     receiptSummary?: {
       merchant?: string;
       type?: "income" | "expense";

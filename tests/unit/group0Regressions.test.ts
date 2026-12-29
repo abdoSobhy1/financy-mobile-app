@@ -23,7 +23,7 @@ import { db } from "../../src/infrastructure/database/repositories";
 import { NUDGE_TEMPLATES } from "../../src/infrastructure/notifications/nudgeMessages";
 import NotificationService, {
   NUDGE_ACTION_CLEAN_DAY,
-  NUDGE_ACTION_QUICK_CASH,
+  NUDGE_ACTION_QUICK_REPLY,
   NUDGE_ACTION_SNOOZE,
   SMART_NUDGE_CATEGORY_ID,
 } from "../../src/infrastructure/notifications/notificationService";
@@ -84,7 +84,7 @@ export async function runGroup0RegressionTests(): Promise<void> {
     await svc.initialize();
     assert.equal(registeredActions.length, 3, "Android notification category must have exactly 3 actions");
     const ids = registeredActions.map((a) => a.identifier);
-    assert.ok(ids.includes(NUDGE_ACTION_QUICK_CASH), "Quick Cash action must be registered");
+    assert.ok(ids.includes(NUDGE_ACTION_QUICK_REPLY), "Quick Log direct-reply action must be registered");
     assert.ok(ids.includes(NUDGE_ACTION_CLEAN_DAY), "No Spend Today action must be registered");
     assert.ok(ids.includes(NUDGE_ACTION_SNOOZE), "Snooze action must be restored in notification category");
     for (const a of registeredActions) {

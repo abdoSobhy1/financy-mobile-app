@@ -495,7 +495,13 @@ export async function runAiPrivacyAndSecurityTests(): Promise<void> {
     assert.ok(voiceInputSrc.includes('decision.reason === "exact_merchant_rule"'), "Voice instant save must require an exact learned rule");
     assert.ok(!voiceVerifySrc.includes('"default_cash"'), "VoiceVerify must not learn against a hardcoded cash wallet");
     assert.ok(voiceVerifySrc.includes("resolveWithLearnedRules"), "VoiceVerify must consult learned rules");
-    assert.ok(dashSrc.includes("sender: proposal.sender") && dashSrc.includes("reference: proposal.reference"), "Review approve/prefill must thread sender/reference");
+    const pendingCaptureSrc = readSrc("src", "features", "transactions", "services", "pendingCaptureService.ts");
+    assert.ok(
+      pendingCaptureSrc.includes("sender: p.sender") &&
+        pendingCaptureSrc.includes("reference: p.reference") &&
+        voiceVerifySrc.includes("recordConfirmedDedupe"),
+      "Pending review prefill/confirm must thread sender and reference",
+    );
 
     console.log("PASS: Phase 3 migration, learning, dedupe, cash envelope, insights, and 5-surface AI privacy/security tests passed");
   } finally {

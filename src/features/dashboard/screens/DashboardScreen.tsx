@@ -217,9 +217,7 @@ export const DashboardScreen: React.FC = () => {
     setShowScanModal,
     pendingProposals,
     dailyInsight,
-    handleApproveProposal,
-    handleReviewProposal,
-    handleDismissProposal,
+    handleOpenPendingReview,
     handleDismissDailyInsight,
     fromWalletId,
     toWalletId,
@@ -385,14 +383,12 @@ export const DashboardScreen: React.FC = () => {
             />
           </View>
 
-          {/* Daily Proactive Insight (C3) & Pending Capture Review Inbox (C1) */}
+          {/* Pending Review Button (shown ONLY when pending > 0) & Daily Insight */}
           <DashboardCaptureInboxSection
             pendingProposals={pendingProposals}
             dailyInsight={dailyInsight}
             categoriesMap={categoriesMap}
-            onApproveProposal={handleApproveProposal}
-            onReviewProposal={handleReviewProposal}
-            onDismissProposal={handleDismissProposal}
+            onOpenPendingReview={handleOpenPendingReview}
             onDismissInsight={handleDismissDailyInsight}
           />
 

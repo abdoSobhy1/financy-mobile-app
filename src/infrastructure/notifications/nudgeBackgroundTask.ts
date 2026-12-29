@@ -3,6 +3,7 @@ import * as TaskManager from "expo-task-manager";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NotificationService, {
   NUDGE_ACTION_CLEAN_DAY,
+  NUDGE_ACTION_QUICK_REPLY,
   NUDGE_ACTION_SNOOZE,
   NUDGE_DISMISS_ACTION_IDS,
 } from "./notificationService";
@@ -47,8 +48,10 @@ if (typeof TaskManager.defineTask === "function") {
       if (payload?.type !== "smart_nudge") return;
 
       // Only background-safe non-UI actions execute while app is killed.
-      // Dismissal (customDismissAction) feeds the 3-dismissal pause.
+      // Direct text replies ("Quick Log"), "No Spend Today", "Snooze 2h",
+      // and dismissals all run cleanly without opening the app.
       if (
+        actionId !== NUDGE_ACTION_QUICK_REPLY &&
         actionId !== NUDGE_ACTION_CLEAN_DAY &&
         actionId !== NUDGE_ACTION_SNOOZE &&
         !NUDGE_DISMISS_ACTION_IDS.has(actionId)
@@ -60,7 +63,16 @@ if (typeof TaskManager.defineTask === "function") {
       const claimed = await claimNotificationResponseKey(responseKey);
       if (!claimed) return;
 
-      await NotificationService.getInstance().handleNudgeResponse(actionId, payload);
+      const userText =
+        typeof (response as any).userText === "string"
+          ? (response as any).userText
+          : undefined;
+      await NotificationService.getInstance().handleNudgeResponse(
+        actionId,
+        payload,
+        new Date(),
+        userText,
+      );
       await Notifications.dismissNotificationAsync?.(
         response.notification.request.identifier,
       ).catch(() => {});

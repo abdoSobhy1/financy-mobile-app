@@ -250,6 +250,7 @@ const V3_LEARNING_AND_PRIVACY_DDL = `
     type TEXT NOT NULL,
     description TEXT NOT NULL,
     category_id TEXT,
+    budget_id TEXT,
     wallet_id TEXT,
     to_account_id TEXT,
     confidence REAL NOT NULL DEFAULT 0.5,
@@ -353,6 +354,7 @@ const REQUIRED_COLUMNS: Record<string, Array<{ name: string; definition: string 
   ],
   pending_proposals: [
     { name: "foreign_currency", definition: "TEXT" },
+    { name: "budget_id", definition: "TEXT" },
     { name: "to_account_id", definition: "TEXT" },
     { name: "possible_duplicate", definition: "INTEGER NOT NULL DEFAULT 0" },
     { name: "sender", definition: "TEXT" },

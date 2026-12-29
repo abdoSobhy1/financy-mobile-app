@@ -3,7 +3,6 @@ import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { Card } from "../../../shared/ui";
-import { formatCurrency } from "../../../shared/utils";
 import type { Category } from "../../../shared/types";
 import type { DashboardScreenController } from "../hooks/useDashboardScreen";
 
@@ -11,22 +10,17 @@ interface DashboardCaptureInboxSectionProps {
   pendingProposals: DashboardScreenController["pendingProposals"];
   dailyInsight: DashboardScreenController["dailyInsight"];
   categoriesMap: Record<string, Category>;
-  onApproveProposal: DashboardScreenController["handleApproveProposal"];
-  onReviewProposal: DashboardScreenController["handleReviewProposal"];
-  onDismissProposal: DashboardScreenController["handleDismissProposal"];
+  onOpenPendingReview: DashboardScreenController["handleOpenPendingReview"];
   onDismissInsight: DashboardScreenController["handleDismissDailyInsight"];
 }
 
 export const DashboardCaptureInboxSection: React.FC<DashboardCaptureInboxSectionProps> = ({
   pendingProposals,
   dailyInsight,
-  categoriesMap,
-  onApproveProposal,
-  onReviewProposal,
-  onDismissProposal,
+  onOpenPendingReview,
   onDismissInsight,
 }) => {
-  const { colors, glass, spacing, radius, typography } = useAppTheme();
+  const { colors, spacing, radius, typography } = useAppTheme();
 
   if (!dailyInsight && pendingProposals.length === 0) {
     return null;
@@ -34,6 +28,61 @@ export const DashboardCaptureInboxSection: React.FC<DashboardCaptureInboxSection
 
   return (
     <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm, marginBottom: spacing.md }}>
+      {pendingProposals.length > 0 && (
+        <TouchableOpacity
+          activeOpacity={0.82}
+          accessibilityRole="button"
+          accessibilityLabel={`Review ${pendingProposals.length} pending transaction${pendingProposals.length === 1 ? "" : "s"}`}
+          onPress={onOpenPendingReview}
+          style={[
+            styles.pendingBtn,
+            {
+              backgroundColor: colors.primaryContainer,
+              borderColor: colors.primary,
+              borderRadius: radius.lg,
+              paddingHorizontal: spacing.md,
+              paddingVertical: spacing.md,
+            },
+          ]}
+        >
+          <View style={styles.pendingLeft}>
+            <View
+              style={[
+                styles.pendingIconWrap,
+                { backgroundColor: colors.primary },
+              ]}
+            >
+              <Ionicons name="time-outline" size={18} color={colors.onPrimary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text
+                style={[
+                  typography.bodyLarge,
+                  { color: colors.onPrimaryContainer, fontWeight: "700" },
+                ]}
+                numberOfLines={1}
+              >
+                Pending Transactions ({pendingProposals.length})
+              </Text>
+              <Text
+                style={[
+                  typography.caption,
+                  { color: colors.onPrimaryContainer, opacity: 0.85, marginTop: 2 },
+                ]}
+                numberOfLines={1}
+              >
+                Tap to review, confirm, or discard
+              </Text>
+            </View>
+          </View>
+          <Ionicons
+            name="chevron-forward"
+            size={20}
+            color={colors.onPrimaryContainer}
+          />
+        </TouchableOpacity>
+      )}
+
       {dailyInsight && (
         <Card variant="default" style={{ padding: spacing.md }}>
           <View style={styles.rowBetween}>
@@ -64,112 +113,6 @@ export const DashboardCaptureInboxSection: React.FC<DashboardCaptureInboxSection
           ) : null}
         </Card>
       )}
-
-      {pendingProposals.length > 0 && (
-        <Card variant="default" style={{ padding: spacing.md }}>
-          <View style={[styles.rowBetween, { marginBottom: spacing.sm }]}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Ionicons name="mail-unread-outline" size={18} color={colors.primary} />
-              <Text style={[typography.label, { color: colors.onSurface }]}>
-                Review Inbox ({pendingProposals.length})
-              </Text>
-            </View>
-            <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>
-              Detected transactions
-            </Text>
-          </View>
-
-          <View style={{ gap: spacing.sm }}>
-            {pendingProposals.slice(0, 5).map((proposal) => {
-              const catName = proposal.categoryId
-                ? categoriesMap[proposal.categoryId]?.name || "Uncategorized"
-                : "Needs category";
-              return (
-                <View
-                  key={proposal.id}
-                  style={{
-                    padding: spacing.sm,
-                    borderRadius: radius.md,
-                    borderWidth: 1,
-                    borderColor: glass.border,
-                    backgroundColor: glass.surfaceElevated,
-                  }}
-                >
-                  <View style={styles.rowBetween}>
-                    <View style={{ flex: 1, marginRight: 8 }}>
-                      <Text
-                        style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}
-                        numberOfLines={1}
-                      >
-                        {proposal.description}
-                      </Text>
-                      <Text style={[typography.caption, { color: colors.onSurfaceVariant, marginTop: 2 }]}>
-                        {catName}
-                        {proposal.possibleDuplicate ? " · Possible duplicate" : ""}
-                        {proposal.foreignCurrency ? ` · ${proposal.foreignCurrency}` : ""}
-                      </Text>
-                    </View>
-                    <Text
-                      style={[
-                        typography.bodyLarge,
-                        {
-                          fontWeight: "700",
-                          color: proposal.type === "income" ? colors.primary : colors.onSurface,
-                        },
-                      ]}
-                    >
-                      {proposal.type === "income" ? "+" : "-"}
-                      {formatCurrency(proposal.amount)}
-                    </Text>
-                  </View>
-
-                  <View style={{ flexDirection: "row", gap: 8, marginTop: spacing.sm }}>
-                    <TouchableOpacity
-                      accessibilityRole="button"
-                      accessibilityLabel={`Approve ${proposal.description}`}
-                      onPress={() => onApproveProposal(proposal)}
-                      style={[
-                        styles.actionBtn,
-                        { backgroundColor: colors.primaryContainer, borderColor: colors.primary },
-                      ]}
-                    >
-                      <Text style={{ color: colors.onPrimaryContainer, fontWeight: "700", fontSize: 12 }}>
-                        Approve
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      accessibilityRole="button"
-                      accessibilityLabel={`Edit ${proposal.description}`}
-                      onPress={() => onReviewProposal(proposal)}
-                      style={[
-                        styles.actionBtn,
-                        { backgroundColor: glass.surface, borderColor: glass.border },
-                      ]}
-                    >
-                      <Text style={{ color: colors.onSurface, fontWeight: "600", fontSize: 12 }}>
-                        Edit
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      accessibilityRole="button"
-                      accessibilityLabel={`Dismiss ${proposal.description}`}
-                      onPress={() => onDismissProposal(proposal.id)}
-                      style={[
-                        styles.actionBtn,
-                        { backgroundColor: glass.surface, borderColor: glass.border },
-                      ]}
-                    >
-                      <Text style={{ color: colors.error, fontWeight: "600", fontSize: 12 }}>
-                        Dismiss
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              );
-            })}
-          </View>
-        </Card>
-      )}
     </View>
   );
 };
@@ -180,11 +123,24 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
-  actionBtn: {
-    flex: 1,
-    minHeight: 36,
-    borderRadius: 10,
+  pendingBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     borderWidth: 1,
+    minHeight: 58,
+  },
+  pendingLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    flex: 1,
+    marginRight: 8,
+  },
+  pendingIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: "center",
     justifyContent: "center",
   },

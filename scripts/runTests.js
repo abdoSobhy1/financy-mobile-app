@@ -252,8 +252,10 @@ if (process.argv.includes("--login-sync-test")) {
   require("../tests/unit/threeItems.test.ts").runThreeItemsTests();
 } else if (process.argv.includes("--chat-media-menu-test")) {
   require("../tests/unit/aiChatImagesAndMenu.test.ts").runAiChatImagesAndMenuTests();
+} else if (process.argv.includes("--pending-quick-reply-test")) {
+  require("../tests/unit/pendingInboxAndQuickReply.test.ts").runPendingInboxAndQuickReplyTests();
 } else {
-for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test", "--three-items-test", "--chat-media-menu-test"]) {
+for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test", "--three-items-test", "--chat-media-menu-test", "--pending-quick-reply-test"]) {
   const regression = require("node:child_process").spawnSync(
     process.execPath, [__filename, flag], { stdio: "inherit" },
   );

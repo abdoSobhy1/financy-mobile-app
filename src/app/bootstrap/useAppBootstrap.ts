@@ -320,12 +320,22 @@ export function useAppBootstrap() {
 
       const data = response.notification.request.content.data as any;
 
-      // Smart Nudge actions ("Log Cash", "Voice", "Clean Day") & body tap
+      // Smart Nudge actions (Quick Log direct reply, Voice, Clean Day, Snooze) & body tap
       if (data?.type === "smart_nudge") {
+        const userText =
+          typeof (response as any).userText === "string"
+            ? (response as any).userText
+            : undefined;
         const result = await NotificationService.getInstance().handleNudgeResponse(
           response.actionIdentifier,
           data,
+          new Date(),
+          userText,
         );
+        if (result.pendingAdded && result.pendingAdded > 0) {
+          store.dispatch(invalidateTransactions());
+          return;
+        }
         if (result.route === "quick_add") {
           navigateWhenReady(() => {
             (navigationRef as any).navigate("Main", {
@@ -348,6 +358,42 @@ export function useAppBootstrap() {
           });
         }
         return;
+      }
+
+      // Pending Review notification (from Notification Quick Reply, SMS, or Bank Notification)
+      if (data?.type === "pending-review" || data?.type === "sms-transaction") {
+        const requestNotifId = response.notification.request.identifier;
+        const payloadNotifId =
+          data?.smsNotifId && data.smsNotifId !== "pending"
+            ? String(data.smsNotifId)
+            : null;
+        if (payloadNotifId) await clearSmsTransaction(payloadNotifId).catch(() => {});
+        if (requestNotifId) await clearSmsTransaction(requestNotifId).catch(() => {});
+
+        const { listPendingProposals } = require("../../features/transactions/services/learningRulesService");
+        const { mapPendingProposalsToVerifyEntries } = require("../../features/transactions/services/pendingCaptureService");
+        const [proposals, allBudgets] = await Promise.all([
+          listPendingProposals().catch(() => []),
+          db.budgets.getAllBudgets().catch(() => []),
+        ]);
+        if (proposals.length > 0) {
+          const entries = mapPendingProposalsToVerifyEntries(proposals, allBudgets);
+          navigateWhenReady(() => {
+            (navigationRef as any).navigate("Main", {
+              screen: "Transactions",
+              params: {
+                screen: "VoiceVerify",
+                params: {
+                  source: "pending",
+                  parsedTransactions: entries,
+                },
+              },
+            });
+          });
+          return;
+        }
+
+        if (data?.type !== "sms-transaction") return;
       }
 
       // Auto-saved SMS / App notification actions ("Undo" or "Change Category")

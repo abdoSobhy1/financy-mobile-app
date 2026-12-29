@@ -156,11 +156,12 @@ export async function runGroupCAiTests(): Promise<void> {
       }
     }
 
-    // ── C1. Tiered decision consumption (high auto-save vs low Review Inbox) + App Notif parity ──
+    // ── C1. Pending-only review routing for SMS & App Notifications (pre-filled category + wallet) ──
     {
       scheduledNotifs.length = 0;
+      const txCountInitial = (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c;
 
-      // HIGH confidence (exact learned rule ZXY_BISTRO) -> auto-saves into SQLite + Undo/Change Category notif
+      // HIGH confidence (exact learned rule ZXY_BISTRO) -> routes to Pending with pre-filled category & wallet (never auto-saves)
       const highTx = await processIncomingSms(
         {
           originatingAddress: "CIB",
@@ -169,21 +170,22 @@ export async function runGroupCAiTests(): Promise<void> {
         },
         { categories, wallets },
       );
-      assert.ok(highTx?.autoSavedTransactionId, "High-confidence SMS must auto-save transaction");
-      const savedRow = rawDb
-        .prepare("SELECT * FROM transactions WHERE id = ?")
-        .get(highTx!.autoSavedTransactionId!) as any;
-      assert.equal(savedRow?.amount, 180);
-      assert.equal(savedRow?.category_id, "cat_food");
-      assert.equal(savedRow?.account_id, "w_cib");
+      assert.equal(highTx?.autoSavedTransactionId, undefined, "SMS must route to Pending instead of auto-saving");
+      assert.ok(highTx?.proposalId, "High-confidence SMS must enqueue into Pending Review");
+      const highProposalRow = rawDb
+        .prepare("SELECT * FROM pending_proposals WHERE id = ?")
+        .get(highTx!.proposalId!) as any;
+      assert.equal(highProposalRow?.amount, 180);
+      assert.equal(highProposalRow?.category_id, "cat_food");
+      assert.equal(highProposalRow?.wallet_id, "w_cib");
+      assert.equal(highProposalRow?.reference, "REF9001");
       assert.equal(
-        scheduledNotifs[scheduledNotifs.length - 1]?.content?.categoryIdentifier,
-        SMS_AUTOSAVE_CATEGORY_ID,
-        "Auto-save notification must include Undo / Change Category actions",
+        scheduledNotifs[scheduledNotifs.length - 1]?.content?.data?.type,
+        "pending-review",
+        "Pending SMS notification must open Pending Review",
       );
 
       // LOW confidence (unknown merchant without category) -> enqueued in pending_proposals Review Inbox
-      const txCountBeforeLow = (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c;
       const lowTx = await processIncomingSms(
         {
           originatingAddress: "NBE",
@@ -194,13 +196,13 @@ export async function runGroupCAiTests(): Promise<void> {
       );
       assert.equal(lowTx?.autoSavedTransactionId, undefined, "Low-confidence SMS must NOT auto-save");
       assert.ok(lowTx?.proposalId, "Low-confidence SMS must enqueue into Review Inbox");
-      const txCountAfterLow = (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c;
-      assert.equal(txCountAfterLow, txCountBeforeLow, "Low-confidence SMS did not insert directly into transactions");
+      const txCountAfterSms = (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c;
+      assert.equal(txCountAfterSms, txCountInitial, "SMS captures must not insert directly into transactions");
 
       const inbox = await listPendingProposals();
       assert.ok(inbox.some((p) => p.id === lowTx!.proposalId), "Pending proposal persists in SQLite even if notification is dismissed");
 
-      // App Notification goes through the SAME pipeline (learned rule auto-saves!)
+      // App Notification goes through the SAME pending-review pipeline with learned category & wallet pre-filled
       const appHighTx = await processIncomingAppNotification(
         {
           packageName: "com.egyptianbanks.instapay",
@@ -211,8 +213,13 @@ export async function runGroupCAiTests(): Promise<void> {
         },
         { categories, wallets },
       );
-      assert.ok(appHighTx?.autoSavedTransactionId, `App notification must share the same learned-rule auto-save pipeline, got: ${JSON.stringify(appHighTx)}`);
+      assert.equal(appHighTx?.autoSavedTransactionId, undefined, "App notification must route to Pending instead of auto-saving");
+      assert.ok(appHighTx?.proposalId, `App notification must enqueue into Pending Review, got: ${JSON.stringify(appHighTx)}`);
       assert.equal(appHighTx?.sender, "INSTAPAY", "App notification threads sender label");
+      const appProposalRow = rawDb
+        .prepare("SELECT * FROM pending_proposals WHERE id = ?")
+        .get(appHighTx!.proposalId!) as any;
+      assert.equal(appProposalRow?.category_id, "cat_food", "App notification pre-fills learned category");
 
       // C4: duplicate low-tier proposal (same amount/merchant/minute, different
       // reference) reuses the existing proposal instead of enqueueing a second
@@ -230,8 +237,10 @@ export async function runGroupCAiTests(): Promise<void> {
         .get() as any).c;
       assert.equal(pending220, 1, "Only one pending proposal for the duplicated capture");
 
-      // C4: exact-duplicate re-delivery (same bank reference) aborts, no second save
-      const txCountBeforeDup = (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c;
+      // C4: exact-duplicate re-delivery (same bank reference) aborts, no second pending row
+      const pending180Before = (rawDb
+        .prepare("SELECT COUNT(*) AS c FROM pending_proposals WHERE status='pending' AND amount=180")
+        .get() as any).c;
       const exactDupTx = await processIncomingSms(
         {
           originatingAddress: "CIB",
@@ -242,9 +251,9 @@ export async function runGroupCAiTests(): Promise<void> {
       );
       assert.equal(exactDupTx, null, "Exact duplicate capture aborted");
       assert.equal(
-        (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c,
-        txCountBeforeDup,
-        "Exact duplicate did not save a second transaction",
+        (rawDb.prepare("SELECT COUNT(*) AS c FROM pending_proposals WHERE status='pending' AND amount=180").get() as any).c,
+        pending180Before,
+        "Exact duplicate did not create a second pending proposal",
       );
 
       // C1: AI-only parse never auto-saves (even with an exact merchant rule
@@ -302,8 +311,13 @@ export async function runGroupCAiTests(): Promise<void> {
         path.join(repoRoot, "src", "features", "dashboard", "hooks", "useDashboardScreen.ts"),
         "utf8",
       );
+      const voiceVerifyHookSrc = fs.readFileSync(
+        path.join(repoRoot, "src", "features", "voice", "hooks", "useVoiceVerifyScreen.ts"),
+        "utf8",
+      );
       assert.ok(dashHookSrc.includes("listPendingProposals"), "Dashboard must call listPendingProposals");
-      assert.ok(dashHookSrc.includes("resolvePendingProposal"), "Dashboard must call resolvePendingProposal");
+      assert.ok(dashHookSrc.includes("mapPendingProposalsToVerifyEntries"), "Dashboard must route Pending button to VoiceVerify");
+      assert.ok(voiceVerifyHookSrc.includes("resolvePendingProposal"), "VoiceVerify pending review must call resolvePendingProposal");
       assert.ok(dashHookSrc.includes("computeDailyProactiveInsight"), "Dashboard must call computeDailyProactiveInsight");
       assert.ok(dashHookSrc.includes("dismissInsightForever"), "Dashboard must call dismissInsightForever");
 
@@ -363,6 +377,8 @@ export async function runGroupCAiTests(): Promise<void> {
       rawDb.exec(`
         INSERT INTO budgets (id, name, amount, category_id, reset_day) VALUES
           ('bud_food_c3', 'Food', 200, 'cat_food', 1);
+        INSERT INTO transactions (id, amount, type, category_id, account_id, description, date) VALUES
+          ('tx_c3_seed', 275, 'expense', 'cat_food', 'w_cib', 'ZXY_BISTRO', '2026-06-15T10:00:00.000Z');
       `);
       const now = new Date("2026-06-15T14:00:00.000Z");
       const insight = await computeDailyProactiveInsight(now, { ignoreDailyCap: true });

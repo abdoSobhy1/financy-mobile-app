@@ -28,6 +28,8 @@ import { getSmsConfig } from "./smsConfigService";
 import { SmsSettingsRepository } from "./smsSettingsRepository";
 import { DatabaseManager } from "../../../infrastructure/database";
 import { db } from "../../../infrastructure/database/repositories";
+import { findMatchingBudgetForCategory } from "../../budgets/utils/budgetMatching";
+import { matchCategoryBilingual } from "../../transactions/services/pendingCaptureService";
 import {
   buildDedupeFingerprint,
   checkAndRecordDedupe,
@@ -240,9 +242,21 @@ async function finalizeCapturedTransaction(params: {
   analyzedByAI: boolean;
   timestampMs: number;
   wallets: WalletAccount[];
+  categories?: Array<{ id: string; name: string; type?: string; deleted?: boolean }>;
+  budgets?: Record<string, any>;
   titlePrefix?: string;
 }): Promise<ParsedTransaction | null> {
-  const { source, sender, parsed, analyzedByAI, timestampMs, wallets, titlePrefix = "" } = params;
+  const {
+    source,
+    sender,
+    parsed,
+    analyzedByAI,
+    timestampMs,
+    wallets,
+    categories,
+    budgets,
+    titlePrefix = "",
+  } = params;
   parsed.sender = sender;
 
   let decisionTier: "high" | "medium" | "low" = "low";
@@ -291,103 +305,52 @@ async function finalizeCapturedTransaction(params: {
     // Non-fatal if DB migration tables are unavailable in mock environments
   }
 
-  const canDirectSave =
-    (decisionTier === "high" || decisionTier === "medium") &&
-    !possibleDuplicate &&
-    !parsed.isForeignCurrency &&
-    Boolean(parsed.amount && parsed.amount > 0) &&
-    (parsed.type === "transfer" ? Boolean(parsed.accountId && parsed.toAccountId) : Boolean(parsed.categoryId)) &&
-    DatabaseManager.getInstance().isReady();
-
-  if (canDirectSave) {
-    try {
-      // C4: claim the dedupe fingerprint atomically BEFORE saving. The
-      // read-only inspect above cannot stop two concurrent deliveries
-      // (foreground + headless) from both saving; INSERT OR IGNORE can.
-      const claimedTxId = generateId();
-      const claim = await checkAndRecordDedupe({
-        source,
-        sender,
-        reference: parsed.reference,
-        amount: parsed.amount!,
-        type: parsed.type || "expense",
-        merchant: parsed.entityName || parsed.description,
-        timestampMs,
-        transactionId: claimedTxId,
-      });
-      if (claim.decision === "exact_duplicate") {
-        return null;
-      }
-      if (claim.decision === "possible_duplicate") {
-        // A same-amount/merchant capture landed inside the race window:
-        // route to the Review Inbox instead of auto-saving a likely dup.
-        throw new Error("possible_duplicate_claim");
-      }
-      const txDateIso =
-        parsed.date instanceof Date
-          ? parsed.date.toISOString()
-          : new Date(timestampMs).toISOString();
-      const savedTx = await db.transactions.createTransaction({
-        amount: parsed.amount!,
-        type: parsed.type || "expense",
-        categoryId: parsed.type === "transfer" ? undefined : parsed.categoryId,
-        budgetId: parsed.budgetId,
-        accountId: parsed.accountId || "default_cash",
-        toAccountId: parsed.type === "transfer" ? parsed.toAccountId : undefined,
-        description: (parsed.entityName || parsed.description || "Bank Transaction").slice(0, 120),
-        note: parsed.note || `Auto-captured from ${sender}`,
-        date: txDateIso,
-        updatedAt: Date.now(),
-      }, { useProvidedId: claimedTxId });
-
-      parsed.autoSavedTransactionId = savedTx.id;
-      const sanitized: ParsedTransaction = { ...parsed, rawText: "" };
-      const customNotifId = `${source}_auto_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      await storeSmsTransaction(customNotifId, sanitized);
-
-      const label = parsed.entityName || parsed.description || "Transaction";
-      const title =
-        decisionTier === "high"
-          ? `${titlePrefix}Auto-logged ${parsed.type || "expense"}`
-          : `${titlePrefix}Saved - tap to confirm`;
-      const body =
-        decisionTier === "high"
-          ? `${parsed.amount} EGP at ${label}. Use Undo or Change Category if needed.`
-          : `${parsed.amount} EGP at ${label} was saved. Tap to verify category or wallet.`;
-
-      await Notifications.scheduleNotificationAsync({
-        identifier: customNotifId,
-        content: {
-          title,
-          body,
-          categoryIdentifier: SMS_AUTOSAVE_CATEGORY_ID,
-          data: {
-            type: "sms-autosave",
-            transactionId: savedTx.id,
-            smsNotifId: customNotifId,
-            sender,
-          },
-          sound: true,
-        },
-        trigger: null,
-      });
-
-      return parsed;
-    } catch (saveErr) {
-      console.warn("[SmsService] Auto-save failed, falling back to review inbox:", saveErr);
-    }
+  // Fallback bilingual category match (e.g. UBER / مواصلات -> Transport)
+  if (parsed.type !== "transfer" && !parsed.categoryId) {
+    const catList =
+      categories && categories.length > 0
+        ? categories
+        : await db.categories.getAllCategories().catch(() => []);
+    const fallbackCatId = matchCategoryBilingual(
+      merchantLookup || "",
+      catList,
+      parsed.type === "income" ? "income" : "expense",
+    );
+    if (fallbackCatId) parsed.categoryId = fallbackCatId;
   }
 
-  // Low confidence, possible duplicate, foreign currency, missing category, or fallback ->
-  // Persist to SQLite Review Inbox so dismissing the notification NEVER loses the detection!
+  // Pre-fill matching budget so the Pending review screen already has category,
+  // wallet, and budget filled in before the user confirms or discards.
+  if (parsed.type !== "transfer" && parsed.categoryId && !parsed.budgetId) {
+    const budgetList = budgets
+      ? Object.values(budgets)
+      : await db.budgets.getAllBudgets().catch(() => []);
+    const matched = findMatchingBudgetForCategory(
+      budgetList.filter((b: any) => b && !b.deleted),
+      parsed.categoryId,
+    );
+    if (matched) parsed.budgetId = matched.id;
+  }
+
+  // Owner preference: ALL SMS & bank/InstaPay notifications route strictly to
+  // Pending Review (pending_proposals) — never auto-saving directly to transactions.
+  // Keep reference-level and minute-bucket dedupe so re-deliveries never duplicate.
   try {
     if (DatabaseManager.getInstance().isReady() && parsed.amount && parsed.amount > 0) {
-      // C4: dedupe duplicate low-tier proposals by fingerprint identity
-      // (amount/type/merchant minute-bucket) without a schema change:
-      // pending_proposals has no fingerprint column, so match the stored
-      // proposal fields inside the same minute bucket the fingerprint
-      // would use. Re-delivery reuses the existing proposal and does not
-      // notify again.
+      const database = DatabaseManager.getInstance().getDatabase();
+      const normRef = (parsed.reference || "").trim();
+      if (normRef) {
+        const existingByRef = (await database.getFirstAsync(
+          `SELECT id FROM pending_proposals
+           WHERE reference = ? AND amount = ? AND type = ?
+           LIMIT 1`,
+          [normRef, normalizeMoney(parsed.amount), parsed.type || "expense"],
+        ).catch(() => null)) as { id?: string } | null;
+        if (existingByRef?.id) {
+          return null;
+        }
+      }
+
       const { minuteBucket } = buildDedupeFingerprint({
         sender,
         reference: parsed.reference,
@@ -397,8 +360,7 @@ async function finalizeCapturedTransaction(params: {
         timestampMs,
       });
       const bucketStart = minuteBucket * 60000;
-      const proposalDescription = (parsed.entityName || parsed.description || "عملية للمراجعة").slice(0, 120);
-      const database = DatabaseManager.getInstance().getDatabase();
+      const proposalDescription = (parsed.entityName || parsed.description || "Transaction for review").slice(0, 120);
       const existingProposal = (await database.getFirstAsync(
         `SELECT id FROM pending_proposals
          WHERE status = 'pending' AND amount = ? AND type = ?
@@ -443,7 +405,7 @@ async function finalizeCapturedTransaction(params: {
       title: `${titlePrefix}${notifContent.title}`,
       body: notifContent.body,
       data: {
-        type: "sms-transaction",
+        type: "pending-review",
         smsNotifId: customNotifId,
         proposalId: parsed.proposalId || undefined,
       },

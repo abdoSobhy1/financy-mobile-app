@@ -38,13 +38,10 @@ import {
 } from "../../analysis/services/aiVoiceService";
 import { OverspentBudgetAlert, QuickAddSlot } from "../model/dashboardMetrics";
 import {
-  learnFromUserCorrection,
   listPendingProposals,
   PendingProposal,
-  recordCapturePattern,
-  recordConfirmedDedupe,
-  resolvePendingProposal,
 } from "../../transactions/services/learningRulesService";
+import { mapPendingProposalsToVerifyEntries } from "../../transactions/services/pendingCaptureService";
 import {
   computeDailyProactiveInsight,
   dismissInsightForever,
@@ -617,98 +614,17 @@ export function useDashboardScreen() {
     await loadDashboardAggregates(true);
   }, [dispatch, loadDashboardAggregates]);
 
-  const handleReviewProposal = useCallback(
-    (proposal: PendingProposal) => {
-      navigation.navigate("AddTransaction", {
-        prefilledData: {
-          amount: proposal.amount,
-          type: proposal.type,
-          description: proposal.description,
-          categoryId: proposal.categoryId || undefined,
-          accountId: proposal.walletId || undefined,
-          toAccountId: proposal.toAccountId || undefined,
-          currency: proposal.currency,
-          isForeignCurrency: Boolean(proposal.foreignCurrency),
-          possibleDuplicate: proposal.possibleDuplicate,
-          sender: proposal.sender || undefined,
-          reference: proposal.reference || undefined,
-          proposalId: proposal.id,
-          date: new Date(proposal.date),
-          confidence: proposal.confidence,
-          rawText: "",
-        },
-      });
-    },
-    [navigation],
-  );
-
-  const handleApproveProposal = useCallback(
-    async (proposal: PendingProposal) => {
-      if (proposal.type !== "transfer" && !proposal.categoryId) {
-        handleReviewProposal(proposal);
-        return;
-      }
-      try {
-        const created = await db.transactions.createTransaction({
-          amount: proposal.amount,
-          type: proposal.type,
-          categoryId: proposal.type === "transfer" ? undefined : proposal.categoryId || undefined,
-          accountId: proposal.walletId || "default_cash",
-          toAccountId: proposal.type === "transfer" ? proposal.toAccountId || undefined : undefined,
-          description: proposal.description,
-          note: `Approved from ${proposal.source} inbox`,
-          date: proposal.date,
-          updatedAt: Date.now(),
-        });
-        await resolvePendingProposal(proposal.id, "approved");
-        await recordConfirmedDedupe({
-          source: proposal.source,
-          sender: proposal.sender || undefined,
-          reference: proposal.reference || undefined,
-          amount: proposal.amount,
-          type: proposal.type,
-          merchant: proposal.description,
-          timestampMs: proposal.createdAt || Date.now(),
-          transactionId: created.id,
-          proposalId: proposal.id,
-        }).catch(() => {});
-        if (proposal.description || proposal.sender) {
-          learnFromUserCorrection({
-            merchant: proposal.description,
-            sender: proposal.sender || undefined,
-            categoryId: proposal.categoryId,
-            walletId: proposal.walletId || undefined,
-            source: "learned",
-          }).catch(() => {});
-        }
-        if (proposal.type === "expense" && proposal.categoryId) {
-          recordCapturePattern({
-            categoryId: proposal.categoryId,
-            amount: proposal.amount,
-            date: new Date(proposal.date),
-          }).catch(() => {});
-        }
-        setPendingProposals((prev) => prev.filter((p) => p.id !== proposal.id));
-        dispatch(invalidateTransactions());
-        showSuccess("Transaction approved and saved");
-      } catch {
-        showError("Could not approve transaction");
-      }
-    },
-    [dispatch, handleReviewProposal, showError, showSuccess],
-  );
-
-  const handleDismissProposal = useCallback(
-    async (proposalId: string) => {
-      try {
-        await resolvePendingProposal(proposalId, "dismissed");
-        setPendingProposals((prev) => prev.filter((p) => p.id !== proposalId));
-      } catch {
-        showError("Could not dismiss proposal");
-      }
-    },
-    [showError],
-  );
+  const handleOpenPendingReview = useCallback(() => {
+    if (pendingProposals.length === 0) return;
+    const entries = mapPendingProposalsToVerifyEntries(
+      pendingProposals,
+      activeBudgets,
+    );
+    navigation.navigate("VoiceVerify", {
+      source: "pending",
+      parsedTransactions: entries,
+    });
+  }, [navigation, pendingProposals, activeBudgets]);
 
   const handleDismissDailyInsight = useCallback(async (type: ProactiveInsightType) => {
     setDailyInsight(null);
@@ -750,9 +666,7 @@ export function useDashboardScreen() {
     setShowScanModal,
     pendingProposals,
     dailyInsight,
-    handleApproveProposal,
-    handleReviewProposal,
-    handleDismissProposal,
+    handleOpenPendingReview,
     handleDismissDailyInsight,
     fromWalletId,
     toWalletId,

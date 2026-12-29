@@ -37,6 +37,7 @@ import {
 
 export const SMART_NUDGE_CATEGORY_ID = "financy_smart_nudge";
 export const SMART_NUDGE_CHANNEL_ID = "financy_smart_nudges";
+export const NUDGE_ACTION_QUICK_REPLY = "NUDGE_QUICK_REPLY";
 export const NUDGE_ACTION_QUICK_CASH = "NUDGE_QUICK_CASH";
 export const NUDGE_ACTION_VOICE = "NUDGE_VOICE";
 export const NUDGE_ACTION_CLEAN_DAY = "NUDGE_CLEAN_DAY";
@@ -165,9 +166,13 @@ class NotificationService {
                 options: { opensAppToForeground: true },
               }
             : {
-                identifier: NUDGE_ACTION_QUICK_CASH,
-                buttonTitle: "Log Cash",
-                options: { opensAppToForeground: true },
+                identifier: NUDGE_ACTION_QUICK_REPLY,
+                buttonTitle: "Quick Log",
+                textInput: {
+                  submitButtonTitle: "Add",
+                  placeholder: "e.g. Transport 70",
+                },
+                options: { opensAppToForeground: false },
               };
         await Notifications.setNotificationCategoryAsync(SMART_NUDGE_CATEGORY_ID, [
           primaryQuick,
@@ -742,7 +747,13 @@ class NotificationService {
     actionIdentifier: string,
     data: Record<string, any> = {},
     now: Date = new Date(),
-  ): Promise<{ route: "quick_add" | "voice_capture" | null; snoozed?: boolean; cleanDay?: boolean }> {
+    userText?: string,
+  ): Promise<{
+    route: "quick_add" | "voice_capture" | "pending_review" | null;
+    snoozed?: boolean;
+    cleanDay?: boolean;
+    pendingAdded?: number;
+  }> {
     const nudgeId = typeof data.nudgeId === "string" ? data.nudgeId : undefined;
     let state = await loadNudgeRuntimeState();
 
@@ -760,6 +771,55 @@ class NotificationService {
           hourBucket: now.getHours(),
         },
       ];
+    }
+
+    if (actionIdentifier === NUDGE_ACTION_QUICK_REPLY) {
+      const replyText = (userText || "").trim();
+      if (!replyText) {
+        return { route: "quick_add" };
+      }
+      state = applyNudgeAction(state, "quick_cash", now, nudgeId);
+      await saveNudgeRuntimeState(state);
+
+      try {
+        const {
+          enqueueNotificationQuickReplyToPending,
+        } = require("../../features/transactions/services/pendingCaptureService");
+        const result = await enqueueNotificationQuickReplyToPending(replyText, now);
+        if (result.ok && result.created.length > 0) {
+          const first = result.created[0];
+          const count = result.created.length;
+          const summaryBody =
+            count === 1
+              ? `${first.amount} ${first.currency} (${first.description}) saved to Pending. Tap to review.`
+              : `${count} entries saved to Pending. Tap to review and confirm.`;
+          await Notifications.scheduleNotificationAsync({
+            content: {
+              title: "Added to Pending Review",
+              body: summaryBody,
+              data: {
+                type: "pending-review",
+                proposalId: first.id,
+              },
+              sound: false,
+            },
+            trigger: null,
+          }).catch(() => {});
+          return { route: null, pendingAdded: count };
+        }
+        await Notifications.scheduleNotificationAsync({
+          content: {
+            title: "Could not detect an amount",
+            body: "Include a number like \"Transport 70\" or tap to enter manually.",
+            data: { type: "smart_nudge" },
+            sound: false,
+          },
+          trigger: null,
+        }).catch(() => {});
+      } catch (err) {
+        console.warn("[NotificationService] Quick reply capture failed:", err);
+      }
+      return { route: null, pendingAdded: 0 };
     }
 
     if (actionIdentifier === NUDGE_ACTION_CLEAN_DAY) {

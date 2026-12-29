@@ -22,6 +22,8 @@ interface VoiceReviewEntriesProps {
   handleEnhanceWithAI: VoiceVerifyScreenController["handleEnhanceWithAI"];
   isEnhancingAI: VoiceVerifyScreenController["isEnhancingAI"];
   categoriesMap: VoiceVerifyScreenController["categoriesMap"];
+  budgetsMap?: VoiceVerifyScreenController["budgetsMap"];
+  wallets?: VoiceVerifyScreenController["wallets"];
   handleEdit: VoiceVerifyScreenController["handleEdit"];
   handleRemove: VoiceVerifyScreenController["handleRemove"];
   handleAddAnotherVoice: VoiceVerifyScreenController["handleAddAnotherVoice"];
@@ -43,6 +45,8 @@ export function VoiceReviewEntries({
   handleEnhanceWithAI,
   isEnhancingAI,
   categoriesMap,
+  budgetsMap,
+  wallets,
   handleEdit,
   handleRemove,
   handleAddAnotherVoice,
@@ -215,13 +219,15 @@ export function VoiceReviewEntries({
         style={[typography.bodyMedium, styles.subtitle, { color: colors.onSurfaceVariant }]}>
         {source === "ocr"
           ? "Review each recognized item before saving."
-          : `${parsedTransactions.length} transaction${parsedTransactions.length !== 1 ? "s" : ""} detected. Review before saving.`}
+          : source === "pending"
+            ? `${parsedTransactions.length} pending transaction${parsedTransactions.length !== 1 ? "s" : ""}. Edit, discard, or confirm to save.`
+            : `${parsedTransactions.length} transaction${parsedTransactions.length !== 1 ? "s" : ""} detected. Review before saving.`}
       </Text>
     </>
   );
 
   const listFooter =
-    source === "voice" ? (
+    source === "pending" ? null : source === "voice" ? (
       <TouchableOpacity
         accessibilityRole="button"
         accessibilityLabel="Record another transaction"
@@ -263,6 +269,8 @@ export function VoiceReviewEntries({
       ListFooterComponent={listFooter}
       renderItem={({ item: tx, index }) => {
         const category = tx.categoryId ? categoriesMap[tx.categoryId] : null;
+        const budget = tx.budgetId && budgetsMap ? budgetsMap[tx.budgetId] : null;
+        const wallet = tx.accountId && wallets ? wallets.find((w) => w.id === tx.accountId) : null;
         const iconColor = category?.color || colors.primary;
         const transactionType = tx.type || "expense";
         const isIncome = transactionType === "income";
@@ -322,7 +330,29 @@ export function VoiceReviewEntries({
                         {category?.name || "Uncategorized"}
                       </Text>
                     </View>
+                    {budget && !budget.deleted ? (
+                      <View style={[styles.categoryPill, { backgroundColor: colors.primaryContainer }]}>
+                        <Text style={[typography.label, { color: colors.onPrimaryContainer }]}>
+                          {budget.name}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {wallet ? (
+                      <View style={[styles.categoryPill, { backgroundColor: colors.surfaceVariant }]}>
+                        <Text style={[typography.label, { color: colors.onSurfaceVariant }]}>
+                          {wallet.name}
+                        </Text>
+                      </View>
+                    ) : null}
                   </View>
+                  {source === "pending" && tx.note ? (
+                    <Text
+                      style={[typography.caption, { color: colors.onSurfaceVariant, marginTop: 4 }]}
+                      numberOfLines={1}
+                    >
+                      {tx.note}
+                    </Text>
+                  ) : null}
                 </View>
               </View>
 

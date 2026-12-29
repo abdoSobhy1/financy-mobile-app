@@ -74,6 +74,7 @@ export interface PendingProposal {
   type: TransactionType;
   description: string;
   categoryId: string | null;
+  budgetId: string | null;
   walletId: string | null;
   toAccountId: string | null;
   confidence: number;
@@ -1706,7 +1707,7 @@ export async function ensurePendingProposalColumns(): Promise<void> {
   )) as Array<{ name: string }>;
   if (!cols || cols.length === 0) return; // table not created yet (mock env)
   const existing = new Set(cols.map((c) => c.name));
-  for (const name of ["sender", "reference"]) {
+  for (const name of ["sender", "reference", "budget_id"]) {
     if (!existing.has(name)) {
       await database.execAsync(
         `ALTER TABLE pending_proposals ADD COLUMN ${name} TEXT`,
@@ -1726,6 +1727,7 @@ function mapPendingProposalRow(r: any): PendingProposal {
     type: (r.type || "expense") as TransactionType,
     description: r.description,
     categoryId: r.category_id || null,
+    budgetId: r.budget_id || null,
     walletId: r.wallet_id || null,
     toAccountId: r.to_account_id || null,
     confidence: Number(r.confidence || 0.5),
@@ -1759,8 +1761,8 @@ export async function enqueuePendingProposal(input: {
 
   await database.runAsync(
     `INSERT INTO pending_proposals
-      (id, source, amount, currency, foreign_currency, type, description, category_id, wallet_id, to_account_id, confidence, possible_duplicate, status, date, created_at, sender, reference)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+      (id, source, amount, currency, foreign_currency, type, description, category_id, budget_id, wallet_id, to_account_id, confidence, possible_duplicate, status, date, created_at, sender, reference)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
     [
       id,
       input.source,
@@ -1770,6 +1772,7 @@ export async function enqueuePendingProposal(input: {
       input.parsed.type || "expense",
       safeDescription,
       input.parsed.categoryId || null,
+      input.parsed.budgetId || null,
       input.parsed.accountId || null,
       input.parsed.toAccountId || null,
       input.parsed.confidence ?? 0.5,
@@ -1790,6 +1793,7 @@ export async function enqueuePendingProposal(input: {
     type: input.parsed.type || "expense",
     description: safeDescription,
     categoryId: input.parsed.categoryId || null,
+    budgetId: input.parsed.budgetId || null,
     walletId: input.parsed.accountId || null,
     toAccountId: input.parsed.toAccountId || null,
     confidence: input.parsed.confidence ?? 0.5,

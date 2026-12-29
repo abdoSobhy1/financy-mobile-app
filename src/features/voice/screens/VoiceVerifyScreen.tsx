@@ -36,6 +36,7 @@ export const VoiceVerifyScreen: React.FC = () => {
     categoryIds,
     budgetsMap,
     budgetIds,
+    wallets,
     itemsSum,
     discount,
     totalAmount,
@@ -69,7 +70,11 @@ export const VoiceVerifyScreen: React.FC = () => {
         />
         <View style={{ alignItems: "center" }}>
           <Text style={[typography.h3, { color: colors.onBackground }]}>
-            {source === "ocr" ? "Verify Receipt Items" : "Verify Transactions"}
+            {source === "ocr"
+              ? "Verify Receipt Items"
+              : source === "pending"
+                ? "Pending Transactions"
+                : "Verify Transactions"}
           </Text>
           {source === "ocr" && summary?.merchant && (
             <Text style={[typography.label, { color: colors.primary, marginTop: 2 }]}>
@@ -80,7 +85,7 @@ export const VoiceVerifyScreen: React.FC = () => {
         <View style={{ width: 36 }} />
       </View>
 
-      <VoiceReviewEntries source={source} parsedTransactions={parsedTransactions} summary={summary} totalAmount={totalAmount} itemsSum={itemsSum} discount={discount} rawText={rawText} imageUri={imageUri} audioUri={audioUri} isAiParsed={isAiParsed} handleEnhanceWithAI={handleEnhanceWithAI} isEnhancingAI={isEnhancingAI} categoriesMap={categoriesMap} handleEdit={handleEdit} handleRemove={handleRemove} handleAddAnotherVoice={handleAddAnotherVoice} setEditData={setEditData} setEditingIndex={setEditingIndex} />
+      <VoiceReviewEntries source={source} parsedTransactions={parsedTransactions} summary={summary} totalAmount={totalAmount} itemsSum={itemsSum} discount={discount} rawText={rawText} imageUri={imageUri} audioUri={audioUri} isAiParsed={isAiParsed} handleEnhanceWithAI={handleEnhanceWithAI} isEnhancingAI={isEnhancingAI} categoriesMap={categoriesMap} budgetsMap={budgetsMap} wallets={wallets} handleEdit={handleEdit} handleRemove={handleRemove} handleAddAnotherVoice={handleAddAnotherVoice} setEditData={setEditData} setEditingIndex={setEditingIndex} />
 
       {/* Footer Actions */}
       <View
@@ -142,7 +147,7 @@ export const VoiceVerifyScreen: React.FC = () => {
       </View>
 
       {/* Inline Quick Edit Modal */}
-      <VoiceEntryEditorModal editingIndex={editingIndex} setEditingIndex={setEditingIndex} parsedTransactions={parsedTransactions} editData={editData} setEditData={setEditData} categoryIds={categoryIds} categoriesMap={categoriesMap} setShowCreateCategoryModal={setShowCreateCategoryModal} budgetIds={budgetIds} budgetsMap={budgetsMap} saveEdit={saveEdit} />
+      <VoiceEntryEditorModal editingIndex={editingIndex} setEditingIndex={setEditingIndex} parsedTransactions={parsedTransactions} editData={editData} setEditData={setEditData} categoryIds={categoryIds} categoriesMap={categoriesMap} setShowCreateCategoryModal={setShowCreateCategoryModal} budgetIds={budgetIds} budgetsMap={budgetsMap} wallets={wallets} saveEdit={saveEdit} />
 
       <CategoryCreationModal
         visible={showCreateCategoryModal}

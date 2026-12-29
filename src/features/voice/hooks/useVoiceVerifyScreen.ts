@@ -15,8 +15,13 @@ import {
 import {
   learnFromUserCorrection,
   recordCapturePattern,
+  recordConfirmedDedupe,
+  resolvePendingProposal,
   resolveWithLearnedRules,
 } from "../../transactions/services/learningRulesService";
+import { findMatchingBudgetForCategory } from "../../budgets/utils/budgetMatching";
+import { walletService } from "../../wallets/services/walletService";
+import type { WalletAccount } from "../../../shared/types";
 import { useToast } from "../../../shared/ui";
 import { useSelector, useDispatch } from "react-redux";
 import { RootState, AppDispatch } from "../../../app/store";
@@ -63,8 +68,16 @@ export function useVoiceVerifyScreen() {
     restoreTransactionDates(route.params.parsedTransactions || [])
   );
 
+  const [wallets, setWallets] = useState<WalletAccount[]>(() =>
+    walletService.getVisibleWallets(walletService.getCachedWallets()),
+  );
+
   useEffect(() => {
     dispatch(fetchCategories());
+    walletService
+      .getWallets()
+      .then((all) => setWallets(walletService.getVisibleWallets(all)))
+      .catch(() => {});
   }, [dispatch]);
 
   // Consult learned rules once on mount so a known merchant/sender
@@ -145,7 +158,15 @@ export function useVoiceVerifyScreen() {
     categoryId: string;
     type: "income" | "expense";
     budgetId?: string;
-  }>({ amount: "", description: "", categoryId: "", type: "expense", budgetId: undefined });
+    accountId?: string;
+  }>({
+    amount: "",
+    description: "",
+    categoryId: "",
+    type: "expense",
+    budgetId: undefined,
+    accountId: undefined,
+  });
 
   const [showCreateCategoryModal, setShowCreateCategoryModal] = useState(false);
   const [isEnhancingAI, setIsEnhancingAI] = useState(false);
@@ -259,6 +280,8 @@ export function useVoiceVerifyScreen() {
       merchant?: string;
       sender?: string;
       accountId?: string;
+      proposalId?: string;
+      reference?: string;
     }> = [];
     const now = new Date();
 
@@ -279,17 +302,26 @@ export function useVoiceVerifyScreen() {
         undefined,
         now,
       );
+      const autoBudget =
+        txType === "expense" && !t.budgetId
+          ? findMatchingBudgetForCategory(
+              budgets.filter((b) => b && !b.deleted),
+              resolvedCategoryId,
+            )?.id
+          : undefined;
       preparedPayloads.push({
         amount: formatMoneyInput(t.amount),
         type: txType,
         description: resolvedDesc,
         date: safeDate,
         categoryId: resolvedCategoryId,
-        budgetId: resolveValidBudgetId(t.budgetId, txType),
+        budgetId: resolveValidBudgetId(t.budgetId || autoBudget, txType),
         note: t.note || (summary?.merchant ? `From: ${summary.merchant}` : ""),
         merchant: t.entityName || t.description,
         sender: t.sender,
         accountId: t.accountId,
+        proposalId: t.proposalId,
+        reference: t.reference,
       });
     }
 
@@ -297,11 +329,26 @@ export function useVoiceVerifyScreen() {
     let savedCount = 0;
     try {
       for (const payload of preparedPayloads) {
-        const { merchant, sender, accountId, ...txPayload } = payload;
-        await dispatch(
+        const { merchant, sender, accountId, proposalId, reference, ...txPayload } = payload;
+        const createdTx: any = await dispatch(
           addTransaction({ ...txPayload, ...(accountId ? { accountId } : {}) } as any),
         ).unwrap();
         savedCount += 1;
+        if (proposalId) {
+          await resolvePendingProposal(proposalId, "approved").catch(() => {});
+          const amtNum = parseMoneyInput(payload.amount);
+          await recordConfirmedDedupe({
+            source: source === "pending" ? "pending" : source,
+            sender,
+            reference,
+            amount: amtNum,
+            type: payload.type,
+            merchant: merchant || payload.description,
+            timestampMs: payload.date.getTime(),
+            transactionId: createdTx?.id || "",
+            proposalId,
+          }).catch(() => {});
+        }
         // Learn from the user's confirmation, threading the real
         // sender/account instead of assuming cash. Category-name
         // descriptions are skipped inside learnFromUserCorrection.
@@ -323,7 +370,11 @@ export function useVoiceVerifyScreen() {
         }
       }
       showSuccess(`Saved ${savedCount} transaction${savedCount !== 1 ? "s" : ""}`);
-      navigation.replace("TransactionList");
+      if (source === "pending") {
+        navigation.goBack();
+      } else {
+        navigation.replace("TransactionList");
+      }
     } catch (e: any) {
       if (savedCount > 0) {
         setParsedTransactions((prev) => prev.slice(savedCount));
@@ -430,6 +481,7 @@ export function useVoiceVerifyScreen() {
       categoryId: tx.categoryId || "",
       type: tx.type === "income" ? "income" : "expense",
       budgetId: tx.budgetId,
+      accountId: tx.accountId,
     });
     setEditingIndex(index);
   };
@@ -448,6 +500,7 @@ export function useVoiceVerifyScreen() {
           description: resolvedDescription || "New Item",
           categoryId: editData.categoryId,
           budgetId: editData.budgetId,
+          accountId: editData.accountId,
           confidence: 1.0,
           rawText: resolvedDescription,
           type: editData.type,
@@ -463,6 +516,7 @@ export function useVoiceVerifyScreen() {
         categoryId: editData.categoryId,
         type: editData.type,
         budgetId: editData.budgetId,
+        accountId: editData.accountId || updated[editingIndex].accountId,
       };
       setParsedTransactions(updated);
     }
@@ -470,7 +524,17 @@ export function useVoiceVerifyScreen() {
   };
 
   const handleRemove = (index: number) => {
-    setParsedTransactions((prev) => prev.filter((_, i) => i !== index));
+    const target = parsedTransactions[index];
+    if (target?.proposalId) {
+      resolvePendingProposal(target.proposalId, "dismissed").catch(() => {});
+    }
+    setParsedTransactions((prev) => {
+      const next = prev.filter((_, i) => i !== index);
+      if (source === "pending" && next.length === 0) {
+        setTimeout(() => navigation.goBack(), 0);
+      }
+      return next;
+    });
   };
 
   const handleEnhanceWithAI = async () => {
@@ -638,6 +702,7 @@ export function useVoiceVerifyScreen() {
     categoryIds,
     budgetsMap,
     budgetIds,
+    wallets,
     itemsSum,
     discount,
     totalAmount,
