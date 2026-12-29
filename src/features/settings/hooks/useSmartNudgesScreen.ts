@@ -60,6 +60,12 @@ export function useSmartNudgesScreen() {
   const handleToggleEnabled = (enabled: boolean) =>
     update({ enabled }, enabled ? "Smart Nudges enabled" : "Smart Nudges paused");
 
+  const handleToggleAiMessages = (aiMessagesEnabled: boolean) =>
+    update(
+      { aiMessagesEnabled },
+      aiMessagesEnabled ? "AI Arabic messages enabled" : "AI Arabic messages paused",
+    );
+
   const handleSetMaxPerDay = (maxPerDay: number) =>
     update({ maxPerDay }, `Daily cap set to ${maxPerDay}`);
 
@@ -118,6 +124,7 @@ export function useSmartNudgesScreen() {
     shouldAskFewerInApp: runtimeState.shouldAskFewerInApp,
     testing,
     handleToggleEnabled,
+    handleToggleAiMessages,
     handleSetMaxPerDay,
     handleSetTone,
     handleSetLockScreenDetail,

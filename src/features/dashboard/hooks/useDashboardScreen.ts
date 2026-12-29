@@ -50,6 +50,10 @@ import {
   ProactiveInsight,
   ProactiveInsightType,
 } from "../../analysis/services/proactiveInsightService";
+import {
+  dismissAiSlotForToday,
+  getHomeAiInsightForNow,
+} from "../../analysis/services/aiDailyMessagesService";
 import { db } from "../../../infrastructure/database/repositories";
 
 type DashboardNavigationProp = StackNavigationProp<any, "Dashboard">;
@@ -326,13 +330,23 @@ export function useDashboardScreen() {
           }),
         );
 
-        // Refresh Review Inbox proposals (C1) and daily proactive insight (C3)
+        // Refresh Review Inbox proposals (C1) and daily proactive / spaced AI Arabic insight
         listPendingProposals()
           .then((items) => setPendingProposals(items))
           .catch(() => {});
-        computeDailyProactiveInsight()
-          .then((insight) => {
-            if (insight) setDailyInsight(insight);
+        Promise.all([
+          computeDailyProactiveInsight().catch(() => null),
+          getHomeAiInsightForNow().catch(() => null),
+        ])
+          .then(([localInsight, aiInsight]) => {
+            // Keep urgent 48h payment obligations first; otherwise prefer current time-of-day Arabic AI brief
+            if (localInsight?.type === "upcoming_obligation") {
+              setDailyInsight(localInsight);
+            } else if (aiInsight) {
+              setDailyInsight(aiInsight);
+            } else if (localInsight) {
+              setDailyInsight(localInsight);
+            }
           })
           .catch(() => {});
       } catch (error) {
@@ -629,9 +643,14 @@ export function useDashboardScreen() {
   }, [navigation, pendingProposals, activeBudgets]);
 
   const handleDismissDailyInsightForToday = useCallback(async () => {
+    const current = dailyInsight;
     setDailyInsight(null);
-    await dismissInsightForToday().catch(() => {});
-  }, []);
+    if (current?.isAiGenerated && current.slot) {
+      await dismissAiSlotForToday(current.slot).catch(() => {});
+    } else {
+      await dismissInsightForToday().catch(() => {});
+    }
+  }, [dailyInsight]);
 
   const handleDismissDailyInsight = useCallback(
     async (type: ProactiveInsightType) => {

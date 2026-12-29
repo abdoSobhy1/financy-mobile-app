@@ -32,6 +32,7 @@ export const SmartNudgesScreen: React.FC = () => {
     shouldAskFewerInApp,
     testing,
     handleToggleEnabled,
+    handleToggleAiMessages,
     handleSetMaxPerDay,
     handleSetTone,
     handleSetLockScreenDetail,
@@ -80,6 +81,24 @@ export const SmartNudgesScreen: React.FC = () => {
                 </Text>
               </View>
               <Switch value={settings.enabled} onValueChange={handleToggleEnabled} />
+            </View>
+          </Card>
+
+          {/* AI Arabic Spaced Messages toggle */}
+          <Card variant="default" padding="medium">
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 48 }}>
+              <View style={{ flex: 1, marginRight: 12 }}>
+                <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>
+                  AI Arabic Messages
+                </Text>
+                <Text style={[typography.caption, { color: colors.onSurfaceVariant }]}>
+                  Up to 3 personalized Arabic tips per day on Home and notifications (1 lightweight AI request/day)
+                </Text>
+              </View>
+              <Switch
+                value={settings.aiMessagesEnabled !== false}
+                onValueChange={handleToggleAiMessages}
+              />
             </View>
           </Card>
 

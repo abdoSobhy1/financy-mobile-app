@@ -41,6 +41,8 @@ export interface SmartNudgeSettings {
   weeklyReviewWeekday: number; // 0..6 (default 5 = Friday evening)
   /** Primary action slot alongside No Spend Today & Snooze 2h (Android 3-action limit) */
   primaryQuickAction?: "quick_cash" | "voice";
+  /** Generate up to 3 spaced Arabic AI messages per day (1 lightweight AI request/day) */
+  aiMessagesEnabled?: boolean;
   /** Optional owner-configured custom active windows (never overwritten by history seeding) */
   customWindows?: ActiveWindow[];
 }
@@ -56,6 +58,7 @@ export const DEFAULT_SMART_NUDGE_SETTINGS: SmartNudgeSettings = {
   lockScreenDetail: "minimal",
   weeklyReviewWeekday: 5,
   primaryQuickAction: "quick_cash",
+  aiMessagesEnabled: true,
 };
 
 export interface NudgeHistoryEntry {

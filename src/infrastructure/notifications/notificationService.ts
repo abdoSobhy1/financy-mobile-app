@@ -586,18 +586,38 @@ class NotificationService {
         pendingSnoozeCount,
       });
 
+      // Overlay cached/once-daily Arabic AI messages onto generic today slots
+      // (trigger nudges, daily cap, quiet hours, and lock-screen privacy are preserved).
+      let todayPlannedNudges = todayPlan.planned;
+      if (this.smartSettings.aiMessagesEnabled !== false && todayPlannedNudges.length > 0) {
+        try {
+          const {
+            getOrGenerateDailyAiMessages,
+            applyAiMessagesToPlannedNudges,
+          } = require("../../features/analysis/services/aiDailyMessagesService");
+          const aiBundle = await getOrGenerateDailyAiMessages(now);
+          todayPlannedNudges = applyAiMessagesToPlannedNudges(
+            todayPlannedNudges,
+            aiBundle,
+            this.smartSettings.lockScreenDetail,
+          );
+        } catch {
+          // Non-fatal: fall back seamlessly to local templates
+        }
+      }
+
       const tomorrow = addDays(now, 1);
       const tomorrowState: NudgeRuntimeState = {
         ...state,
         templateLastUsedMs: {
           ...state.templateLastUsedMs,
           ...Object.fromEntries(
-            todayPlan.planned.map((p) => [p.templateId, p.scheduledAt.getTime()]),
+            todayPlannedNudges.map((p) => [p.templateId, p.scheduledAt.getTime()]),
           ),
         },
         lastScheduledMinutes:
-          todayPlan.planned.length > 0
-            ? todayPlan.planned.map((p) => p.minuteOfDay)
+          todayPlannedNudges.length > 0
+            ? todayPlannedNudges.map((p) => p.minuteOfDay)
             : state.lastScheduledMinutes,
       };
       const tomorrowPlan = planNudgesForDay({
@@ -616,7 +636,7 @@ class NotificationService {
         detailLevelOverride: "minimal",
       });
 
-      const allPlanned = [...todayPlan.planned, ...tomorrowPlan.planned];
+      const allPlanned = [...todayPlannedNudges, ...tomorrowPlan.planned];
       for (const nudge of allPlanned) {
         await this.schedulePlannedNudge(nudge);
       }

@@ -16,7 +16,8 @@ export type ProactiveInsightType =
   | "budget_pacing"
   | "spending_anomaly"
   | "upcoming_obligation"
-  | "safe_to_spend_change";
+  | "safe_to_spend_change"
+  | "ai_daily_brief";
 
 export interface ProactiveInsight {
   type: ProactiveInsightType;
@@ -25,6 +26,8 @@ export interface ProactiveInsight {
   metricValue: number;
   sourceLabelAr: string;
   dateKey: string;
+  slot?: "morning" | "afternoon" | "evening";
+  isAiGenerated?: boolean;
 }
 
 const LAST_INSIGHT_DATE_KEY = "@financy_last_proactive_insight_date";
@@ -63,6 +66,9 @@ export async function restoreInsight(type: ProactiveInsightType): Promise<void> 
     [type],
   );
   await AsyncStorage.removeItem(LAST_INSIGHT_DATE_KEY).catch(() => {});
+  if (type === "ai_daily_brief") {
+    await AsyncStorage.removeItem("@financy_ai_daily_dismissed_slots_v1").catch(() => {});
+  }
 }
 
 export async function getDismissedInsightCount(): Promise<number> {
@@ -83,6 +89,7 @@ export async function restoreAllDismissedInsights(): Promise<number> {
   const count = Number(row?.cnt ?? 0);
   await database.runAsync("DELETE FROM dismissed_insights");
   await AsyncStorage.removeItem(LAST_INSIGHT_DATE_KEY).catch(() => {});
+  await AsyncStorage.removeItem("@financy_ai_daily_dismissed_slots_v1").catch(() => {});
   return count;
 }
 

@@ -87,52 +87,71 @@ export const DashboardCaptureInboxSection: React.FC<DashboardCaptureInboxSection
 
       {dailyInsight && (
         <Card variant="default" padding="medium">
-          <View style={styles.rowBetween}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
-              <Ionicons name="sparkles-outline" size={18} color={colors.primary} />
-              <Text style={[typography.label, { color: colors.onSurface, flex: 1 }]} numberOfLines={1}>
-                {dailyInsight.titleAr}
-              </Text>
-            </View>
-            <TouchableOpacity
-              accessibilityRole="button"
-              accessibilityLabel="Dismiss today's insight"
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-              onPress={onDismissInsightForToday}
-              style={{
-                width: 32,
-                height: 32,
-                borderRadius: radius.pill,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Ionicons name="close" size={18} color={colors.onSurfaceVariant} />
-            </TouchableOpacity>
-          </View>
-          <Text style={[typography.bodyMedium, { color: colors.onSurface, marginTop: 6 }]}>
-            {dailyInsight.messageAr}
-          </Text>
-          <View style={[styles.rowBetween, { marginTop: 8, gap: 8 }]}>
-            {dailyInsight.sourceLabelAr ? (
-              <Text style={[typography.caption, { color: colors.onSurfaceVariant, flex: 1 }]}>
-                {dailyInsight.sourceLabelAr}
-              </Text>
-            ) : (
-              <View style={{ flex: 1 }} />
-            )}
-            <TouchableOpacity
-              accessibilityRole="button"
-              accessibilityLabel="Hide this insight type permanently"
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              onPress={() => onDismissInsight(dailyInsight.type)}
-              style={{ paddingVertical: 4 }}
-            >
-              <Text style={[typography.caption, { color: colors.onSurfaceVariant, fontWeight: "600" }]}>
-                Don't show again
-              </Text>
-            </TouchableOpacity>
-          </View>
+          {(() => {
+            const isArabicInsight = /[\u0600-\u06FF]/.test(
+              `${dailyInsight.titleAr} ${dailyInsight.messageAr}`,
+            );
+            const insightTextDir = isArabicInsight
+              ? ({ textAlign: "right", writingDirection: "rtl" } as const)
+              : undefined;
+            return (
+              <>
+                <View style={styles.rowBetween}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
+                    <Ionicons name="sparkles-outline" size={18} color={colors.primary} />
+                    <Text
+                      style={[typography.label, { color: colors.onSurface, flex: 1 }, insightTextDir]}
+                      numberOfLines={1}
+                    >
+                      {dailyInsight.titleAr}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Dismiss today's insight"
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                    onPress={onDismissInsightForToday}
+                    style={{
+                      width: 32,
+                      height: 32,
+                      borderRadius: radius.pill,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Ionicons name="close" size={18} color={colors.onSurfaceVariant} />
+                  </TouchableOpacity>
+                </View>
+                <Text
+                  style={[typography.bodyMedium, { color: colors.onSurface, marginTop: 6 }, insightTextDir]}
+                >
+                  {dailyInsight.messageAr}
+                </Text>
+                <View style={[styles.rowBetween, { marginTop: 8, gap: 8 }]}>
+                  {dailyInsight.sourceLabelAr ? (
+                    <Text
+                      style={[typography.caption, { color: colors.onSurfaceVariant, flex: 1 }, insightTextDir]}
+                    >
+                      {dailyInsight.sourceLabelAr}
+                    </Text>
+                  ) : (
+                    <View style={{ flex: 1 }} />
+                  )}
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Hide this insight type permanently"
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    onPress={() => onDismissInsight(dailyInsight.type)}
+                    style={{ paddingVertical: 4 }}
+                  >
+                    <Text style={[typography.caption, { color: colors.onSurfaceVariant, fontWeight: "600" }]}>
+                      Don't show again
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            );
+          })()}
         </Card>
       )}
     </View>

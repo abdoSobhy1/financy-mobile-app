@@ -1253,6 +1253,125 @@ export async function runBlockerHandlerTests(): Promise<void> {
           initialInsight.type,
           "Dismiss/restore: insight shows again after Settings restore all",
         );
+
+        // ════════════════════════════════════════════════════════════════════════
+        // SPACED ARABIC AI DAILY MESSAGES (Home 3 slots + Smart Nudges overlay)
+        // ════════════════════════════════════════════════════════════════════════
+        const {
+          getOrGenerateDailyAiMessages,
+          getHomeAiInsightForNow,
+          dismissAiSlotForToday,
+          applyAiMessagesToPlannedNudges,
+          clearCachedDailyAiMessages,
+        } = require("../../src/features/analysis/services/aiDailyMessagesService");
+
+        await clearCachedDailyAiMessages();
+        let aiGenCalls = 0;
+        const mockArabicAiJson = JSON.stringify({
+          messages: [
+            {
+              slot: "morning",
+              title: "صباح الخير على ميزانيتك 💡",
+              body: "ميزانية الأكل وصلت 2700 جنيه من 3000 جنيه، خليك ماشي بهدوء النهاردة.",
+              minimalBody: "متابعة 2700 جنيه جاهزة في التطبيق.", // deliberately includes digits to verify sanitizer!
+              sourceLabel: "بناءً على بياناتك المحلية اليوم",
+            },
+            {
+              slot: "afternoon",
+              title: "نظرة سريعة على اليوم",
+              body: "لسه عندك مساحة آمنة للصرف اليومي، لو اشتريت حاجة كاش سجلها في ثانية.",
+              minimalBody: "ملخص منتصف اليوم جاهز في Financy وقت ما تحب.",
+              sourceLabel: "بناءً على بياناتك المحلية اليوم",
+            },
+            {
+              slot: "evening",
+              title: "ملخص آخر اليوم",
+              body: "يومك هادي ومصاريفك متسجلة، تقدر تراجع رصيد الكاش قبل النوم.",
+              minimalBody: "ملخص يومك جاهز في Financy لو حابب تطمن.",
+              sourceLabel: "بناءً على بياناتك المحلية اليوم",
+            },
+          ],
+        });
+        const mockGenerator = async () => {
+          aiGenCalls += 1;
+          return mockArabicAiJson;
+        };
+
+        const morningTime = new Date("2026-12-10T09:15:00");
+        const afternoonTime = new Date("2026-12-10T15:30:00");
+        const eveningTime = new Date("2026-12-10T21:10:00");
+
+        const bundle1 = await getOrGenerateDailyAiMessages(morningTime, { generator: mockGenerator });
+        assert.ok(bundle1, "AI daily messages: generates 3 Arabic slots");
+        assert.equal(aiGenCalls, 1);
+        assert.ok(!/\p{Extended_Pictographic}/u.test(bundle1.messages.morning.title), "AI daily messages: strips emojis");
+        assert.ok(
+          !/[0-9\u0660-\u0669]/.test(bundle1.messages.morning.minimalBody),
+          "AI daily messages: minimalBody must NEVER leak digits/amounts on lock screen",
+        );
+
+        // Cached all day: afternoon & evening calls make ZERO extra AI calls
+        const homeMorning = await getHomeAiInsightForNow(morningTime, { generator: mockGenerator });
+        const homeAfternoon = await getHomeAiInsightForNow(afternoonTime, { generator: mockGenerator });
+        const homeEvening = await getHomeAiInsightForNow(eveningTime, { generator: mockGenerator });
+        assert.equal(aiGenCalls, 1, "AI daily messages: reuses daily cache with zero extra AI calls");
+        assert.equal(homeMorning?.slot, "morning");
+        assert.equal(homeAfternoon?.slot, "afternoon");
+        assert.equal(homeEvening?.slot, "evening");
+        assert.notEqual(homeMorning?.messageAr, homeAfternoon?.messageAr);
+
+        // Dismissing morning slot hides morning only; afternoon still appears
+        await dismissAiSlotForToday("morning", morningTime);
+        assert.equal(await getHomeAiInsightForNow(morningTime, { generator: mockGenerator }), null);
+        assert.equal(
+          (await getHomeAiInsightForNow(afternoonTime, { generator: mockGenerator }))?.slot,
+          "afternoon",
+          "AI daily messages: dismissing morning slot keeps afternoon slot visible",
+        );
+
+        // Smart Nudges overlay: replaces generic slots, preserves trigger slot, never exceeds cap, respects minimal lock screen
+        const samplePlanned = [
+          {
+            identifier: "n1",
+            scheduledAt: morningTime,
+            minuteOfDay: 555,
+            intent: "cash_capture",
+            templateId: "cc_1",
+            tone: "playful",
+            title: "Generic morning",
+            body: "Generic body",
+          },
+          {
+            identifier: "n2",
+            scheduledAt: afternoonTime,
+            minuteOfDay: 930,
+            intent: "payday_or_upcoming",
+            trigger: "upcoming",
+            templateId: "trig_upcoming",
+            tone: "playful",
+            title: "Payment due soon",
+            body: "Debt due within 48h",
+          },
+          {
+            identifier: "n3",
+            scheduledAt: eveningTime,
+            minuteOfDay: 1270,
+            intent: "evening_recap",
+            templateId: "er_1",
+            tone: "playful",
+            title: "Generic evening",
+            body: "Generic evening body",
+          },
+        ];
+        const overlaidMinimal = applyAiMessagesToPlannedNudges(samplePlanned, bundle1, "minimal");
+        assert.equal(overlaidMinimal.length, 3, "AI nudges: count never exceeds planned cap");
+        assert.equal(overlaidMinimal[0].title, bundle1.messages.morning.title);
+        assert.equal(overlaidMinimal[0].body, bundle1.messages.morning.minimalBody, "AI nudges: minimal lock-screen uses digit-free minimalBody");
+        assert.equal(overlaidMinimal[1].title, "Payment due soon", "AI nudges: trigger nudge is NEVER overwritten");
+        assert.equal(overlaidMinimal[2].title, bundle1.messages.evening.title);
+
+        const overlaidFull = applyAiMessagesToPlannedNudges(samplePlanned, bundle1, "full");
+        assert.equal(overlaidFull[0].body, bundle1.messages.morning.body, "AI nudges: full detail uses full Arabic body");
       } finally {
         Notifications.scheduleNotificationAsync = origScheduleNotif;
         Notifications.dismissNotificationAsync = origDismissNotif;
