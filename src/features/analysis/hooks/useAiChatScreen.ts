@@ -778,6 +778,8 @@ export function useAiChatScreen() {
   // Play / Pause / Progressive TTS on any voice note or text bubble
   const handleTogglePlayVoice = useCallback(
     async (message: AiChatMessage) => {
+      if (isSendingRef.current || isSending) return;
+
       // If currently streaming voice for this message -> stop it
       if (
         streamingVoiceMessageId === message.id ||
@@ -926,6 +928,7 @@ export function useAiChatScreen() {
       }
     },
     [
+      isSending,
       streamingVoiceMessageId,
       loadingSpeechMessageId,
       playingMessageId,

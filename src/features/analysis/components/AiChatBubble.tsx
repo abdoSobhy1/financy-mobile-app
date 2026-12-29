@@ -330,6 +330,7 @@ export function AiChatBubble({
               onTogglePlayVoice ? (
                 <TouchableOpacity
                   onPress={() => onTogglePlayVoice(message)}
+                  disabled={disabled}
                   activeOpacity={0.75}
                   accessibilityLabel={
                     isPlayingAudio ? "Stop voice playback" : "Listen to reply"
@@ -340,6 +341,7 @@ export function AiChatBubble({
                       backgroundColor: isPlayingAudio
                         ? colors.primaryContainer
                         : colors.surfaceVariant,
+                      opacity: disabled ? 0.55 : 1,
                     },
                   ]}
                 >

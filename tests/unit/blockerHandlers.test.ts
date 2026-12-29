@@ -800,6 +800,118 @@ export async function runBlockerHandlerTests(): Promise<void> {
       );
       chatHarness2B.unmount();
 
+      // ── BLOCKER 2C: Listen button disabled in UI & handleTogglePlayVoice guarded during regenerate ──
+      await AsyncStorage.clear();
+      const textOnlyReply = {
+        id: "a_listen",
+        role: "assistant" as const,
+        text: "Original reply before listen-during-regenerate",
+        createdAt: "2026-12-29T10:00:05.000Z",
+      };
+      const listenSession = {
+        id: "sess_listen_guard",
+        title: "Listen Guard",
+        periodFilter: "This Month" as const,
+        language: "en" as const,
+        createdAt: "2026-12-29T10:00:00.000Z",
+        updatedAt: "2026-12-29T10:00:05.000Z",
+        messages: [
+          {
+            id: "u_listen",
+            role: "user" as const,
+            text: "Summarize my spending",
+            createdAt: "2026-12-29T10:00:00.000Z",
+          },
+          textOnlyReply,
+        ],
+      };
+      await aiChatService.saveAiChatSession(listenSession);
+
+      const origGetCachedAudio = aiVoiceService.getCachedAiReplyAudio;
+      const origPlayVoiceFile = aiVoiceService.playVoiceFile;
+      const origSpeakProgressively = aiVoiceService.speakAiReplyProgressively;
+      let ttsCalledCount = 0;
+      aiVoiceService.getCachedAiReplyAudio = async () => {
+        ttsCalledCount += 1;
+        return { uri: "file:///cached_tts.wav", durationMs: 1200 };
+      };
+      aiVoiceService.playVoiceFile = async () => {
+        ttsCalledCount += 1;
+        return { positionMs: 0, durationMs: 1200 };
+      };
+      aiVoiceService.speakAiReplyProgressively = async () => {
+        ttsCalledCount += 1;
+      };
+
+      const listenHarness = createHookHarness(() => useAiChatScreen());
+      activeReactMock = listenHarness.reactMock;
+      listenHarness.mount();
+      await new Promise((r) => setTimeout(r, 30));
+
+      try {
+        const listenRegenDeferred = makeDeferred<any>();
+        sendAiChatMessageMock = async (params) => {
+          params.onStreamText?.("Partial regenerated text that must not persist...");
+          return listenRegenDeferred.promise;
+        };
+
+        listenHarness.current().handleRetryMessage(textOnlyReply);
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(listenHarness.current().isSending, true, "Listen guard: isSending active during regenerate");
+
+        // Real AiChatBubble disables Listen button while isSending
+        const listenBubble = AiChatBubble({
+          message: textOnlyReply,
+          isLastMessage: true,
+          showFollowUps: false,
+          disabled: listenHarness.current().isSending,
+          onTogglePlayVoice: listenHarness.current().handleTogglePlayVoice,
+          onSelectFollowUp: () => {},
+        });
+        const listenTouchables = findElements(listenBubble, (n) => n.type === "TouchableOpacity");
+        const listenBtn = listenTouchables.find(
+          (t) => t.props?.accessibilityLabel === "Listen to reply",
+        );
+        assert.ok(listenBtn, "Listen guard: Listen button rendered");
+        assert.equal(listenBtn.props.disabled, true, "Listen guard: Listen button MUST be disabled while isSending");
+
+        // Direct handler call mid-regenerate must early-return and persist nothing
+        await listenHarness.current().handleTogglePlayVoice(listenHarness.current().messages[1]);
+        assert.equal(ttsCalledCount, 0, "Listen guard: handleTogglePlayVoice must early-return while isSending");
+
+        const persistedMidRegen = (await aiChatService.getAiChatSessions()).find(
+          (s: any) => s.id === "sess_listen_guard",
+        );
+        assert.equal(
+          persistedMidRegen?.messages[1]?.text,
+          "Original reply before listen-during-regenerate",
+          "Listen guard: tapping Listen mid-regenerate must NOT persist partial streamed text",
+        );
+
+        // Fail regenerate and verify original reply stays intact in memory and storage
+        listenRegenDeferred.reject(new Error("Network error during regenerate"));
+        await new Promise((r) => setTimeout(r, 30));
+
+        assert.equal(
+          listenHarness.current().messages[1].text,
+          "Original reply before listen-during-regenerate",
+          "Listen guard: original reply preserved in memory after regenerate failure",
+        );
+        const persistedAfterFail = (await aiChatService.getAiChatSessions()).find(
+          (s: any) => s.id === "sess_listen_guard",
+        );
+        assert.equal(
+          persistedAfterFail?.messages[1]?.text,
+          "Original reply before listen-during-regenerate",
+          "Listen guard: original reply preserved on disk after regenerate failure",
+        );
+      } finally {
+        listenHarness.unmount();
+        aiVoiceService.getCachedAiReplyAudio = origGetCachedAudio;
+        aiVoiceService.playVoiceFile = origPlayVoiceFile;
+        aiVoiceService.speakAiReplyProgressively = origSpeakProgressively;
+      }
+
       // ── BLOCKER 3A: Edit-replace send failure restores full original conversation & never persists truncation ──
       await AsyncStorage.clear();
       const fourMsgSession = {
