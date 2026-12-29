@@ -271,6 +271,10 @@ export function useAppBootstrap() {
     const drainPendingWidgetLog = async () => {
       if (Platform.OS !== "android") return;
       try {
+        const { drainPendingNativeNudgeActions } = require("../../infrastructure/notifications/nudgeActionBackground");
+        await drainPendingNativeNudgeActions().catch(() => {});
+      } catch {}
+      try {
         const { drainPendingWidgetLogs } = require("../../features/wallets/services/widgetDataService");
         const drainResult = await drainPendingWidgetLogs();
         if (drainResult?.noCashWallet > 0) {
@@ -496,6 +500,28 @@ export function useAppBootstrap() {
               params: validated.createCash ? { createCash: true } : undefined,
             });
           });
+        } else if (validated.route === "pending-review") {
+          try {
+            const { listPendingProposals } = require("../../features/transactions/services/learningRulesService");
+            const { mapPendingProposalsToVerifyEntries } = require("../../features/transactions/services/pendingCaptureService");
+            const proposals = await listPendingProposals();
+            if (proposals.length > 0) {
+              const budgets = Object.values((store.getState() as any).budgets?.items || {}) as any[];
+              const entries = mapPendingProposalsToVerifyEntries(proposals, budgets);
+              navigateWhenReady(() => {
+                (navigationRef as any).navigate("Main", {
+                  screen: "Transactions",
+                  params: {
+                    screen: "VoiceVerify",
+                    params: {
+                      source: "pending",
+                      parsedTransactions: entries,
+                    },
+                  },
+                });
+              });
+            }
+          } catch {}
         }
         return;
       }

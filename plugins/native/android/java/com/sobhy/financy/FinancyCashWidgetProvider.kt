@@ -638,6 +638,9 @@ class FinancyWidgetRefreshReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context?, intent: Intent?) {
     val action = intent?.action ?: return
     if (context == null || action !in ALLOWED_SYSTEM_ACTIONS) return
+    try {
+      SmartNudgeStore.rescheduleAllFutureAlarms(context)
+    } catch (_: Exception) {}
     FinancyCashWidgetProvider.updateAllWidgets(context)
     val pending = try { goAsync() } catch (_: Exception) { null }
     val forceReplan = action == Intent.ACTION_BOOT_COMPLETED ||

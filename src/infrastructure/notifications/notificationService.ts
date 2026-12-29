@@ -1,4 +1,5 @@
 import * as Notifications from "expo-notifications";
+import { NativeModules, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { addDays, endOfDay, startOfDay, subDays } from "date-fns";
 import {
@@ -18,13 +19,19 @@ import {
   PlannedNudge,
   planNudgesForDay,
   recordShownNudgeForDay,
+  revalidatePlannedNudgeForSend,
   saveNudgeRuntimeState,
   saveSmartNudgeSettings,
   selectTemplateWithoutRepeat,
   shouldReplanToday,
   SmartNudgeSettings,
 } from "./nudgeEngine";
-import { NudgeIntent, renderNudgeTemplate } from "./nudgeMessages";
+import {
+  NudgeIntent,
+  parseRenderedNudgeNumber,
+  renderNudgeTemplate,
+  validateBudgetAlertClaim,
+} from "./nudgeMessages";
 import { registerNudgeBackgroundTask } from "./nudgeBackgroundTask";
 import {
   NUDGE_ACTION_CLEAN_DAY,
@@ -54,6 +61,28 @@ import {
 
 export const SMART_NUDGE_CATEGORY_ID = "financy_smart_nudge";
 export const SMART_NUDGE_CHANNEL_ID = "financy_smart_nudges";
+
+interface SmartNudgeNativeBridge {
+  scheduleNudge?: (payloadJson: string) => Promise<boolean>;
+  showNudgeNow?: (payloadJson: string) => Promise<boolean>;
+  cancelScheduledNudges?: (includeSnooze: boolean) => Promise<boolean>;
+  getScheduledNudges?: () => Promise<string>;
+  showResultNotification?: (
+    identifier: string,
+    title: string,
+    body: string,
+    deepLinkUrl: string,
+    isMinimal: boolean,
+  ) => Promise<boolean>;
+  dismissNudgeNotification?: (identifier: string) => Promise<boolean>;
+  clearAllState?: () => Promise<boolean>;
+}
+
+function getNativeSmartNudgeModule(): SmartNudgeNativeBridge | null {
+  if (Platform.OS !== "android") return null;
+  const mod = (NativeModules as any)?.SmartNudgeNativeModule as SmartNudgeNativeBridge | undefined;
+  return mod && typeof mod.scheduleNudge === "function" ? mod : null;
+}
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -112,6 +141,10 @@ class NotificationService {
         registerTransactionWriteListener((event: { action: string }) => {
           if (event.action === "create") {
             this.recordTransactionLogged().catch(() => {});
+          } else if (event.action === "update" || event.action === "delete") {
+            // Editing or deleting a transaction changes today/safe totals;
+            // replan so previously scheduled trigger nudges cannot go stale.
+            this.scheduleDebouncedReplan();
           }
         });
       } catch {
@@ -387,22 +420,34 @@ class NotificationService {
           ? Math.round(((agg.prevExpenses - agg.totalExpenses) / agg.prevExpenses) * 100)
           : 0;
 
+      const todayFormatted = formatCompactNumber(agg.todayExpenses);
+      const safeFormatted = formatCompactNumber(safe.dailySafeToSpend);
+      const renderedTodayNum = parseRenderedNudgeNumber(todayFormatted);
+      const renderedSafeNum = parseRenderedNudgeNumber(safeFormatted);
+      const isHighSpendDay =
+        safe.dailySafeToSpend > 0 &&
+        agg.todayExpenses > safe.dailySafeToSpend &&
+        renderedTodayNum !== null &&
+        renderedSafeNum !== null &&
+        renderedSafeNum > 0 &&
+        renderedTodayNum > renderedSafeNum;
+
       return {
         now,
         logsToday,
         daysSinceLastLog,
-        hasRecentAtmCashGap: Boolean(cashEnv?.hasGap),
-        isPaydayWindow: daysLeft <= 2 || now.getDate() === billingStartDay,
+        hasRecentAtmCashGap: Boolean(cashEnv?.hasGap) && cashBalance > 0,
+        isPaydayWindow: daysLeft <= 3,
         hasUpcomingObligation48h: Boolean(dueRow?.id),
-        isHighSpendDay: safe.dailySafeToSpend > 0 && agg.todayExpenses > safe.dailySafeToSpend,
+        isHighSpendDay,
         isWeeklyReviewDay: now.getDay() === this.smartSettings.weeklyReviewWeekday,
         params: {
-          today: formatCompactNumber(agg.todayExpenses),
-          safe: formatCompactNumber(safe.dailySafeToSpend),
+          today: todayFormatted,
+          safe: safeFormatted,
           cash: formatCompactNumber(cashBalance),
           days: String(daysLeft),
           daysLeft: String(daysLeft),
-          silentDays: String(Math.max(1, daysSinceLastLog)),
+          silentDays: daysSinceLastLog >= 2 && logsToday === 0 ? String(daysSinceLastLog) : "",
           diff: diffPct > 0 ? String(diffPct) : "",
           cycle: formatCompactNumber(agg.totalExpenses),
           top: topCatName,
@@ -417,6 +462,14 @@ class NotificationService {
 
   private async cancelScheduledSmartNudges(options?: { includeSnooze?: boolean }): Promise<void> {
     const includeSnooze = Boolean(options?.includeSnooze);
+    try {
+      const nativeMod = getNativeSmartNudgeModule();
+      if (nativeMod?.cancelScheduledNudges) {
+        await nativeMod.cancelScheduledNudges(includeSnooze).catch(() => {});
+      }
+    } catch {
+      // Non-fatal
+    }
     try {
       if (typeof Notifications.getAllScheduledNotificationsAsync === "function") {
         const all = await Notifications.getAllScheduledNotificationsAsync();
@@ -438,30 +491,69 @@ class NotificationService {
     }
   }
 
-  private async schedulePlannedNudge(nudge: PlannedNudge): Promise<void> {
+  private async schedulePlannedNudge(
+    nudge: PlannedNudge,
+    options?: {
+      signals?: NudgeContextSignals;
+      detailLevel?: SmartNudgeSettings["lockScreenDetail"];
+      state?: NudgeRuntimeState;
+    },
+  ): Promise<PlannedNudge | null> {
+    let finalNudge: PlannedNudge | null = nudge;
+    if (options?.signals) {
+      finalNudge = revalidatePlannedNudgeForSend(
+        nudge,
+        options.signals,
+        options.detailLevel ?? this.smartSettings.lockScreenDetail,
+        options.state,
+      );
+      if (!finalNudge) return null;
+    }
+
+    const nativeMod = getNativeSmartNudgeModule();
+    if (nativeMod?.scheduleNudge) {
+      const effectiveDetail = options?.detailLevel ?? this.smartSettings.lockScreenDetail;
+      await nativeMod.scheduleNudge(
+        JSON.stringify({
+          identifier: finalNudge.identifier,
+          title: finalNudge.title,
+          body: finalNudge.body,
+          scheduledAtMs: finalNudge.scheduledAt.getTime(),
+          templateId: finalNudge.templateId,
+          intent: finalNudge.intent,
+          tone: finalNudge.tone,
+          trigger: finalNudge.trigger || "",
+          lockScreenDetail: effectiveDetail,
+          primaryQuickAction: this.smartSettings.primaryQuickAction || "quick_cash",
+        }),
+      );
+      return finalNudge;
+    }
+
     await Notifications.scheduleNotificationAsync({
-      identifier: nudge.identifier,
+      identifier: finalNudge.identifier,
       content: {
-        title: nudge.title,
-        body: nudge.body,
+        title: finalNudge.title,
+        body: finalNudge.body,
         sound: "default",
         categoryIdentifier: SMART_NUDGE_CATEGORY_ID,
         data: {
           type: "smart_nudge",
-          nudgeId: nudge.identifier,
-          templateId: nudge.templateId,
-          intent: nudge.intent,
-          tone: nudge.tone,
-          trigger: nudge.trigger || null,
-          scheduledAtMs: nudge.scheduledAt.getTime(),
+          nudgeId: finalNudge.identifier,
+          templateId: finalNudge.templateId,
+          intent: finalNudge.intent,
+          tone: finalNudge.tone,
+          trigger: finalNudge.trigger || null,
+          scheduledAtMs: finalNudge.scheduledAt.getTime(),
         },
       },
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes?.DATE ?? ("date" as any),
-        date: nudge.scheduledAt,
+        date: finalNudge.scheduledAt,
         channelId: SMART_NUDGE_CHANNEL_ID,
       } as any,
     });
+    return finalNudge;
   }
 
   /**
@@ -514,10 +606,24 @@ class NotificationService {
 
       // Once-per-day discipline: foreground resumes and widget refreshes
       // (non-forced) do not churn the schedule. Forced replans come from
-      // transaction logging, settings changes, clean day/dismissal, boot.
+      // transaction logging, settings changes, clean day, boot.
+      // Exception: if native Android scheduler currently holds zero scheduled
+      // alarms (e.g. right after upgrading from expo-notifications or after
+      // granting POST_NOTIFICATIONS), migrate/schedule immediately.
       if (!force) {
         const gateState = await loadNudgeRuntimeState();
-        if (!shouldReplanToday(gateState, now, false)) {
+        let needsNativeMigration = false;
+        const nativeMod = getNativeSmartNudgeModule();
+        if (nativeMod?.getScheduledNudges && gateState.cleanDayDateKey !== getLocalDateKey(now)) {
+          try {
+            const raw = await nativeMod.getScheduledNudges();
+            const parsed = JSON.parse(raw || "[]");
+            if (Array.isArray(parsed) && parsed.length === 0) {
+              needsNativeMigration = true;
+            }
+          } catch {}
+        }
+        if (!needsNativeMigration && !shouldReplanToday(gateState, now, false)) {
           return [];
         }
       }
@@ -540,12 +646,32 @@ class NotificationService {
       // 1) Any nudge whose scheduledAtMs <= nowMs already fired -> record in shownTodayByDate + cooldowns
       // 2) Any pending snooze still in the future today -> preserve it and count toward today's cap
       let pendingSnoozeCount = 0;
+      const seenSnoozeIds = new Set<string>();
+      try {
+        const nativeMod = getNativeSmartNudgeModule();
+        if (nativeMod?.getScheduledNudges) {
+          const nativeRaw = await nativeMod.getScheduledNudges().catch(() => "[]");
+          const nativeList = JSON.parse(nativeRaw || "[]");
+          if (Array.isArray(nativeList)) {
+            for (const item of nativeList) {
+              const id = String(item?.identifier || "");
+              if (id === `smart-nudge-snooze-${todayKey}` && !seenSnoozeIds.has(id)) {
+                seenSnoozeIds.add(id);
+                pendingSnoozeCount += 1;
+              }
+            }
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
       try {
         if (typeof Notifications.getAllScheduledNotificationsAsync === "function") {
           const scheduledNow = await Notifications.getAllScheduledNotificationsAsync();
           for (const item of scheduledNow) {
             const id = item.identifier || "";
-            if (id === `smart-nudge-snooze-${todayKey}`) {
+            if (id === `smart-nudge-snooze-${todayKey}` && !seenSnoozeIds.has(id)) {
+              seenSnoozeIds.add(id);
               pendingSnoozeCount += 1;
             }
           }
@@ -630,25 +756,39 @@ class NotificationService {
             ? todayPlannedNudges.map((p) => p.minuteOfDay)
             : state.lastScheduledMinutes,
       };
+      const tomorrowSignals: NudgeContextSignals = {
+        ...signals,
+        logsToday: 0,
+        daysSinceLastLog: signals.daysSinceLastLog + 1,
+        isHighSpendDay: false,
+        isWeeklyReviewDay: tomorrow.getDay() === this.smartSettings.weeklyReviewWeekday,
+        // No stale numbers tomorrow: amounts blanked, day counts recomputed.
+        params: buildTomorrowNudgeParams(signals.params),
+      };
       const tomorrowPlan = planNudgesForDay({
         targetDay: tomorrow,
         settings: this.smartSettings,
         state: tomorrowState,
-        signals: {
-          ...signals,
-          logsToday: 0,
-          daysSinceLastLog: signals.daysSinceLastLog + 1,
-          isHighSpendDay: false,
-          isWeeklyReviewDay: tomorrow.getDay() === this.smartSettings.weeklyReviewWeekday,
-          // No stale numbers tomorrow: amounts blanked, day counts recomputed.
-          params: buildTomorrowNudgeParams(signals.params),
-        },
+        signals: tomorrowSignals,
         detailLevelOverride: "minimal",
       });
 
-      const allPlanned = [...todayPlannedNudges, ...tomorrowPlan.planned];
-      for (const nudge of allPlanned) {
-        await this.schedulePlannedNudge(nudge);
+      const allPlanned: PlannedNudge[] = [];
+      for (const nudge of todayPlannedNudges) {
+        const scheduled = await this.schedulePlannedNudge(nudge, {
+          signals,
+          detailLevel: this.smartSettings.lockScreenDetail,
+          state,
+        });
+        if (scheduled) allPlanned.push(scheduled);
+      }
+      for (const nudge of tomorrowPlan.planned) {
+        const scheduled = await this.schedulePlannedNudge(nudge, {
+          signals: tomorrowSignals,
+          detailLevel: "minimal",
+          state: tomorrowState,
+        });
+        if (scheduled) allPlanned.push(scheduled);
       }
 
       // Preserve a still-pending snooze in the meta so it counts as shown
@@ -722,6 +862,8 @@ class NotificationService {
         new Set(),
         undefined,
         signals.params,
+        signals,
+        this.smartSettings.lockScreenDetail,
       );
       const rendered = renderNudgeTemplate(
         template,
@@ -729,32 +871,7 @@ class NotificationService {
         this.smartSettings.lockScreenDetail,
       );
       const entryId = `smart-nudge-test-${now.getTime()}`;
-
-      await Notifications.scheduleNotificationAsync({
-        identifier: entryId,
-        content: {
-          title: rendered.title,
-          body: rendered.body,
-          sound: "default",
-          categoryIdentifier: SMART_NUDGE_CATEGORY_ID,
-          data: {
-            type: "smart_nudge",
-            nudgeId: entryId,
-            templateId: template.id,
-            intent: template.intent,
-            tone: template.tone,
-            scheduledAtMs: now.getTime(),
-            isTestNudge: true,
-          },
-        },
-        trigger: null,
-      });
-
-      // Intentionally do NOT add test nudge to `shownTodayByDate` so it never consumes the daily cap.
-      state.stats.sent += 1;
-      await saveNudgeRuntimeState(state);
-
-      return {
+      const candidate: PlannedNudge = {
         identifier: entryId,
         scheduledAt: now,
         minuteOfDay: now.getHours() * 60 + now.getMinutes(),
@@ -764,6 +881,59 @@ class NotificationService {
         title: rendered.title,
         body: rendered.body,
       };
+      const verified = revalidatePlannedNudgeForSend(
+        candidate,
+        signals,
+        this.smartSettings.lockScreenDetail,
+        state,
+      );
+      if (!verified) {
+        return null;
+      }
+
+      const nativeMod = getNativeSmartNudgeModule();
+      if (nativeMod?.showNudgeNow) {
+        await nativeMod.showNudgeNow(
+          JSON.stringify({
+            identifier: verified.identifier,
+            title: verified.title,
+            body: verified.body,
+            scheduledAtMs: now.getTime(),
+            templateId: verified.templateId,
+            intent: verified.intent,
+            tone: verified.tone,
+            trigger: "",
+            lockScreenDetail: this.smartSettings.lockScreenDetail,
+            primaryQuickAction: this.smartSettings.primaryQuickAction || "quick_cash",
+          }),
+        );
+      } else {
+        await Notifications.scheduleNotificationAsync({
+          identifier: verified.identifier,
+          content: {
+            title: verified.title,
+            body: verified.body,
+            sound: "default",
+            categoryIdentifier: SMART_NUDGE_CATEGORY_ID,
+            data: {
+              type: "smart_nudge",
+              nudgeId: verified.identifier,
+              templateId: verified.templateId,
+              intent: verified.intent,
+              tone: verified.tone,
+              scheduledAtMs: now.getTime(),
+              isTestNudge: true,
+            },
+          },
+          trigger: null,
+        });
+      }
+
+      // Intentionally do NOT add test nudge to `shownTodayByDate` so it never consumes the daily cap.
+      state.stats.sent += 1;
+      await saveNudgeRuntimeState(state);
+
+      return verified;
     } catch (error) {
       console.warn("[NotificationService] Failed to send test nudge:", error);
       return null;
@@ -833,29 +1003,55 @@ class NotificationService {
             : count === 1
               ? `${first.amount} ${first.currency} (${first.description}) saved to Pending. Tap to review.`
               : `${count} entries saved to Pending. Tap to review and confirm.`;
+          const nativeMod = getNativeSmartNudgeModule();
+          if (nativeMod?.showResultNotification) {
+            await nativeMod
+              .showResultNotification(
+                `nudge-reply-ok-${first.id}`,
+                "Added to Pending Review",
+                summaryBody,
+                "financy://pending-review",
+                hideDetails,
+              )
+              .catch(() => {});
+          } else {
+            await Notifications.scheduleNotificationAsync({
+              content: {
+                title: "Added to Pending Review",
+                body: summaryBody,
+                data: {
+                  type: "pending-review",
+                  proposalId: first.id,
+                },
+                sound: false,
+              },
+              trigger: null,
+            }).catch(() => {});
+          }
+          return { route: null, pendingAdded: count };
+        }
+        const nativeMod = getNativeSmartNudgeModule();
+        if (nativeMod?.showResultNotification) {
+          await nativeMod
+            .showResultNotification(
+              `nudge-reply-err-${now.getTime()}`,
+              "Could not detect an amount",
+              "Include a number like \"Transport 70\" or tap to enter manually.",
+              "financy://quick-add?wallet=cash&focus=amount",
+              true,
+            )
+            .catch(() => {});
+        } else {
           await Notifications.scheduleNotificationAsync({
             content: {
-              title: "Added to Pending Review",
-              body: summaryBody,
-              data: {
-                type: "pending-review",
-                proposalId: first.id,
-              },
+              title: "Could not detect an amount",
+              body: "Include a number like \"Transport 70\" or tap to enter manually.",
+              data: { type: "smart_nudge" },
               sound: false,
             },
             trigger: null,
           }).catch(() => {});
-          return { route: null, pendingAdded: count };
         }
-        await Notifications.scheduleNotificationAsync({
-          content: {
-            title: "Could not detect an amount",
-            body: "Include a number like \"Transport 70\" or tap to enter manually.",
-            data: { type: "smart_nudge" },
-            sound: false,
-          },
-          trigger: null,
-        }).catch(() => {});
       } catch (err) {
         console.warn("[NotificationService] Quick reply capture failed:", err);
       }
@@ -876,6 +1072,30 @@ class NotificationService {
       // snooze cannot push the day over maxPerDay.
       const targetKey = getLocalDateKey(new Date(now.getTime() + 2 * 60 * 60 * 1000));
       let pendingOnScheduledDay = 0;
+      const countedIds = new Set<string>();
+      try {
+        const nativeMod = getNativeSmartNudgeModule();
+        if (nativeMod?.getScheduledNudges) {
+          const nativeRaw = await nativeMod.getScheduledNudges().catch(() => "[]");
+          const nativeList = JSON.parse(nativeRaw || "[]");
+          if (Array.isArray(nativeList)) {
+            for (const item of nativeList) {
+              const id = String(item?.identifier || "");
+              if (!id.startsWith("smart-nudge-") || id.startsWith("smart-nudge-test-")) continue;
+              const triggerMs = Number(item?.scheduledAtMs);
+              const scheduledKey = Number.isFinite(triggerMs)
+                ? getLocalDateKey(new Date(triggerMs))
+                : null;
+              if (scheduledKey === targetKey && !countedIds.has(id)) {
+                countedIds.add(id);
+                pendingOnScheduledDay += 1;
+              }
+            }
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
       try {
         if (typeof Notifications.getAllScheduledNotificationsAsync === "function") {
           const scheduled = await Notifications.getAllScheduledNotificationsAsync();
@@ -897,7 +1117,10 @@ class NotificationService {
                   id === `smart-nudge-snooze-${targetKey}`
                 ? targetKey
                 : null;
-            if (scheduledKey === targetKey) pendingOnScheduledDay += 1;
+            if (scheduledKey === targetKey && !countedIds.has(id)) {
+              countedIds.add(id);
+              pendingOnScheduledDay += 1;
+            }
           }
         }
       } catch {
@@ -919,8 +1142,17 @@ class NotificationService {
         if (!signals) {
           return { route: null, snoozed: false };
         }
+        // Snoozed nudges use a safe everyday intent (never re-emit a stale trigger
+        // claim like high_spend_day or upcoming unless revalidated).
+        const requestedIntent = String(data.intent || "cash_capture") as NudgeIntent;
+        const safeSnoozeIntent: NudgeIntent =
+          requestedIntent === "payday_or_upcoming" ||
+          requestedIntent === "cash_gap_or_silence" ||
+          requestedIntent === "weekly_review"
+            ? "cash_capture"
+            : requestedIntent;
         const template = selectTemplateWithoutRepeat(
-          (data.intent || "cash_capture") as any,
+          safeSnoozeIntent,
           settings.tone,
           state.templateLastUsedMs,
           now.getTime(),
@@ -928,19 +1160,27 @@ class NotificationService {
           new Set(),
           undefined,
           signals.params,
+          signals,
+          settings.lockScreenDetail,
         );
         const rendered = renderNudgeTemplate(template, signals.params, settings.lockScreenDetail);
         const snoozeIdentifier = `smart-nudge-snooze-${getLocalDateKey(snooze.scheduledAt)}`;
-        await this.schedulePlannedNudge({
-          identifier: snoozeIdentifier,
-          scheduledAt: snooze.scheduledAt,
-          minuteOfDay: snooze.scheduledAt.getHours() * 60 + snooze.scheduledAt.getMinutes(),
-          intent: template.intent,
-          templateId: template.id,
-          tone: settings.tone,
-          title: rendered.title,
-          body: rendered.body,
-        });
+        const scheduledSnooze = await this.schedulePlannedNudge(
+          {
+            identifier: snoozeIdentifier,
+            scheduledAt: snooze.scheduledAt,
+            minuteOfDay: snooze.scheduledAt.getHours() * 60 + snooze.scheduledAt.getMinutes(),
+            intent: template.intent,
+            templateId: template.id,
+            tone: settings.tone,
+            title: rendered.title,
+            body: rendered.body,
+          },
+          { signals, detailLevel: settings.lockScreenDetail, state },
+        );
+        if (!scheduledSnooze) {
+          return { route: null, snoozed: false };
+        }
         // Record in pending meta so the snooze counts as shown on its
         // scheduled date when a later replan reconciles fired nudges.
         try {
@@ -951,8 +1191,8 @@ class NotificationService {
           );
           next.push({
             identifier: snoozeIdentifier,
-            templateId: template.id,
-            intent: template.intent,
+            templateId: scheduledSnooze.templateId,
+            intent: scheduledSnooze.intent,
             scheduledAtMs: snooze.scheduledAt.getTime(),
           });
           await AsyncStorage.setItem("@financy_pending_nudge_meta_v1", JSON.stringify(next));
@@ -989,17 +1229,21 @@ class NotificationService {
     return { route: null };
   }
 
+  private scheduleDebouncedReplan(): void {
+    if (this.replanTimer) clearTimeout(this.replanTimer);
+    this.replanTimer = setTimeout(() => {
+      this.replanTimer = null;
+      this.replanSmartNudges(new Date(), { force: true }).catch(() => {});
+    }, 500);
+    (this.replanTimer as any)?.unref?.();
+  }
+
   async recordTransactionLogged(nowMs: number = Date.now()): Promise<void> {
     try {
       const state = await loadNudgeRuntimeState();
       const updated = applyTransactionLoggedFeedback(state, nowMs);
       await saveNudgeRuntimeState(updated);
-      if (this.replanTimer) clearTimeout(this.replanTimer);
-      this.replanTimer = setTimeout(() => {
-        this.replanTimer = null;
-        this.replanSmartNudges(new Date(), { force: true }).catch(() => {});
-      }, 500);
-      (this.replanTimer as any)?.unref?.();
+      this.scheduleDebouncedReplan();
     } catch {
       // Non-fatal
     }
@@ -1070,6 +1314,17 @@ class NotificationService {
     budgetId?: string,
   ): Promise<boolean> {
     try {
+      // Revalidate budget alert claim against rendered spent/limit & percentage
+      // before sending so "Budget Exceeded" can never contradict spent < limit.
+      const claim = validateBudgetAlertClaim({
+        spentFormatted,
+        limitFormatted,
+        percentageUsed,
+      });
+      if (!claim.valid) {
+        return false;
+      }
+
       const budgetKey = (budgetId || budgetName).replace(/[^a-zA-Z0-9_-]/g, "_");
       const today = getLocalDateKey(new Date());
 
@@ -1087,7 +1342,7 @@ class NotificationService {
         await Notifications.dismissNotificationAsync?.(prevNotifId);
       } catch {}
 
-      const isOver = percentageUsed >= 100;
+      const isOver = claim.isOver;
       const title = isOver
         ? `Budget Exceeded: ${budgetName}`
         : `Approaching ${budgetName} Limit`;

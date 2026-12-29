@@ -23,6 +23,7 @@ class MainApplication : Application(), ReactApplication {
       packageList =
         PackageList(this).packages.apply {
           add(ShareIntentPackage())
+          add(SmartNudgeNativePackage())
           add(WidgetBridgePackage())
           add(LiquidGlassPackage())
           add(HapticsPackage())

@@ -1,13 +1,15 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
+  isTriggerOrSpecialTemplate,
   LockScreenDetailLevel,
   NUDGE_TEMPLATES,
   NudgeIntent,
   NudgeTemplate,
   NudgeTemplateParams,
   NudgeTone,
+  parseRenderedNudgeNumber,
   renderNudgeTemplate,
-  templateUsesMissingToken,
+  validateNudgeTemplateClaim,
 } from "./nudgeMessages";
 
 export type NudgeTriggerType =
@@ -161,7 +163,6 @@ const STATE_KEY = "@financy_smart_nudge_state_v1";
 const NO_REPEAT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 const ACTIVITY_WINDOW_MS = 28 * 24 * 60 * 60 * 1000;
 export const MIN_SPACING_MINUTES = 120; // 2 hours minimum between nudges so 5 fit across waking hours
-const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
 
 export const TRIGGER_COOLDOWN_MS: Record<NudgeTriggerType, number> = {
   cash_gap: 48 * 60 * 60 * 1000,
@@ -350,14 +351,28 @@ export function selectTemplateWithoutRepeat(
   excludeIds: Set<string> = new Set(),
   trigger?: NudgeTriggerType,
   params?: NudgeTemplateParams,
+  signals?: NudgeContextSignals,
+  detailLevel: LockScreenDetailLevel = "full",
 ): NudgeTemplate {
-  const isDataValid = (t: NudgeTemplate) =>
-    !params || !templateUsesMissingToken(t, params);
+  const isClaimValid = (t: NudgeTemplate) =>
+    validateNudgeTemplateClaim(t, params, signals, detailLevel).valid;
 
-  const tonePool = NUDGE_TEMPLATES.filter((t) => t.tone === tone && isDataValid(t));
-  const intentTonePool = tonePool.filter((t) => t.intent === intent);
+  const tonePool = NUDGE_TEMPLATES.filter((t) => t.tone === tone && isClaimValid(t));
+  // Neutral generic pool: NEVER contains trigger-tagged or weekly-review templates,
+  // so fallback rotation can never leak "Busy spending day!" or "Payment due" into
+  // an ordinary reminder slot.
+  const genericTonePool = tonePool.filter((t) => !isTriggerOrSpecialTemplate(t));
+  const intentTonePool =
+    intent === "weekly_review"
+      ? tonePool.filter((t) => t.intent === "weekly_review")
+      : genericTonePool.filter((t) => t.intent === intent);
   const triggerTonePool = trigger
-    ? intentTonePool.filter((t) => t.triggerTag === trigger)
+    ? tonePool.filter(
+        (t) =>
+          t.intent === intent &&
+          (t.triggerTag === trigger ||
+            (trigger === "weekly_review" && t.intent === "weekly_review")),
+      )
     : [];
 
   const notRepeated14d = (list: NudgeTemplate[]) =>
@@ -370,28 +385,111 @@ export function selectTemplateWithoutRepeat(
   const notExcludedToday = (list: NudgeTemplate[]) =>
     list.filter((t) => !excludeIds.has(t.id));
 
-  let candidates = triggerTonePool.length > 0 ? notRepeated14d(triggerTonePool) : [];
-  if (candidates.length === 0 && triggerTonePool.length > 0) {
-    candidates = notExcludedToday(triggerTonePool);
-  }
-  if (candidates.length === 0) {
+  let candidates: NudgeTemplate[] = [];
+  if (trigger) {
+    // Triggered slot: ONLY use templates matching that exact trigger whose claim
+    // is verified. If the claim is false (triggerTonePool empty), fall back strictly
+    // to a neutral generic template — never to another trigger's copy.
+    if (triggerTonePool.length > 0) {
+      candidates = notRepeated14d(triggerTonePool);
+      if (candidates.length === 0) candidates = notExcludedToday(triggerTonePool);
+      if (candidates.length === 0) candidates = triggerTonePool;
+    } else {
+      candidates = notRepeated14d(genericTonePool);
+      if (candidates.length === 0) candidates = notExcludedToday(genericTonePool);
+      if (candidates.length === 0) candidates = genericTonePool;
+    }
+  } else {
     candidates = notRepeated14d(intentTonePool);
+    if (candidates.length === 0) {
+      candidates = notRepeated14d(genericTonePool);
+    }
+    if (candidates.length === 0) {
+      candidates = notExcludedToday(intentTonePool);
+    }
+    if (candidates.length === 0) {
+      candidates = notExcludedToday(genericTonePool);
+    }
+    if (candidates.length === 0) {
+      candidates = intentTonePool.length > 0 ? intentTonePool : genericTonePool;
+    }
   }
+
   if (candidates.length === 0) {
-    candidates = notRepeated14d(tonePool);
-  }
-  if (candidates.length === 0) {
-    candidates = notExcludedToday(intentTonePool);
-  }
-  if (candidates.length === 0) {
-    candidates = notExcludedToday(tonePool);
-  }
-  if (candidates.length === 0) {
-    candidates = intentTonePool.length > 0 ? intentTonePool : tonePool;
+    // Ultimate safe fallback: neutral cash_capture template (never a trigger claim)
+    const safeNeutral = NUDGE_TEMPLATES.filter(
+      (t) => t.tone === tone && t.intent === "cash_capture" && !t.triggerTag,
+    );
+    candidates = safeNeutral.length > 0 ? safeNeutral : [NUDGE_TEMPLATES[0]];
   }
 
   const idx = Math.floor(Math.max(0, Math.min(0.999999, rng())) * candidates.length);
   return candidates[idx] || NUDGE_TEMPLATES[0];
+}
+
+/**
+ * Send-time revalidation for any planned nudge against fresh live signals.
+ * If the template's factual/numeric claim is no longer true (e.g. high_spend_day
+ * when rendered today <= safe), swaps cleanly to a neutral validated template
+ * or returns null to skip. Never fires a self-contradictory notification.
+ */
+export function revalidatePlannedNudgeForSend(
+  nudge: PlannedNudge,
+  signals: NudgeContextSignals,
+  detailLevel: LockScreenDetailLevel,
+  state?: Pick<NudgeRuntimeState, "templateLastUsedMs">,
+): PlannedNudge | null {
+  const template = NUDGE_TEMPLATES.find((t) => t.id === nudge.templateId);
+  if (!template) {
+    // Non-catalog copy (e.g. already number-validated Arabic AI daily message)
+    return nudge;
+  }
+
+  const check = validateNudgeTemplateClaim(
+    template,
+    signals.params,
+    signals,
+    detailLevel,
+  );
+  if (check.valid) {
+    const rendered = renderNudgeTemplate(template, signals.params, detailLevel);
+    return {
+      ...nudge,
+      title: rendered.title,
+      body: rendered.body,
+    };
+  }
+
+  const fallbackTemplate = selectTemplateWithoutRepeat(
+    "cash_capture",
+    nudge.tone,
+    state?.templateLastUsedMs || {},
+    signals.now.getTime(),
+    Math.random,
+    new Set([nudge.templateId]),
+    undefined,
+    signals.params,
+    signals,
+    detailLevel,
+  );
+  const fallbackCheck = validateNudgeTemplateClaim(
+    fallbackTemplate,
+    signals.params,
+    signals,
+    detailLevel,
+  );
+  if (!fallbackCheck.valid) {
+    return null;
+  }
+  const rendered = renderNudgeTemplate(fallbackTemplate, signals.params, detailLevel);
+  return {
+    ...nudge,
+    intent: fallbackTemplate.intent,
+    trigger: undefined,
+    templateId: fallbackTemplate.id,
+    title: rendered.title,
+    body: rendered.body,
+  };
 }
 
 function triggerToIntent(trigger: NudgeTriggerType): NudgeIntent {
@@ -418,13 +516,46 @@ function getActiveTriggers(
     return !last || nowMs - last >= TRIGGER_COOLDOWN_MS[t];
   };
 
+  const todayNum = parseRenderedNudgeNumber(signals.params?.today);
+  const safeNum = parseRenderedNudgeNumber(signals.params?.safe);
+  const cashNum = parseRenderedNudgeNumber(signals.params?.cash);
+  const daysLeftNum = parseRenderedNudgeNumber(signals.params?.daysLeft ?? signals.params?.days);
+  const silentDaysNum = parseRenderedNudgeNumber(signals.params?.silentDays ?? signals.params?.days);
+
   const active: NudgeTriggerType[] = [];
-  if (signals.hasRecentAtmCashGap && canFire("cash_gap")) active.push("cash_gap");
-  if (signals.daysSinceLastLog >= 2 && canFire("silence")) active.push("silence");
-  if (signals.isPaydayWindow && canFire("payday")) active.push("payday");
-  if (signals.hasUpcomingObligation48h && canFire("upcoming")) active.push("upcoming");
-  if (signals.isHighSpendDay && canFire("high_spend_day")) active.push("high_spend_day");
-  if (signals.isWeeklyReviewDay && canFire("weekly_review")) active.push("weekly_review");
+  if (
+    signals.hasRecentAtmCashGap &&
+    (cashNum === null || cashNum > 0) &&
+    canFire("cash_gap")
+  ) {
+    active.push("cash_gap");
+  }
+  if (
+    signals.daysSinceLastLog >= 2 &&
+    signals.logsToday === 0 &&
+    (silentDaysNum === null || silentDaysNum >= 2) &&
+    canFire("silence")
+  ) {
+    active.push("silence");
+  }
+  if (
+    signals.isPaydayWindow &&
+    (daysLeftNum === null || (daysLeftNum >= 0 && daysLeftNum <= 3)) &&
+    canFire("payday")
+  ) {
+    active.push("payday");
+  }
+  if (signals.hasUpcomingObligation48h && canFire("upcoming")) {
+    active.push("upcoming");
+  }
+  const renderedHighSpendValid =
+    todayNum !== null && safeNum !== null ? safeNum > 0 && todayNum > safeNum : true;
+  if (signals.isHighSpendDay && renderedHighSpendValid && canFire("high_spend_day")) {
+    active.push("high_spend_day");
+  }
+  if (signals.isWeeklyReviewDay && canFire("weekly_review")) {
+    active.push("weekly_review");
+  }
   return active;
 }
 
@@ -516,19 +647,11 @@ export function planNudgesForDay(input: {
     return { planned: [], suppressedReason: "all_hours_quiet", maxAllowedByQuietHours: 0 };
   }
 
-  // 3-dismissal pause (3 days)
-  if (state.pausedUntilMs > targetDay.getTime()) {
-    return { planned: [], suppressedReason: "paused_after_3_dismissals", maxAllowedByQuietHours };
-  }
-
-  // Same-day suppressions: clean day or already logged >= 2 transactions today
-  if (isPlanningToday) {
-    if (state.cleanDayDateKey === todayDateKey) {
-      return { planned: [], suppressedReason: "clean_day_marked", maxAllowedByQuietHours };
-    }
-    if (signals.logsToday >= 2) {
-      return { planned: [], suppressedReason: "already_logged_2_today", maxAllowedByQuietHours };
-    }
+  // Note: Per owner decision, neither logging >= 2 transactions nor dismissing
+  // 3 notifications suppresses/pauses automatic reminders. Only explicit
+  // "No Spend Today" suppresses remaining reminders for the current day.
+  if (isPlanningToday && state.cleanDayDateKey === todayDateKey) {
+    return { planned: [], suppressedReason: "clean_day_marked", maxAllowedByQuietHours };
   }
 
   // Shown-today accounting (survives reopen, logging, settings save, and replans)
@@ -670,6 +793,7 @@ export function planNudgesForDay(input: {
   };
   orderedSlots.sort((a, b) => slotRank(a) - slotRank(b));
 
+  const effectiveDetailLevel = input.detailLevelOverride ?? settings.lockScreenDetail;
   const planned: PlannedNudge[] = [];
   for (let slot = 0; slot < scheduledMinutes.length; slot++) {
     const minute = scheduledMinutes[slot];
@@ -685,14 +809,25 @@ export function planNudgesForDay(input: {
       assignment.trigger,
       // Minimal copy carries no amounts, so blanked horizon params must not
       // filter out every template; full copy still requires real numbers.
-      input.detailLevelOverride === "minimal" ? undefined : signals.params,
+      effectiveDetailLevel === "minimal" ? undefined : signals.params,
+      signals,
+      effectiveDetailLevel,
     );
+    const claimCheck = validateNudgeTemplateClaim(
+      template,
+      effectiveDetailLevel === "minimal" ? undefined : signals.params,
+      signals,
+      effectiveDetailLevel,
+    );
+    if (!claimCheck.valid) {
+      continue;
+    }
     usedTemplateIds.add(template.id);
 
     const rendered = renderNudgeTemplate(
       template,
       signals.params,
-      input.detailLevelOverride ?? settings.lockScreenDetail,
+      effectiveDetailLevel,
     );
 
     const scheduledAt = new Date(
@@ -705,12 +840,21 @@ export function planNudgesForDay(input: {
       0,
     );
 
+    const effectiveTrigger =
+      assignment.trigger &&
+      (template.triggerTag === assignment.trigger ||
+        (assignment.trigger === "weekly_review" && template.intent === "weekly_review"))
+        ? assignment.trigger
+        : undefined;
+    const effectiveIntent =
+      assignment.trigger && !effectiveTrigger ? template.intent : assignment.intent;
+
     planned.push({
       identifier: `smart-nudge-${targetDateKey}-${alreadyShownCount + slot}`,
       scheduledAt,
       minuteOfDay: minute,
-      intent: assignment.intent,
-      trigger: assignment.trigger,
+      intent: effectiveIntent,
+      trigger: effectiveTrigger,
       templateId: template.id,
       tone: settings.tone,
       title: rendered.title,
@@ -849,17 +993,17 @@ export function recordShownNudgeForDay(
   };
 }
 
-export function applyDismissal(state: NudgeRuntimeState, nowMs: number, entryId?: string): NudgeRuntimeState {
-  const nextDismissals = state.consecutiveDismissals + 1;
-  const hitPause = nextDismissals >= 3;
+export function applyDismissal(state: NudgeRuntimeState, _nowMs: number, entryId?: string): NudgeRuntimeState {
+  // Record dismissal in feedback history to tune intent weights, but NEVER
+  // auto-pause reminders for 3 days or force a "fewer reminders" prompt.
   const nextHistory = state.history.map((h) =>
     entryId && h.id === entryId ? { ...h, action: "dismissed" as NudgeActionTaken } : h,
   );
   return {
     ...state,
-    consecutiveDismissals: hitPause ? 0 : nextDismissals,
-    pausedUntilMs: hitPause ? nowMs + THREE_DAYS_MS : state.pausedUntilMs,
-    shouldAskFewerInApp: hitPause ? true : state.shouldAskFewerInApp,
+    consecutiveDismissals: 0,
+    pausedUntilMs: 0,
+    shouldAskFewerInApp: false,
     history: nextHistory,
   };
 }

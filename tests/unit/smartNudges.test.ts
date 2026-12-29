@@ -174,9 +174,9 @@ async function runSmartNudgeTests() {
   }
   console.log("7-Day Simulated Smart Nudge Schedule:\n  " + scheduleLog.join("\n  "));
 
-  // 4. Suppression: >= 2 logs today
+  // 4. Logging >= 2 transactions today must NOT silence remaining reminders (owner decision)
   const baseDay = new Date(2026, 5, 20, 9, 0, 0, 0);
-  const suppressed2Logs = planNudgesForDay({
+  const activeAfter2Logs = planNudgesForDay({
     targetDay: baseDay,
     settings: DEFAULT_SMART_NUDGE_SETTINGS,
     state,
@@ -193,8 +193,8 @@ async function runSmartNudgeTests() {
     },
     rng,
   });
-  assert.equal(suppressed2Logs.planned.length, 0);
-  assert.equal(suppressed2Logs.suppressedReason, "already_logged_2_today");
+  assert.ok(activeAfter2Logs.planned.length > 0, "Logging 2 transactions must NOT cancel remaining daily nudges");
+  assert.notEqual(activeAfter2Logs.suppressedReason, "already_logged_2_today");
 
   // 5. Suppression: "ما صرفتش النهاردة" (clean day)
   const cleanState = applyCleanDay(state, baseDay);
@@ -233,17 +233,17 @@ async function runSmartNudgeTests() {
   assert.equal(snoozeQuiet.allowed, false);
   assert.equal(snoozeQuiet.reason, "snooze_falls_in_quiet_hours");
 
-  // 7. 3 consecutive dismissals -> 3-day pause + ask once in-app
+  // 7. 3 consecutive dismissals must NOT auto-pause reminders for 3 days (owner decision)
   let dismissState = { ...state };
   const t0 = new Date(2026, 5, 20, 11, 0, 0, 0).getTime();
   dismissState = applyDismissal(dismissState, t0);
   dismissState = applyDismissal(dismissState, t0 + 1000);
   assert.equal(dismissState.pausedUntilMs, 0);
   dismissState = applyDismissal(dismissState, t0 + 2000);
-  assert.equal(dismissState.shouldAskFewerInApp, true);
-  assert.ok(dismissState.pausedUntilMs >= t0 + 3 * 24 * 60 * 60 * 1000);
+  assert.equal(dismissState.shouldAskFewerInApp, false);
+  assert.equal(dismissState.pausedUntilMs, 0);
 
-  const duringPause = planNudgesForDay({
+  const afterDismissals = planNudgesForDay({
     targetDay: new Date(t0 + 24 * 60 * 60 * 1000),
     settings: DEFAULT_SMART_NUDGE_SETTINGS,
     state: dismissState,
@@ -260,8 +260,8 @@ async function runSmartNudgeTests() {
     },
     rng,
   });
-  assert.equal(duringPause.planned.length, 0);
-  assert.equal(duringPause.suppressedReason, "paused_after_3_dismissals");
+  assert.ok(afterDismissals.planned.length > 0, "Dismissing 3 notifications must NOT pause future nudges");
+  assert.notEqual(afterDismissals.suppressedReason, "paused_after_3_dismissals");
 
   // 8. Active window learner & feedback loop
   const learnedActivity: number[] = [];
@@ -326,7 +326,7 @@ async function runSmartNudgeTests() {
       hasUpcomingObligation48h: false,
       isHighSpendDay: true,
       isWeeklyReviewDay: false,
-      params: SAMPLE_PARAMS,
+      params: { ...SAMPLE_PARAMS, today: "350", safe: "220" },
     },
     rng,
   });

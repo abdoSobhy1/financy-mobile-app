@@ -19,6 +19,7 @@ export type ValidatedDeepLink =
     }
   | { route: "scan-receipt" }
   | { route: "wallets"; createCash: boolean }
+  | { route: "pending-review" }
   | null;
 
 export function parseAndValidateFinancyDeepLink(
@@ -137,6 +138,10 @@ export function parseAndValidateFinancyDeepLink(
         route: "wallets",
         createCash: parsed.searchParams.get("createCash") === "true",
       };
+    }
+
+    if (host === "pending-review") {
+      return { route: "pending-review" };
     }
 
     return null;

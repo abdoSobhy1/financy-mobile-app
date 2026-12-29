@@ -203,6 +203,26 @@ function withFinancyNative(config) {
       });
     }
 
+    if (!app.receiver.some((r) => r.$?.["android:name"] === ".FinancyNudgeAlarmReceiver")) {
+      app.receiver.push({
+        $: {
+          "android:name": ".FinancyNudgeAlarmReceiver",
+          "android:enabled": "true",
+          "android:exported": "false",
+        },
+      });
+    }
+
+    if (!app.receiver.some((r) => r.$?.["android:name"] === ".FinancyNudgeActionReceiver")) {
+      app.receiver.push({
+        $: {
+          "android:name": ".FinancyNudgeActionReceiver",
+          "android:enabled": "true",
+          "android:exported": "false",
+        },
+      });
+    }
+
     if (!app.receiver.some((r) => r.$?.["android:name"] === ".FinancyWidgetRefreshReceiver")) {
       app.receiver.push({
         $: {
@@ -319,6 +339,7 @@ function withFinancyNative(config) {
       "HapticsPackage()",
       "LiquidGlassPackage()",
       "WidgetBridgePackage()",
+      "SmartNudgeNativePackage()",
       "ShareIntentPackage()",
     ];
     for (const pkg of packagesToRegister) {

@@ -92,6 +92,9 @@ export function useSmartNudgesScreen() {
       }
       const sent = await svc.sendImmediateTestNudge();
       if (sent) {
+        // Ensure automatic nudges are scheduled right away if permission was
+        // just granted via Test Nudge.
+        await svc.replanSmartNudges(new Date(), { force: true }).catch(() => {});
         await refresh();
         showSuccess("Test nudge sent with your live numbers");
       } else {

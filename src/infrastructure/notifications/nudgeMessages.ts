@@ -692,6 +692,217 @@ export function templateUsesMissingToken(
   return false;
 }
 
+/**
+ * Parses a formatted/compact rendered number (e.g. "58", "191.13", "1,250",
+ * "1.5K", "2.1M", or Arabic-Indic "٥٨") back into a finite number so claim
+ * validation checks the EXACT values rendered in the notification copy.
+ */
+export function parseRenderedNudgeNumber(raw: string | undefined): number | null {
+  if (!raw || typeof raw !== "string") return null;
+  const normalized = raw
+    .trim()
+    .replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (c) => String(c.charCodeAt(0) - 0x06f0))
+    .replace(/\u066B/g, ".")
+    .replace(/[\u066C,]/g, "")
+    .replace(/[^\d.\-+kKmMbB]/g, "");
+  if (!normalized) return null;
+  const match = normalized.match(/^([+-]?\d+(?:\.\d+)?)([kKmMbB])?$/);
+  if (!match) return null;
+  const base = Number(match[1]);
+  if (!Number.isFinite(base)) return null;
+  const suffix = (match[2] || "").toUpperCase();
+  if (suffix === "K") return base * 1_000;
+  if (suffix === "M") return base * 1_000_000;
+  if (suffix === "B") return base * 1_000_000_000;
+  return base;
+}
+
+export interface NudgeClaimValidationContext {
+  logsToday?: number;
+  daysSinceLastLog?: number;
+  hasRecentAtmCashGap?: boolean;
+  isPaydayWindow?: boolean;
+  hasUpcomingObligation48h?: boolean;
+  isHighSpendDay?: boolean;
+  isWeeklyReviewDay?: boolean;
+}
+
+const POSITIVE_SAFE_ROOM_TEMPLATE_IDS = new Set([
+  "sts_playful_1",
+  "sts_playful_3",
+  "sts_calm_1",
+  "sts_calm_3",
+  "sts_direct_1",
+  "sts_direct_2",
+  "pr_playful_1",
+  "pr_playful_3",
+  "pr_calm_1",
+  "pr_calm_2",
+  "pr_direct_3",
+  "mp_playful_3",
+  "mp_calm_3",
+  "er_calm_2",
+]);
+
+/**
+ * True when a template makes a trigger-specific or review-day factual claim
+ * and must NEVER be pulled into an ordinary generic slot via fallback.
+ */
+export function isTriggerOrSpecialTemplate(template: NudgeTemplate): boolean {
+  return Boolean(
+    template.triggerTag ||
+      template.intent === "payday_or_upcoming" ||
+      template.intent === "cash_gap_or_silence" ||
+      template.intent === "weekly_review",
+  );
+}
+
+/**
+ * Revalidates every factual/quantitative claim made by `template` against the
+ * EXACT rendered parameter values (and live signals when supplied).
+ *
+ * Guarantees a notification can never contradict its own rendered numbers —
+ * e.g. "today hit 58 EGP (above your 191.13 EGP/day pace)" is always rejected
+ * because parsed today (58) <= parsed safe (191.13).
+ */
+export function validateNudgeTemplateClaim(
+  template: NudgeTemplate,
+  params: NudgeTemplateParams | undefined,
+  signals?: NudgeClaimValidationContext,
+  detailLevel: LockScreenDetailLevel = "full",
+): { valid: boolean; reason?: string } {
+  const fullText = `${template.title} ${template.body}`;
+
+  if (params && detailLevel !== "minimal" && templateUsesMissingToken(template, params)) {
+    return { valid: false, reason: "missing_token" };
+  }
+
+  const todayNum = parseRenderedNudgeNumber(params?.today);
+  const safeNum = parseRenderedNudgeNumber(params?.safe);
+  const cashNum = parseRenderedNudgeNumber(params?.cash);
+  const cycleNum = parseRenderedNudgeNumber(params?.cycle);
+  const diffNum = parseRenderedNudgeNumber(params?.diff);
+  const daysLeftNum = parseRenderedNudgeNumber(params?.daysLeft ?? params?.days);
+  const silentDaysNum = parseRenderedNudgeNumber(params?.silentDays ?? params?.days);
+
+  // 1. Trigger-specific claims (enforced in BOTH full and minimal detail)
+  switch (template.triggerTag) {
+    case "high_spend_day": {
+      if (signals && !signals.isHighSpendDay) {
+        return { valid: false, reason: "high_spend_signal_false" };
+      }
+      // Validate against the exact rendered values whenever available (and always in full detail)
+      const hasBothNumbers = todayNum !== null && safeNum !== null;
+      if (detailLevel !== "minimal" || hasBothNumbers) {
+        if (todayNum === null || safeNum === null || safeNum <= 0 || todayNum <= safeNum) {
+          return { valid: false, reason: "high_spend_claim_contradicts_numbers" };
+        }
+      }
+      break;
+    }
+
+    case "payday": {
+      if (signals && !signals.isPaydayWindow) {
+        return { valid: false, reason: "payday_signal_false" };
+      }
+      if (daysLeftNum !== null && (daysLeftNum < 0 || daysLeftNum > 3)) {
+        return { valid: false, reason: "payday_days_out_of_window" };
+      }
+      break;
+    }
+
+    case "upcoming": {
+      if (signals && !signals.hasUpcomingObligation48h) {
+        return { valid: false, reason: "upcoming_signal_false" };
+      }
+      break;
+    }
+
+    case "cash_gap": {
+      if (signals && !signals.hasRecentAtmCashGap) {
+        return { valid: false, reason: "cash_gap_signal_false" };
+      }
+      if (detailLevel !== "minimal" && (cashNum === null || cashNum <= 0)) {
+        return { valid: false, reason: "cash_gap_balance_not_positive" };
+      }
+      break;
+    }
+
+    case "silence": {
+      if (
+        signals &&
+        ((typeof signals.daysSinceLastLog === "number" && signals.daysSinceLastLog < 2) ||
+          (typeof signals.logsToday === "number" && signals.logsToday > 0))
+      ) {
+        return { valid: false, reason: "silence_signal_false" };
+      }
+      if (detailLevel !== "minimal" && (silentDaysNum === null || silentDaysNum < 2)) {
+        return { valid: false, reason: "silence_days_below_threshold" };
+      }
+      break;
+    }
+  }
+
+  // 2. Weekly/cycle review claims
+  if (template.intent === "weekly_review") {
+    if (signals && signals.isWeeklyReviewDay === false) {
+      return { valid: false, reason: "weekly_review_signal_false" };
+    }
+    if (detailLevel !== "minimal" && fullText.includes("{cycle}") && (cycleNum === null || cycleNum <= 0)) {
+      return { valid: false, reason: "cycle_total_not_positive" };
+    }
+  }
+
+  // 3. Quantitative claims inside full-detail body/title
+  if (detailLevel !== "minimal" && params) {
+    if (fullText.includes("{diff}") && (diffNum === null || diffNum <= 0)) {
+      return { valid: false, reason: "diff_improvement_not_positive" };
+    }
+    if (template.id === "pr_playful_3") {
+      if (todayNum === null || safeNum === null || safeNum <= 0 || todayNum > safeNum) {
+        return { valid: false, reason: "low_today_claim_false" };
+      }
+    }
+    if (POSITIVE_SAFE_ROOM_TEMPLATE_IDS.has(template.id)) {
+      if (safeNum === null || safeNum <= 0) {
+        return { valid: false, reason: "safe_room_not_positive" };
+      }
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Revalidates a budget alert claim ("Budget Exceeded" vs "Approaching Limit")
+ * against the exact formatted values & percentage before sending.
+ */
+export function validateBudgetAlertClaim(input: {
+  spentFormatted: string;
+  limitFormatted: string;
+  percentageUsed: number;
+}): { valid: boolean; isOver: boolean; reason?: string } {
+  if (!Number.isFinite(input.percentageUsed) || input.percentageUsed < 80) {
+    return { valid: false, isOver: false, reason: "below_alert_threshold" };
+  }
+  const spent = parseRenderedNudgeNumber(input.spentFormatted);
+  const limit = parseRenderedNudgeNumber(input.limitFormatted);
+  if (limit !== null && limit <= 0) {
+    return { valid: false, isOver: false, reason: "non_positive_limit" };
+  }
+  const isOver = input.percentageUsed >= 100;
+  if (spent !== null && limit !== null) {
+    if (isOver && spent < limit) {
+      return { valid: false, isOver: true, reason: "exceeded_claim_contradicts_spent_lt_limit" };
+    }
+    if (!isOver && spent < limit * 0.795) {
+      return { valid: false, isOver: false, reason: "approaching_claim_contradicts_spent" };
+    }
+  }
+  return { valid: true, isOver };
+}
+
 export function renderNudgeTemplate(
   template: NudgeTemplate,
   params: NudgeTemplateParams,

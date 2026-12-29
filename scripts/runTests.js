@@ -117,33 +117,35 @@ const mockDocScan = {
 
 // Intercept Module._load which Node uses internally for all CJS require calls
 const origLoad = Module._load;
+const mockReactNative = {
+  Platform: { OS: "android" },
+  Clipboard: { setString: () => {}, getString: () => Promise.resolve("") },
+  NativeModules: {
+    DeviceIdModule: {
+      getAndroidId: () => Promise.resolve("android_test_hw_aid_12345"),
+    },
+  },
+  PermissionsAndroid: {
+    PERMISSIONS: { READ_SMS: "android.permission.READ_SMS", RECEIVE_SMS: "android.permission.RECEIVE_SMS" },
+    RESULTS: { GRANTED: "granted" },
+    check: () => Promise.resolve(true),
+    requestMultiple: () => Promise.resolve({
+      "android.permission.READ_SMS": "granted",
+      "android.permission.RECEIVE_SMS": "granted",
+    }),
+  },
+  DeviceEventEmitter: {
+    addListener: () => ({ remove: () => {} }),
+    emit: () => {},
+  },
+  Dimensions: { get: () => ({ width: 1080, height: 2400 }) },
+  Image: { getSize: (u, cb) => cb(1000, 1000) },
+};
+
 Module._load = function (request, parent, isMain) {
   if (typeof request === "string") {
     if (request === "react-native" || request.startsWith("react-native/")) {
-      return {
-        Platform: { OS: "android" },
-        Clipboard: { setString: () => {}, getString: () => Promise.resolve("") },
-        NativeModules: {
-          DeviceIdModule: {
-            getAndroidId: () => Promise.resolve("android_test_hw_aid_12345"),
-          },
-        },
-        PermissionsAndroid: {
-          PERMISSIONS: { READ_SMS: "android.permission.READ_SMS", RECEIVE_SMS: "android.permission.RECEIVE_SMS" },
-          RESULTS: { GRANTED: "granted" },
-          check: () => Promise.resolve(true),
-          requestMultiple: () => Promise.resolve({
-            "android.permission.READ_SMS": "granted",
-            "android.permission.RECEIVE_SMS": "granted",
-          }),
-        },
-        DeviceEventEmitter: {
-          addListener: () => ({ remove: () => {} }),
-          emit: () => {},
-        },
-        Dimensions: { get: () => ({ width: 1080, height: 2400 }) },
-        Image: { getSize: (u, cb) => cb(1000, 1000) },
-      };
+      return mockReactNative;
     }
     if (request.includes("@react-native-community/netinfo")) return mockNetInfo;
     if (request.includes("@react-native-async-storage/async-storage")) return mockAsyncStorage;
@@ -266,8 +268,10 @@ if (process.argv.includes("--login-sync-test")) {
   require("../tests/unit/noAutoSave.test.ts").runNoAutoSaveTests();
 } else if (process.argv.includes("--ai-budget-proposals-test")) {
   require("../tests/unit/aiBudgetProposals.test.ts").runAiBudgetProposalsTests();
+} else if (process.argv.includes("--native-nudge-claims-test")) {
+  require("../tests/unit/nativeNudgeAndClaimValidation.test.ts").runNativeNudgeAndClaimValidationTests();
 } else {
-for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test", "--three-items-test", "--chat-media-menu-test", "--pending-quick-reply-test", "--blocker-handlers-test", "--direct-reply-hidden-test", "--learned-rules-grouping-test", "--learned-rule-proposals-test", "--no-auto-save-test", "--ai-budget-proposals-test"]) {
+for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test", "--three-items-test", "--chat-media-menu-test", "--pending-quick-reply-test", "--blocker-handlers-test", "--direct-reply-hidden-test", "--learned-rules-grouping-test", "--learned-rule-proposals-test", "--no-auto-save-test", "--ai-budget-proposals-test", "--native-nudge-claims-test"]) {
   const regression = require("node:child_process").spawnSync(
     process.execPath, [__filename, flag], { stdio: "inherit" },
   );

@@ -178,6 +178,11 @@ export async function runThreeItemsTests(): Promise<void> {
         isPaydayWindow: true,
         hasRecentAtmCashGap: true,
         isWeeklyReviewDay: true,
+        params: {
+          ...baseSignals.params,
+          days: "2",
+          daysLeft: "2",
+        },
       },
       rng: makeSeededRng(202),
     });

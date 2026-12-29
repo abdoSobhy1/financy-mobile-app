@@ -10,12 +10,20 @@ import {
 
 export const SMART_NUDGE_BACKGROUND_TASK = "FINANCY_SMART_NUDGE_BG_RESPONSE";
 const HANDLED_RESPONSES_KEY = "@financy_handled_notif_responses_v1";
+// In-flight guard serializes concurrent claims within one JS runtime (e.g.
+// native headless task + bootstrap drain) without caching across AsyncStorage.clear().
+const inFlightClaimKeys = new Set<string>();
 
 /**
- * Persistently deduplicates notification responses across background execution and
- * foreground cold-start replay so yesterday's tap never replays today.
+ * Persistently deduplicates notification responses across native headless
+ * execution, JS background task, and foreground cold-start replay so
+ * yesterday's tap never replays today and concurrent handlers never duplicate.
  */
 export async function claimNotificationResponseKey(responseKey: string): Promise<boolean> {
+  if (inFlightClaimKeys.has(responseKey)) {
+    return false;
+  }
+  inFlightClaimKeys.add(responseKey);
   try {
     const raw = await AsyncStorage.getItem(HANDLED_RESPONSES_KEY);
     const list: string[] = raw ? JSON.parse(raw) : [];
@@ -27,6 +35,8 @@ export async function claimNotificationResponseKey(responseKey: string): Promise
     return true;
   } catch {
     return true;
+  } finally {
+    inFlightClaimKeys.delete(responseKey);
   }
 }
 

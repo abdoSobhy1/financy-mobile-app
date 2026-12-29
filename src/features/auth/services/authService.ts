@@ -145,6 +145,10 @@ export class AuthService {
       const { clearNativeWidgetState } = require("../../wallets/services/widgetDataService");
       await clearNativeWidgetState?.().catch(() => {});
     } catch {}
+    try {
+      const { clearNativeNudgeState } = require("../../../infrastructure/notifications/nudgeActionBackground");
+      await clearNativeNudgeState?.().catch(() => {});
+    } catch {}
 
     try {
       const keysToRemove = new Set<string>(AuthService.USER_SCOPED_KEYS);
