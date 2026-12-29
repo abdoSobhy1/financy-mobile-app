@@ -3,6 +3,7 @@ import { View, Text, ScrollView, TextInput, TouchableOpacity, StatusBar } from "
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { concentricRadius } from "../../../shared/utils/colors";
 import { AmbientGlowBackground, AppHeader, Button, Card } from "../../../shared/ui";
 import { useLearnedRulesScreen } from "../hooks/useLearnedRulesScreen";
 
@@ -43,6 +44,7 @@ export const LearnedRulesScreen: React.FC = () => {
 
   const walletName = (id: string | null) =>
     id ? wallets.find((w) => w.id === id)?.name || "Wallet" : "Auto";
+  const innerControlRadius = concentricRadius(radius.lg, spacing.md);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
@@ -57,7 +59,7 @@ export const LearnedRulesScreen: React.FC = () => {
         />
 
         <ScrollView contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: 80 }}>
-          <Card variant="default" style={{ padding: spacing.md }}>
+          <Card variant="default" padding="medium">
             <Text style={[typography.label, { color: colors.onSurface, marginBottom: 4 }]}>
               Learn From Past Transactions
             </Text>
@@ -78,7 +80,7 @@ export const LearnedRulesScreen: React.FC = () => {
             ) : null}
           </Card>
 
-          <Card variant="default" style={{ padding: spacing.md }}>
+          <Card variant="default" padding="medium">
             <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
               {editingMerchantRuleId ? "Edit Merchant Rule" : "Add Manual Merchant Rule"}
             </Text>
@@ -92,7 +94,7 @@ export const LearnedRulesScreen: React.FC = () => {
                 minHeight: 48,
                 borderWidth: 1,
                 borderColor: glass.border,
-                borderRadius: radius.md,
+                borderRadius: innerControlRadius,
                 paddingHorizontal: 12,
                 color: colors.onSurface,
                 marginBottom: spacing.sm,
@@ -194,14 +196,14 @@ export const LearnedRulesScreen: React.FC = () => {
             Merchant Rules ({merchantRules.length})
           </Text>
           {merchantRules.length === 0 ? (
-            <Card variant="default" style={{ padding: spacing.md }}>
+            <Card variant="default" padding="medium">
               <Text style={[typography.bodyMedium, { color: colors.onSurfaceVariant }]}>
                 No learned rules yet. Whenever you categorize or edit a transaction, Financy learns it locally here.
               </Text>
             </Card>
           ) : (
             merchantRules.map((rule) => (
-              <Card key={rule.id} variant="default" style={{ padding: spacing.md }}>
+              <Card key={rule.id} variant="default" padding="medium">
                 <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                   <View style={{ flex: 1 }}>
                     <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>
@@ -235,7 +237,7 @@ export const LearnedRulesScreen: React.FC = () => {
             ))
           )}
 
-          <Card variant="default" style={{ padding: spacing.md, marginTop: spacing.sm }}>
+          <Card variant="default" padding="medium" style={{ marginTop: spacing.sm }}>
             <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
               {editingSenderRuleId ? "Edit Bank / App Sender Rule" : "Add Bank / App Sender Rule"}
             </Text>
@@ -249,7 +251,7 @@ export const LearnedRulesScreen: React.FC = () => {
                 minHeight: 48,
                 borderWidth: 1,
                 borderColor: glass.border,
-                borderRadius: radius.md,
+                borderRadius: innerControlRadius,
                 paddingHorizontal: 12,
                 color: colors.onSurface,
                 marginBottom: spacing.sm,
@@ -334,7 +336,7 @@ export const LearnedRulesScreen: React.FC = () => {
                 Bank Sender Rules ({senderRules.length})
               </Text>
               {senderRules.map((s) => (
-                <Card key={s.id} variant="default" style={{ padding: spacing.md }}>
+                <Card key={s.id} variant="default" padding="medium">
                   <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                     <View style={{ flex: 1 }}>
                       <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>

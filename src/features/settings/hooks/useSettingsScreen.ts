@@ -30,6 +30,10 @@ import { signOut, setUser } from "../../auth/store/authSlice";
 import { authService } from "../../auth/services/authService";
 import { getSmsDetectionEnabled, setSmsDetectionEnabled, smsService } from "../../sms/services/smsService";
 import { subscribeSmsConfig } from "../../sms/services/smsConfigService";
+import {
+  getDismissedInsightCount,
+  restoreAllDismissedInsights,
+} from "../../analysis/services/proactiveInsightService";
 import { useAiSettings } from "./useAiSettings";
 import {
   confirmPermissionPriming,
@@ -66,6 +70,7 @@ export function useSettingsScreen() {
   const [notifSettings, setNotifSettings] = useState<NotificationSettings>({
     transactionReminders: true,
   });
+  const [dismissedInsightsCount, setDismissedInsightsCount] = useState(0);
 
   const aiSettings = useAiSettings();
 
@@ -96,7 +101,35 @@ export function useSettingsScreen() {
       .getNotificationSettings()
       .then(setNotifSettings)
       .catch(() => {});
+    getDismissedInsightCount()
+      .then(setDismissedInsightsCount)
+      .catch(() => {});
   }, [dispatch]);
+
+  useEffect(() => {
+    const unsub = navigation.addListener?.("focus", () => {
+      getDismissedInsightCount()
+        .then(setDismissedInsightsCount)
+        .catch(() => {});
+    });
+    return unsub;
+  }, [navigation]);
+
+  const handleRestoreDismissedInsights = async () => {
+    try {
+      const restored = await restoreAllDismissedInsights();
+      setDismissedInsightsCount(0);
+      if (restored > 0) {
+        showSuccess(
+          restored === 1
+            ? "Restored 1 hidden insight"
+            : `Restored ${restored} hidden insights`,
+        );
+      }
+    } catch {
+      showError("Could not restore hidden insights");
+    }
+  };
 
   const handleSaveProfile = async () => {
     const trimmedName = profileNameInput.trim();
@@ -443,6 +476,8 @@ export function useSettingsScreen() {
     setProfileNameInput,
     savingProfile,
     notifSettings,
+    dismissedInsightsCount,
+    handleRestoreDismissedInsights,
     isGuest,
     currentBillingDay,
     handleSaveProfile,

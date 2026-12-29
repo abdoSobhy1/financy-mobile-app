@@ -51,6 +51,37 @@ export async function dismissInsightForever(type: ProactiveInsightType): Promise
   );
 }
 
+export async function restoreInsight(type: ProactiveInsightType): Promise<void> {
+  await DatabaseManager.getInstance().init();
+  const database = DatabaseManager.getInstance().getDatabase();
+  await database.runAsync(
+    "DELETE FROM dismissed_insights WHERE insight_type = ?",
+    [type],
+  );
+  await AsyncStorage.removeItem(LAST_INSIGHT_DATE_KEY).catch(() => {});
+}
+
+export async function getDismissedInsightCount(): Promise<number> {
+  await DatabaseManager.getInstance().init();
+  const database = DatabaseManager.getInstance().getDatabase();
+  const row = (await database.getFirstAsync(
+    "SELECT COUNT(*) AS cnt FROM dismissed_insights",
+  )) as { cnt?: number } | null;
+  return Number(row?.cnt ?? 0);
+}
+
+export async function restoreAllDismissedInsights(): Promise<number> {
+  await DatabaseManager.getInstance().init();
+  const database = DatabaseManager.getInstance().getDatabase();
+  const row = (await database.getFirstAsync(
+    "SELECT COUNT(*) AS cnt FROM dismissed_insights",
+  )) as { cnt?: number } | null;
+  const count = Number(row?.cnt ?? 0);
+  await database.runAsync("DELETE FROM dismissed_insights");
+  await AsyncStorage.removeItem(LAST_INSIGHT_DATE_KEY).catch(() => {});
+  return count;
+}
+
 /**
  * Computes at most ONE honest, data-backed Arabic insight per day locally from SQLite aggregates.
  * Secret and archived wallets are strictly excluded. Zero guilt language.

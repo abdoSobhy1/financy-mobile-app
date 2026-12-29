@@ -28,7 +28,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { BlurTargetView } from "expo-blur";
-import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { RADIUS, useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { AmbientGlowBackground, AnimatedPressable, BlurSurface, IconChip } from "../../../shared/ui";
 import { getNativeLiquidGlass } from "../../../shared/ui/BlurSurface";
 import { triggerHaptic, type HapticStyle } from "../../../shared/utils";
@@ -1351,7 +1351,7 @@ const styles = StyleSheet.create({
   heroIcon: {
     width: 60,
     height: 60,
-    borderRadius: 20,
+    borderRadius: RADIUS.lg,
     alignItems: "center",
     justifyContent: "center",
     marginBottom: 14,
@@ -1384,8 +1384,9 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 14,
     paddingVertical: 13,
-    borderRadius: 16,
+    borderRadius: RADIUS.md,
     borderWidth: 1,
+    overflow: "hidden",
   },
   starterText: {
     flex: 1,
@@ -1403,7 +1404,7 @@ const styles = StyleSheet.create({
   thinkingAvatar: {
     width: 30,
     height: 30,
-    borderRadius: 11,
+    borderRadius: RADIUS.sm,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1413,9 +1414,10 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 14,
     paddingVertical: 11,
-    borderRadius: 18,
-    borderTopLeftRadius: 6,
+    borderRadius: RADIUS.lg,
+    borderTopLeftRadius: RADIUS.sm,
     borderWidth: 1,
+    overflow: "hidden",
   },
   thinkingText: {
     fontSize: 14,
@@ -1535,7 +1537,8 @@ const styles = StyleSheet.create({
   composerThumb: {
     width: 52,
     height: 52,
-    borderRadius: 12,
+    borderRadius: RADIUS.sm,
+    overflow: "hidden",
   },
   attachedImageMeta: {
     flex: 1,

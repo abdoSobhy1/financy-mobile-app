@@ -15,6 +15,11 @@ import { BlurSurface } from "./BlurSurface";
 import { enqueueToast } from "./toastQueue";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+export interface ToastAction {
+  label: string;
+  onPress: () => void;
+}
+
 export interface ToastConfig {
   id: string;
   message: string;
@@ -23,6 +28,7 @@ export interface ToastConfig {
   onDismiss?: () => void;
   replaceKey?: string;
   expiresAt?: number;
+  action?: ToastAction;
 }
 
 interface ToastProps {
@@ -76,7 +82,7 @@ const TOAST_THEME: Record<
 };
 
 export const Toast: React.FC<ToastProps> = ({ toast, onDismiss, index, pendingCount = 0, inStack = false, stacked = false }) => {
-  const { colors, glass, isDark } = useAppTheme();
+  const { colors, glass, isDark, radius } = useAppTheme();
   const styles = React.useMemo(() => getStyles(colors), [colors]);
   const isFront = !inStack || index === 0;
   const frontRef = useRef(isFront);
@@ -178,6 +184,29 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss, index, pendingCo
             <Ionicons name={theme.iconName} size={17} color="#fff" />
           </LinearGradient>
           <Text style={styles.message} numberOfLines={2}>{toast.message}</Text>
+          {toast.action ? (
+            <TouchableOpacity
+              style={[
+                styles.actionBtn,
+                {
+                  backgroundColor: colors.primaryContainer,
+                  borderRadius: radius?.pill ?? 999,
+                },
+              ]}
+              onPress={() => {
+                if (!frontRef.current) return;
+                toast.action?.onPress();
+                handleDismiss();
+              }}
+              disabled={!isFront}
+              accessibilityRole="button"
+              accessibilityLabel={toast.action.label}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}>
+              <Text style={[styles.actionLabel, { color: colors.onPrimaryContainer }]}>
+                {toast.action.label}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
           <TouchableOpacity
             style={[
               styles.dismissBtn,
@@ -250,6 +279,17 @@ const getStyles = (colors: any) => StyleSheet.create({
     color: colors.onBackground,
     lineHeight: 20,
   },
+  actionBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    minHeight: 32,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  actionLabel: {
+    fontSize: 12.5,
+    fontWeight: "700",
+  },
   dismissBtn: {
     width: 28,
     height: 28,
@@ -266,7 +306,7 @@ interface ToastContainerProps {
 }
 
 export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismiss }) => {
-  const { colors, glass, isDark } = useAppTheme();
+  const { colors, glass, isDark, radius } = useAppTheme();
   const insets = useSafeAreaInsets();
   const styles = React.useMemo(() => getStyles(colors), [colors]);
   if (toasts.length === 0) return null;
@@ -296,10 +336,11 @@ export const useToast = () => {
     duration?: number,
     onDismiss?: () => void,
     replaceKey?: string,
+    action?: ToastAction,
   ) => {
     const id = Math.random().toString(36).substr(2, 9);
     setToasts((prev) => enqueueToast(prev,
-      { id, message, type, duration: duration || 3500, onDismiss, replaceKey,
+      { id, message, type, duration: duration || 3500, onDismiss, replaceKey, action,
         expiresAt: replaceKey ? Date.now() + (duration || 3500) : undefined },
     ));
   }, []);
@@ -309,28 +350,32 @@ export const useToast = () => {
     duration?: number,
     onDismiss?: () => void,
     replaceKey?: string,
-  ) => showToast(message, "success", duration, onDismiss, replaceKey);
+    action?: ToastAction,
+  ) => showToast(message, "success", duration, onDismiss, replaceKey, action);
 
   const showError = (
     message: string,
     duration?: number,
     onDismiss?: () => void,
     replaceKey?: string,
-  ) => showToast(message, "error", duration, onDismiss, replaceKey);
+    action?: ToastAction,
+  ) => showToast(message, "error", duration, onDismiss, replaceKey, action);
 
   const showWarning = (
     message: string,
     duration?: number,
     onDismiss?: () => void,
     replaceKey?: string,
-  ) => showToast(message, "warning", duration, onDismiss, replaceKey);
+    action?: ToastAction,
+  ) => showToast(message, "warning", duration, onDismiss, replaceKey, action);
 
   const showInfo = (
     message: string,
     duration?: number,
     onDismiss?: () => void,
     replaceKey?: string,
-  ) => showToast(message, "info", duration, onDismiss, replaceKey);
+    action?: ToastAction,
+  ) => showToast(message, "info", duration, onDismiss, replaceKey, action);
 
   const dismissToast = React.useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id && (!t.expiresAt || t.expiresAt > Date.now())));

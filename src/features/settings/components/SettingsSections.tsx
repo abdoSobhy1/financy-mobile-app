@@ -44,6 +44,8 @@ export function SettingsSections({ settings }: SettingsSectionsProps) {
     handleRefreshWidgetTheme,
     navigation,
     notifSettings,
+    dismissedInsightsCount,
+    handleRestoreDismissedInsights,
     handleReminderToggle,
     smsEnabled,
     handleSmsToggle,
@@ -221,6 +223,14 @@ export function SettingsSections({ settings }: SettingsSectionsProps) {
         }
         onPress={() => navigation.navigate("SmartNudges")}
       />
+      {dismissedInsightsCount > 0 && (
+        <SettingRow
+          icon="refresh-outline"
+          title="Restore hidden insights"
+          subtitle={`${dismissedInsightsCount} hidden home insight${dismissedInsightsCount === 1 ? "" : "s"} — tap to show again`}
+          onPress={handleRestoreDismissedInsights}
+        />
+      )}
       {Platform.OS === "android" && (
         <>
           <SettingRow

@@ -90,19 +90,23 @@ const Card: React.FC<CardProps> = ({
     style,
   ];
 
+  const topSheen = !isOutlined && isDark ? (
+    <LinearGradient
+      pointerEvents="none"
+      colors={["rgba(255, 255, 255, 0.045)", "rgba(255, 255, 255, 0.0)"]}
+      start={{ x: 0.5, y: 0 }}
+      end={{ x: 0.5, y: 0.45 }}
+      style={StyleSheet.absoluteFill}
+    />
+  ) : null;
+
   const innerContent = (
-    <View style={[styles.body, { padding: paddingValue }, contentStyle]}>
-      {!isOutlined && isDark ? (
-        <LinearGradient
-          pointerEvents="none"
-          colors={["rgba(255, 255, 255, 0.045)", "rgba(255, 255, 255, 0.0)"]}
-          start={{ x: 0.5, y: 0 }}
-          end={{ x: 0.5, y: 0.45 }}
-          style={StyleSheet.absoluteFill}
-        />
-      ) : null}
-      {children}
-    </View>
+    <>
+      {topSheen}
+      <View style={[styles.body, { padding: paddingValue }, contentStyle]}>
+        {children}
+      </View>
+    </>
   );
 
   if (onPress) {

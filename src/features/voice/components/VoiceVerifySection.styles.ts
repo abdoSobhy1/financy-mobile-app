@@ -1,4 +1,8 @@
 import { StyleSheet } from "react-native";
+import { RADIUS, SPACING } from "../../../shared/theme/ThemeProvider";
+import { concentricRadius } from "../../../shared/utils/colors";
+
+const CARD_INNER_RADIUS = concentricRadius(RADIUS.lg, SPACING.md); // 8
 
 export const styles = StyleSheet.create({
   container: {
@@ -23,10 +27,7 @@ export const styles = StyleSheet.create({
     paddingBottom: 140,
   },
   summaryBanner: {
-    padding: 16,
     marginBottom: 16,
-    borderRadius: 20,
-    borderWidth: 1,
   },
   summaryTopRow: {
     flexDirection: "row",
@@ -61,7 +62,7 @@ export const styles = StyleSheet.create({
     alignItems: "center",
     paddingHorizontal: 12,
     paddingVertical: 10,
-    borderRadius: 12,
+    borderRadius: CARD_INNER_RADIUS,
     marginTop: 12,
   },
   subtitle: {
@@ -69,9 +70,7 @@ export const styles = StyleSheet.create({
     lineHeight: 20,
   },
   card: {
-    padding: 16,
     marginBottom: 14,
-    borderRadius: 20,
   },
   cardTop: {
     flexDirection: "row",
@@ -87,14 +86,14 @@ export const styles = StyleSheet.create({
   categoryPill: {
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 8,
+    borderRadius: CARD_INNER_RADIUS,
     marginTop: 4,
     alignSelf: "flex-start",
   },
   transactionTypePill: {
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 8,
+    borderRadius: CARD_INNER_RADIUS,
     marginTop: 4,
     alignSelf: "flex-start",
   },
@@ -117,7 +116,7 @@ export const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: 14,
-    borderRadius: 16,
+    borderRadius: RADIUS.md,
     borderWidth: 1,
     borderStyle: "dashed",
     marginTop: 6,
@@ -140,7 +139,7 @@ export const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: 13,
-    borderRadius: 100,
+    borderRadius: RADIUS.pill,
     borderWidth: 1.5,
   },
   confirmBtn: {
@@ -148,7 +147,7 @@ export const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: 14,
-    borderRadius: 100,
+    borderRadius: RADIUS.pill,
   },
   modalOverlay: {
     flex: 1,

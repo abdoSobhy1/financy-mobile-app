@@ -27,7 +27,7 @@ export function MoveWalletModal({
   setDestinationWalletId,
   handleMoveAndDeleteWallet,
 }: MoveWalletModalProps) {
-  const { spacing, colors, glass, glow, typography } = useAppTheme();
+  const { spacing, colors, glass, glow, typography, radius } = useAppTheme();
 
   return (
     <Modal
@@ -66,7 +66,8 @@ export function MoveWalletModal({
                   justifyContent: "space-between",
                   paddingHorizontal: 14,
                   paddingVertical: 13,
-                  borderRadius: 16,
+                  borderRadius: radius.md,
+                  overflow: "hidden",
                   borderWidth: 1,
                   borderColor: selected ? glow.accentVibrant : glass.contentBorder,
                   backgroundColor: selected

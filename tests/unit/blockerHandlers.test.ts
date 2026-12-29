@@ -327,8 +327,12 @@ export async function runBlockerHandlerTests(): Promise<void> {
     }
     if (request.endsWith("/theme/ThemeProvider")) {
       return {
+        RADIUS: { sm: 10, md: 16, lg: 20, pill: 999 },
+        SPACING: { xs: 4, sm: 8, md: 12, lg: 16, xl: 20, xxl: 24 },
         useAppTheme: () => ({
           isDark: false,
+          radius: { sm: 10, md: 16, lg: 20, pill: 999 },
+          spacing: { xs: 4, sm: 8, md: 12, lg: 16, xl: 20, xxl: 24 },
           colors: {
             primary: "#14B8A6",
             onPrimary: "#FFFFFF",
@@ -1171,6 +1175,67 @@ export async function runBlockerHandlerTests(): Promise<void> {
         });
         assert.equal(fallbackOutcome, "opened_manual_add", "Blocker 4: genuine fallbackManualAdd still opens prefilled manual-add");
         assert.equal(openedManualTx?.amount, 95);
+
+        // ════════════════════════════════════════════════════════════════════════
+        // RESTORE DISMISSED INSIGHTS: dismiss -> hidden -> restore -> shows again
+        // ════════════════════════════════════════════════════════════════════════
+        const {
+          computeDailyProactiveInsight,
+          dismissInsightForever,
+          getDismissedInsightCount,
+          restoreInsight,
+          restoreAllDismissedInsights,
+        } = require("../../src/features/analysis/services/proactiveInsightService");
+
+        const midMonth = new Date("2026-12-10T12:00:00.000Z");
+        await db.transactions.createTransaction({
+          amount: 2700,
+          type: "expense",
+          categoryId: catFood.id,
+          budgetId: budgetFood.id,
+          accountId: "default_cash",
+          description: "Monthly Bulk Groceries",
+          date: midMonth.toISOString(),
+          updatedAt: midMonth.getTime(),
+        });
+
+        await AsyncStorage.removeItem("@financy_last_proactive_insight_date");
+        const initialInsight = await computeDailyProactiveInsight(midMonth);
+        assert.ok(initialInsight, "Dismiss/restore: daily insight triggers before dismissal");
+        assert.equal(await getDismissedInsightCount(), 0);
+
+        // Dismiss forever -> count becomes 1 and insight no longer shows
+        await dismissInsightForever(initialInsight.type);
+        assert.equal(await getDismissedInsightCount(), 1, "Dismiss/restore: dismissed count increments");
+        const hiddenCheck = await computeDailyProactiveInsight(midMonth, { ignoreDailyCap: true });
+        assert.notEqual(
+          hiddenCheck?.type,
+          initialInsight.type,
+          "Dismiss/restore: dismissed insight type must not reappear",
+        );
+
+        // Undo toast path (single insight restore) -> count 0 and insight shows again without ignoreDailyCap
+        await restoreInsight(initialInsight.type);
+        assert.equal(await getDismissedInsightCount(), 0, "Dismiss/restore: Undo restore clears dismissed row");
+        const afterUndo = await computeDailyProactiveInsight(midMonth);
+        assert.equal(
+          afterUndo?.type,
+          initialInsight.type,
+          "Dismiss/restore: insight shows again after Undo restore",
+        );
+
+        // Settings "Restore hidden insights" path (restoreAllDismissedInsights)
+        await dismissInsightForever(initialInsight.type);
+        assert.equal(await getDismissedInsightCount(), 1);
+        const restoredCount = await restoreAllDismissedInsights();
+        assert.equal(restoredCount, 1, "Dismiss/restore: restoreAll returns cleared row count");
+        assert.equal(await getDismissedInsightCount(), 0, "Dismiss/restore: Settings row hides once count is 0");
+        const afterRestoreAll = await computeDailyProactiveInsight(midMonth);
+        assert.equal(
+          afterRestoreAll?.type,
+          initialInsight.type,
+          "Dismiss/restore: insight shows again after Settings restore all",
+        );
       } finally {
         Notifications.scheduleNotificationAsync = origScheduleNotif;
         Notifications.dismissNotificationAsync = origDismissNotif;

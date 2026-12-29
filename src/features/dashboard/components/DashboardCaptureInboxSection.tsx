@@ -49,7 +49,7 @@ export const DashboardCaptureInboxSection: React.FC<DashboardCaptureInboxSection
             <View
               style={[
                 styles.pendingIconWrap,
-                { backgroundColor: colors.primary },
+                { backgroundColor: colors.primary, borderRadius: radius.pill },
               ]}
             >
               <Ionicons name="time-outline" size={18} color={colors.onPrimary} />
@@ -84,7 +84,7 @@ export const DashboardCaptureInboxSection: React.FC<DashboardCaptureInboxSection
       )}
 
       {dailyInsight && (
-        <Card variant="default" style={{ padding: spacing.md }}>
+        <Card variant="default" padding="medium">
           <View style={styles.rowBetween}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
               <Ionicons name="sparkles-outline" size={18} color={colors.primary} />
@@ -129,6 +129,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     borderWidth: 1,
     minHeight: 58,
+    overflow: "hidden",
   },
   pendingLeft: {
     flexDirection: "row",
@@ -140,7 +141,6 @@ const styles = StyleSheet.create({
   pendingIconWrap: {
     width: 34,
     height: 34,
-    borderRadius: 17,
     alignItems: "center",
     justifyContent: "center",
   },

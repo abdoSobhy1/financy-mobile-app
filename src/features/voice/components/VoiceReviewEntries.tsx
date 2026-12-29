@@ -5,6 +5,7 @@ import { View, Text, StyleSheet, TouchableOpacity, FlatList, ActivityIndicator }
 
 import { Ionicons } from "@expo/vector-icons";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { concentricRadius } from "../../../shared/utils/colors";
 import { formatCurrency } from "../../../shared/utils";
 import { Card, IconChip } from "../../../shared/ui";
 
@@ -55,17 +56,16 @@ export function VoiceReviewEntries({
   setEditData,
   setEditingIndex,
 }: VoiceReviewEntriesProps) {
-  const { colors, typography } = useAppTheme();
+  const { colors, typography, radius, spacing } = useAppTheme();
+  const innerCardRadius = concentricRadius(radius.lg, spacing.md);
 
   const listHeader = (
     <>
       {source === "ocr" && (
         <Card
           variant="elevated"
-          style={StyleSheet.flatten([
-            styles.summaryBanner,
-            { backgroundColor: colors.surface, borderColor: colors.outlineVariant },
-          ])}>
+          padding="medium"
+          style={styles.summaryBanner}>
           <View style={styles.summaryTopRow}>
             <View style={styles.summaryBadge}>
               <Ionicons name="receipt-outline" size={16} color={colors.primary} />
@@ -121,6 +121,7 @@ export function VoiceReviewEntries({
                 styles.inspectBtn,
                 {
                   backgroundColor: colors.primaryContainer,
+                  borderRadius: innerCardRadius,
                   marginTop: 8,
                   justifyContent: "center",
                   paddingHorizontal: 12,
@@ -149,10 +150,8 @@ export function VoiceReviewEntries({
       {source === "voice" && (rawText || (!isAiParsed && (audioUri || parsedTransactions.length > 0))) && (
         <Card
           variant="elevated"
-          style={StyleSheet.flatten([
-            styles.summaryBanner,
-            { backgroundColor: colors.surface, borderColor: colors.outlineVariant, marginBottom: 16 },
-          ])}>
+          padding="medium"
+          style={styles.summaryBanner}>
           <View style={styles.summaryTopRow}>
             <View style={styles.summaryBadge}>
               <Ionicons name="mic" size={16} color={colors.primary} />
@@ -195,7 +194,7 @@ export function VoiceReviewEntries({
                   paddingHorizontal: 14,
                   paddingVertical: 10,
                   minHeight: 48,
-                  borderRadius: 10,
+                  borderRadius: innerCardRadius,
                 },
               ]}
               onPress={handleEnhanceWithAI}
@@ -299,13 +298,10 @@ export function VoiceReviewEntries({
         return (
           <Card
             variant="elevated"
+            padding="medium"
             style={StyleSheet.flatten([
               styles.card,
-              {
-                backgroundColor: colors.surface,
-                borderWidth: 1,
-                borderColor: itemError ? colors.error : colors.outlineVariant,
-              },
+              itemError ? { borderColor: colors.error } : null,
             ])}>
             <View style={styles.cardTop}>
               <View style={styles.cardLeft}>

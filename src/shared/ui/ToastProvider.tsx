@@ -1,10 +1,10 @@
 import React, { createContext, useContext, ReactNode, useEffect, useId, useSyncExternalStore } from "react";
 import { View, StyleSheet } from "react-native";
-import { ToastConfig, ToastContainer, useToast as useToastHook } from "./Toast";
+import { ToastAction, ToastConfig, ToastContainer, useToast as useToastHook } from "./Toast";
 import { toastHosts } from "./toastHosts";
 
-type ShowToast = (message: string, type?: ToastConfig["type"], duration?: number, onDismiss?: () => void, replaceKey?: string) => void;
-type ShowVariant = (message: string, duration?: number, onDismiss?: () => void, replaceKey?: string) => void;
+type ShowToast = (message: string, type?: ToastConfig["type"], duration?: number, onDismiss?: () => void, replaceKey?: string, action?: ToastAction) => void;
+type ShowVariant = (message: string, duration?: number, onDismiss?: () => void, replaceKey?: string, action?: ToastAction) => void;
 let _showToast: ShowToast | null = null;
 
 export const ToastService = {

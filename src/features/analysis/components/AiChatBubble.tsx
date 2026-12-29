@@ -9,7 +9,8 @@ import {
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { RADIUS, SPACING, useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { concentricRadius } from "../../../shared/utils/colors";
 import { formatCurrency } from "../../../shared/utils";
 import type { AiChatMessage } from "../services/aiChatService";
 import { FormattedAiText } from "./FormattedAiText";
@@ -920,6 +921,15 @@ export function AiChatBubble({
   );
 }
 
+const BUBBLE_RADIUS = RADIUS.lg; // 20
+const BUBBLE_TAIL_RADIUS = RADIUS.sm; // 10
+const BUBBLE_INSET = 10;
+const BUBBLE_INNER_RADIUS = concentricRadius(BUBBLE_RADIUS, BUBBLE_INSET); // 10 (RADIUS.sm)
+const IMAGE_BUBBLE_PADDING = SPACING.sm; // 8
+const IMAGE_PREVIEW_RADIUS = concentricRadius(BUBBLE_RADIUS, IMAGE_BUBBLE_PADDING); // 12
+const PROPOSAL_PADDING = SPACING.xs; // 4
+const PROPOSAL_INNER_RADIUS = concentricRadius(BUBBLE_INNER_RADIUS, PROPOSAL_PADDING); // 6
+
 const styles = StyleSheet.create({
   userRow: {
     flexDirection: "row",
@@ -930,16 +940,18 @@ const styles = StyleSheet.create({
     maxWidth: "84%",
     paddingHorizontal: 16,
     paddingVertical: 12,
-    borderRadius: 20,
-    borderBottomRightRadius: 6,
+    borderRadius: BUBBLE_RADIUS,
+    borderBottomRightRadius: BUBBLE_TAIL_RADIUS,
+    overflow: "hidden",
   },
   userImageBubble: {
-    padding: 8,
+    padding: IMAGE_BUBBLE_PADDING,
+    borderBottomRightRadius: BUBBLE_RADIUS,
   },
   userImagePreview: {
     width: 210,
     height: 170,
-    borderRadius: 14,
+    borderRadius: IMAGE_PREVIEW_RADIUS,
     backgroundColor: "rgba(0,0,0,0.12)",
   },
   userImageCaption: {
@@ -993,7 +1005,7 @@ const styles = StyleSheet.create({
   assistantAvatar: {
     width: 30,
     height: 30,
-    borderRadius: 11,
+    borderRadius: RADIUS.sm,
     alignItems: "center",
     justifyContent: "center",
     marginTop: 2,
@@ -1003,11 +1015,12 @@ const styles = StyleSheet.create({
     maxWidth: "88%",
   },
   assistantBubble: {
-    paddingHorizontal: 15,
-    paddingVertical: 13,
-    borderRadius: 20,
-    borderTopLeftRadius: 6,
+    padding: BUBBLE_INSET,
+    paddingHorizontal: 14,
+    borderRadius: BUBBLE_RADIUS,
+    borderTopLeftRadius: BUBBLE_TAIL_RADIUS,
     borderWidth: 1,
+    overflow: "hidden",
   },
   bubbleTopRow: {
     flexDirection: "row",
@@ -1022,7 +1035,7 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 9,
     paddingVertical: 3,
-    borderRadius: 999,
+    borderRadius: RADIUS.pill,
   },
   toolBadgeText: {
     fontSize: 11.5,
@@ -1034,7 +1047,7 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 9,
     paddingVertical: 4,
-    borderRadius: 999,
+    borderRadius: RADIUS.pill,
   },
   speakBtnText: {
     fontSize: 11.5,
@@ -1042,8 +1055,9 @@ const styles = StyleSheet.create({
   },
   assistantVoiceBox: {
     padding: 10,
-    borderRadius: 14,
+    borderRadius: BUBBLE_INNER_RADIUS,
     borderWidth: 1,
+    overflow: "hidden",
     marginBottom: 8,
   },
   assistantTranscriptToggle: {
@@ -1077,7 +1091,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 14,
     paddingVertical: 8,
-    borderRadius: 999,
+    borderRadius: RADIUS.pill,
     marginTop: 12,
   },
   retryBtnText: {
@@ -1093,7 +1107,7 @@ const styles = StyleSheet.create({
   highlightChip: {
     paddingHorizontal: 11,
     paddingVertical: 7,
-    borderRadius: 12,
+    borderRadius: BUBBLE_INNER_RADIUS,
     borderWidth: 1,
   },
   highlightLabel: {
@@ -1107,15 +1121,18 @@ const styles = StyleSheet.create({
   },
   proposalCard: {
     marginTop: 12,
-    borderRadius: 16,
+    borderRadius: BUBBLE_INNER_RADIUS,
     borderWidth: 1,
-    padding: 11,
-    gap: 9,
+    padding: PROPOSAL_PADDING,
+    gap: 6,
+    overflow: "hidden",
   },
   proposalHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    paddingHorizontal: 6,
+    paddingTop: 4,
   },
   proposalHeaderLeft: {
     flexDirection: "row",
@@ -1127,16 +1144,17 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   proposalItemsList: {
-    gap: 7,
+    gap: 6,
   },
   proposalItemRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 9,
-    borderRadius: 12,
+    borderRadius: PROPOSAL_INNER_RADIUS,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 10,
     paddingVertical: 9,
+    overflow: "hidden",
   },
   proposalItemMain: {
     flex: 1,
@@ -1170,7 +1188,7 @@ const styles = StyleSheet.create({
   proposalTypePill: {
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: 999,
+    borderRadius: RADIUS.pill,
   },
   proposalTypePillText: {
     fontSize: 10,
@@ -1183,13 +1201,13 @@ const styles = StyleSheet.create({
   proposalButtonsRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: 6,
     marginTop: 2,
   },
   proposalCancelBtn: {
     paddingHorizontal: 14,
     paddingVertical: 9,
-    borderRadius: 12,
+    borderRadius: PROPOSAL_INNER_RADIUS,
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
@@ -1206,7 +1224,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 14,
     paddingVertical: 9,
-    borderRadius: 12,
+    borderRadius: PROPOSAL_INNER_RADIUS,
   },
   proposalConfirmText: {
     fontSize: 12.5,
@@ -1219,7 +1237,7 @@ const styles = StyleSheet.create({
     marginTop: 10,
     paddingHorizontal: 10,
     paddingVertical: 7,
-    borderRadius: 12,
+    borderRadius: BUBBLE_INNER_RADIUS,
     borderWidth: StyleSheet.hairlineWidth,
   },
   memorySavedText: {
@@ -1238,8 +1256,9 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 13,
     paddingVertical: 10,
-    borderRadius: 14,
+    borderRadius: RADIUS.md,
     borderWidth: 1,
+    overflow: "hidden",
   },
   followUpText: {
     flex: 1,

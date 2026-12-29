@@ -21,7 +21,7 @@ export const LineChartCard: React.FC<LineChartCardProps> = ({
 
   if (!data || data.length === 0) {
     return (
-      <Card variant="outlined" style={{ marginBottom: spacing.md, padding: spacing.md }}>
+      <Card variant="outlined" padding="medium" style={{ marginBottom: spacing.md }}>
         <Text style={{ color: colors.onSurface, ...typography.h3 }}>{title}</Text>
         <Text style={{ color: colors.onSurfaceVariant, marginTop: spacing.md }}>
           {emptyMessage}
@@ -39,7 +39,7 @@ export const LineChartCard: React.FC<LineChartCardProps> = ({
   );
 
   return (
-    <Card variant="outlined" style={{ marginBottom: spacing.md, padding: spacing.md }}>
+    <Card variant="outlined" padding="medium" style={{ marginBottom: spacing.md }}>
       <Text style={{ color: colors.onSurface, ...typography.h3, marginBottom: spacing.md }}>
         {title}
       </Text>

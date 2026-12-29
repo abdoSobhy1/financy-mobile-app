@@ -45,6 +45,7 @@ import { mapPendingProposalsToVerifyEntries } from "../../transactions/services/
 import {
   computeDailyProactiveInsight,
   dismissInsightForever,
+  restoreInsight,
   ProactiveInsight,
   ProactiveInsightType,
 } from "../../analysis/services/proactiveInsightService";
@@ -626,10 +627,32 @@ export function useDashboardScreen() {
     });
   }, [navigation, pendingProposals, activeBudgets]);
 
-  const handleDismissDailyInsight = useCallback(async (type: ProactiveInsightType) => {
-    setDailyInsight(null);
-    await dismissInsightForever(type).catch(() => {});
-  }, []);
+  const handleDismissDailyInsight = useCallback(
+    async (type: ProactiveInsightType) => {
+      const previousInsight = dailyInsight;
+      setDailyInsight(null);
+      await dismissInsightForever(type).catch(() => {});
+      showInfo("Insight hidden", 5000, undefined, "dismiss-insight", {
+        label: "Undo",
+        onPress: () => {
+          void restoreInsight(type)
+            .then(() => {
+              if (previousInsight && previousInsight.type === type) {
+                setDailyInsight(previousInsight);
+              } else {
+                computeDailyProactiveInsight(new Date(), { ignoreDailyCap: true })
+                  .then((restored) => {
+                    if (restored) setDailyInsight(restored);
+                  })
+                  .catch(() => {});
+              }
+            })
+            .catch(() => {});
+        },
+      });
+    },
+    [dailyInsight, showInfo],
+  );
 
   const { width: SCREEN_WIDTH } = Dimensions.get("window");
 

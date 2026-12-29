@@ -2,6 +2,7 @@ import React from "react";
 import { View, Text, ScrollView, TouchableOpacity, StatusBar } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { concentricRadius } from "../../../shared/utils/colors";
 import { AmbientGlowBackground, AppHeader, Button, Card, Switch } from "../../../shared/ui";
 import { useSmartNudgesScreen } from "../hooks/useSmartNudgesScreen";
 import type { LockScreenDetailLevel, NudgeTone } from "../../../infrastructure/notifications/nudgeMessages";
@@ -23,6 +24,7 @@ function formatHour(hour: number): string {
 
 export const SmartNudgesScreen: React.FC = () => {
   const { colors, glass, spacing, radius, typography, isDark } = useAppTheme();
+  const innerControlRadius = concentricRadius(radius.lg, spacing.md);
   const {
     settings,
     maxFitByQuietHours,
@@ -52,7 +54,7 @@ export const SmartNudgesScreen: React.FC = () => {
 
         <ScrollView contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: 80 }}>
           {shouldAskFewerInApp && (
-            <Card variant="default" style={{ padding: spacing.md, backgroundColor: colors.primaryContainer }}>
+            <Card variant="default" padding="medium" style={{ backgroundColor: colors.primaryContainer }}>
               <Text style={[typography.bodyLarge, { color: colors.onPrimaryContainer, fontWeight: "700" }]}>
                 We noticed you dismissed 3 nudges in a row
               </Text>
@@ -67,7 +69,7 @@ export const SmartNudgesScreen: React.FC = () => {
           )}
 
           {/* Master toggle */}
-          <Card variant="default" style={{ padding: spacing.md }}>
+          <Card variant="default" padding="medium">
             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 48 }}>
               <View style={{ flex: 1, marginRight: 12 }}>
                 <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>
@@ -82,7 +84,7 @@ export const SmartNudgesScreen: React.FC = () => {
           </Card>
 
           {/* Max per day */}
-          <Card variant="default" style={{ padding: spacing.md }}>
+          <Card variant="default" padding="medium">
             <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
               Daily Cap (1 - 5)
             </Text>
@@ -100,7 +102,8 @@ export const SmartNudgesScreen: React.FC = () => {
                       minHeight: 48,
                       alignItems: "center",
                       justifyContent: "center",
-                      borderRadius: radius.md,
+                      borderRadius: innerControlRadius,
+                      overflow: "hidden",
                       borderWidth: 1,
                       borderColor: active ? colors.primary : glass.border,
                       backgroundColor: active ? colors.primaryContainer : glass.surfaceElevated,
@@ -122,7 +125,7 @@ export const SmartNudgesScreen: React.FC = () => {
           </Card>
 
           {/* Quiet hours */}
-          <Card variant="default" style={{ padding: spacing.md }}>
+          <Card variant="default" padding="medium">
             <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
               Quiet Hours (No notifications)
             </Text>
@@ -134,7 +137,7 @@ export const SmartNudgesScreen: React.FC = () => {
                     accessibilityRole="button"
                     accessibilityLabel="Decrease quiet hours start"
                     onPress={() => handleShiftQuietHour("start", -1)}
-                    style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: glass.surfaceElevated }}>
+                    style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: innerControlRadius, overflow: "hidden", backgroundColor: glass.surfaceElevated }}>
                     <Text style={{ color: colors.onSurface, fontSize: 18, fontWeight: "700" }}>−</Text>
                   </TouchableOpacity>
                   <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>
@@ -144,7 +147,7 @@ export const SmartNudgesScreen: React.FC = () => {
                     accessibilityRole="button"
                     accessibilityLabel="Increase quiet hours start"
                     onPress={() => handleShiftQuietHour("start", 1)}
-                    style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: glass.surfaceElevated }}>
+                    style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: innerControlRadius, overflow: "hidden", backgroundColor: glass.surfaceElevated }}>
                     <Text style={{ color: colors.onSurface, fontSize: 18, fontWeight: "700" }}>+</Text>
                   </TouchableOpacity>
                 </View>
@@ -156,7 +159,7 @@ export const SmartNudgesScreen: React.FC = () => {
                     accessibilityRole="button"
                     accessibilityLabel="Decrease quiet hours end"
                     onPress={() => handleShiftQuietHour("end", -1)}
-                    style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: glass.surfaceElevated }}>
+                    style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: innerControlRadius, overflow: "hidden", backgroundColor: glass.surfaceElevated }}>
                     <Text style={{ color: colors.onSurface, fontSize: 18, fontWeight: "700" }}>−</Text>
                   </TouchableOpacity>
                   <Text style={[typography.bodyLarge, { color: colors.onSurface, fontWeight: "700" }]}>
@@ -166,7 +169,7 @@ export const SmartNudgesScreen: React.FC = () => {
                     accessibilityRole="button"
                     accessibilityLabel="Increase quiet hours end"
                     onPress={() => handleShiftQuietHour("end", 1)}
-                    style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: glass.surfaceElevated }}>
+                    style={{ minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: innerControlRadius, overflow: "hidden", backgroundColor: glass.surfaceElevated }}>
                     <Text style={{ color: colors.onSurface, fontSize: 18, fontWeight: "700" }}>+</Text>
                   </TouchableOpacity>
                 </View>
@@ -175,7 +178,7 @@ export const SmartNudgesScreen: React.FC = () => {
           </Card>
 
           {/* Tone selector */}
-          <Card variant="default" style={{ padding: spacing.md, gap: spacing.xs }}>
+          <Card variant="default" padding="medium" contentStyle={{ gap: spacing.xs }}>
             <Text style={[typography.label, { color: colors.onSurface, marginBottom: 4 }]}>
               Message Tone
             </Text>
@@ -191,7 +194,8 @@ export const SmartNudgesScreen: React.FC = () => {
                     minHeight: 52,
                     paddingHorizontal: 14,
                     paddingVertical: 10,
-                    borderRadius: radius.md,
+                    borderRadius: innerControlRadius,
+                    overflow: "hidden",
                     borderWidth: 1,
                     borderColor: active ? colors.primary : glass.border,
                     backgroundColor: active ? colors.primaryContainer : glass.surfaceElevated,
@@ -208,7 +212,7 @@ export const SmartNudgesScreen: React.FC = () => {
           </Card>
 
           {/* Lock screen detail level */}
-          <Card variant="default" style={{ padding: spacing.md }}>
+          <Card variant="default" padding="medium">
             <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
               Lock Screen Privacy (Secret wallets are always hidden)
             </Text>
@@ -227,7 +231,8 @@ export const SmartNudgesScreen: React.FC = () => {
                       alignItems: "center",
                       justifyContent: "center",
                       paddingHorizontal: 8,
-                      borderRadius: radius.md,
+                      borderRadius: innerControlRadius,
+                      overflow: "hidden",
                       borderWidth: 1,
                       borderColor: active ? colors.primary : glass.border,
                       backgroundColor: active ? colors.primaryContainer : glass.surfaceElevated,
@@ -242,7 +247,7 @@ export const SmartNudgesScreen: React.FC = () => {
           </Card>
 
           {/* Stats */}
-          <Card variant="default" style={{ padding: spacing.md }}>
+          <Card variant="default" padding="medium">
             <Text style={[typography.label, { color: colors.onSurface, marginBottom: spacing.sm }]}>
               Nudge Stats
             </Text>

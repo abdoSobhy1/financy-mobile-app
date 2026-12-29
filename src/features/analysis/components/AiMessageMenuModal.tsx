@@ -10,7 +10,8 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { RADIUS, SPACING, useAppTheme } from "../../../shared/theme/ThemeProvider";
+import { concentricRadius } from "../../../shared/utils/colors";
 import type { AiChatMessage } from "../services/aiChatService";
 import {
   computeClampedMenuPosition,
@@ -115,9 +116,10 @@ export const AiMessageMenuModal: React.FC<AiMessageMenuModalProps> = ({
                   styles.menuItem,
                   isPrimaryErrorRetry && {
                     backgroundColor: colors.error,
-                    borderRadius: 12,
+                    borderRadius: concentricRadius(RADIUS.md, 6),
                     marginHorizontal: 6,
                     marginVertical: 2,
+                    overflow: "hidden",
                   },
                   !isPrimaryErrorRetry &&
                     idx > 0 && {
@@ -258,9 +260,10 @@ const styles = StyleSheet.create({
   },
   menuCard: {
     position: "absolute",
-    borderRadius: 16,
+    borderRadius: RADIUS.md,
     borderWidth: 1,
     paddingVertical: 6,
+    overflow: "hidden",
     elevation: 10,
     shadowColor: "#000000",
     shadowOffset: { width: 0, height: 6 },
@@ -287,12 +290,13 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
   },
   sheetCard: {
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: RADIUS.lg,
+    borderTopRightRadius: RADIUS.lg,
     borderTopWidth: 1,
-    paddingHorizontal: 20,
+    paddingHorizontal: SPACING.md,
     paddingTop: 18,
     gap: 10,
+    overflow: "hidden",
   },
   sheetTitle: {
     fontSize: 18,
@@ -305,7 +309,8 @@ const styles = StyleSheet.create({
   },
   sheetOption: {
     minHeight: 50,
-    borderRadius: 14,
+    borderRadius: concentricRadius(RADIUS.lg, SPACING.md),
+    overflow: "hidden",
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 16,
