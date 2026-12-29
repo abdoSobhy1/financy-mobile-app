@@ -221,7 +221,7 @@ class NotificationService {
           primaryQuick,
           {
             identifier: NUDGE_ACTION_CLEAN_DAY,
-            buttonTitle: "No Spend Today",
+            buttonTitle: "No Spend Yet",
             options: { opensAppToForeground: false },
           },
           {
@@ -614,7 +614,7 @@ class NotificationService {
         const gateState = await loadNudgeRuntimeState();
         let needsNativeMigration = false;
         const nativeMod = getNativeSmartNudgeModule();
-        if (nativeMod?.getScheduledNudges && gateState.cleanDayDateKey !== getLocalDateKey(now)) {
+        if (nativeMod?.getScheduledNudges) {
           try {
             const raw = await nativeMod.getScheduledNudges();
             const parsed = JSON.parse(raw || "[]");
@@ -1059,10 +1059,10 @@ class NotificationService {
     }
 
     if (actionIdentifier === NUDGE_ACTION_CLEAN_DAY) {
+      // "No Spend Yet": record the check-in cleanly without cancelling or
+      // silencing the rest of the day's scheduled reminders.
       state = applyCleanDay(state, now, nudgeId);
       await saveNudgeRuntimeState(state);
-      await this.cancelScheduledSmartNudges({ includeSnooze: true });
-      await this.replanSmartNudges(now, { force: true });
       return { route: null, cleanDay: true };
     }
 

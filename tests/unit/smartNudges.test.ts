@@ -196,10 +196,10 @@ async function runSmartNudgeTests() {
   assert.ok(activeAfter2Logs.planned.length > 0, "Logging 2 transactions must NOT cancel remaining daily nudges");
   assert.notEqual(activeAfter2Logs.suppressedReason, "already_logged_2_today");
 
-  // 5. Suppression: "ما صرفتش النهاردة" (clean day)
+  // 5. "No Spend Yet": records check-in without killing the rest of the day's notifications
   const cleanState = applyCleanDay(state, baseDay);
   assert.equal(cleanState.stats.cleanDays, 1);
-  const suppressedClean = planNudgesForDay({
+  const afterNoSpendYet = planNudgesForDay({
     targetDay: baseDay,
     settings: DEFAULT_SMART_NUDGE_SETTINGS,
     state: cleanState,
@@ -216,8 +216,8 @@ async function runSmartNudgeTests() {
     },
     rng,
   });
-  assert.equal(suppressedClean.planned.length, 0);
-  assert.equal(suppressedClean.suppressedReason, "clean_day_marked");
+  assert.ok(afterNoSpendYet.planned.length > 0, "No Spend Yet must NOT kill remaining notifications for today");
+  assert.notEqual(afterNoSpendYet.suppressedReason, "clean_day_marked");
 
   // 6. Snooze (+2h, once per day, respects quiet hours)
   const noon = new Date(2026, 5, 20, 12, 15, 0, 0);

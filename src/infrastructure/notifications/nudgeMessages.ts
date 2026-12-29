@@ -127,8 +127,8 @@ export const NUDGE_TEMPLATES: ReadonlyArray<NudgeTemplate> = [
     intent: "cash_capture",
     tone: "direct",
     title: "Cash update",
-    body: "Spent today: {today} {cur}. Add a cash spend or tap No Spend Today.",
-    minimalBody: "Add a cash spend or tap No Spend Today.",
+    body: "Spent today: {today} {cur}. Add a cash spend or tap No Spend Yet.",
+    minimalBody: "Add a cash spend or tap No Spend Yet.",
   },
 
   // ── 2. SAFE TO SPEND (9 variants: 3 per tone) ────────────────────────
@@ -248,8 +248,8 @@ export const NUDGE_TEMPLATES: ReadonlyArray<NudgeTemplate> = [
     tone: "calm",
     triggerTag: "silence",
     title: "Gentle check-in",
-    body: "It's been {silentDays} days since your last entry. Tap No Spend Today if it's been a quiet stretch.",
-    minimalBody: "It's been a quiet stretch—tap No Spend Today or add a quick note.",
+    body: "It's been {silentDays} days since your last entry. Tap No Spend Yet if it's been a quiet stretch.",
+    minimalBody: "It's been a quiet stretch—tap No Spend Yet or add a quick note.",
   },
   {
     id: "cgs_calm_3",
@@ -275,8 +275,8 @@ export const NUDGE_TEMPLATES: ReadonlyArray<NudgeTemplate> = [
     tone: "direct",
     triggerTag: "silence",
     title: "No logs for {silentDays} days",
-    body: "No transactions logged in {silentDays} days. Log cash or tap No Spend Today.",
-    minimalBody: "No recent logs. Add an expense or tap No Spend Today.",
+    body: "No transactions logged in {silentDays} days. Log cash or tap No Spend Yet.",
+    minimalBody: "No recent logs. Add an expense or tap No Spend Yet.",
   },
   {
     id: "cgs_direct_3",
@@ -599,7 +599,7 @@ export const NUDGE_TEMPLATES: ReadonlyArray<NudgeTemplate> = [
     intent: "evening_recap",
     tone: "playful",
     title: "Evening wrap-up",
-    body: "Wrapping up the day at {today} {cur}. Any last cash spend to catch, or tap No Spend Today.",
+    body: "Wrapping up the day at {today} {cur}. Any last cash spend to catch, or tap No Spend Yet.",
     minimalBody: "Wrapping up the day—any last cash spend to catch?",
   },
   {
@@ -647,8 +647,8 @@ export const NUDGE_TEMPLATES: ReadonlyArray<NudgeTemplate> = [
     intent: "evening_recap",
     tone: "direct",
     title: "End-of-day log",
-    body: "Today: {today} {cur} · Cash: {cash} {cur}. Log remaining spend or tap No Spend Today.",
-    minimalBody: "Log remaining spend or tap No Spend Today.",
+    body: "Today: {today} {cur} · Cash: {cash} {cur}. Log remaining spend or tap No Spend Yet.",
+    minimalBody: "Log remaining spend or tap No Spend Yet.",
   },
   {
     id: "er_direct_2",

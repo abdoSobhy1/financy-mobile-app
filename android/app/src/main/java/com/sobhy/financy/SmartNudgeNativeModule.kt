@@ -356,8 +356,8 @@ object SmartNudgeStore {
       builder.addAction(quickReplyAction)
     }
 
-    // Action 2: No Spend Today
-    builder.addAction(NotificationCompat.Action.Builder(0, "No Spend Today", cleanDayPi).build())
+    // Action 2: No Spend Yet
+    builder.addAction(NotificationCompat.Action.Builder(0, "No Spend Yet", cleanDayPi).build())
 
     // Action 3: Snooze 2h
     builder.addAction(NotificationCompat.Action.Builder(0, "Snooze 2h", snoozePi).build())

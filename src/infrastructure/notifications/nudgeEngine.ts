@@ -647,12 +647,8 @@ export function planNudgesForDay(input: {
     return { planned: [], suppressedReason: "all_hours_quiet", maxAllowedByQuietHours: 0 };
   }
 
-  // Note: Per owner decision, neither logging >= 2 transactions nor dismissing
-  // 3 notifications suppresses/pauses automatic reminders. Only explicit
-  // "No Spend Today" suppresses remaining reminders for the current day.
-  if (isPlanningToday && state.cleanDayDateKey === todayDateKey) {
-    return { planned: [], suppressedReason: "clean_day_marked", maxAllowedByQuietHours };
-  }
+  // Note: Per owner decision, logging transactions, dismissing notifications,
+  // and tapping "No Spend Yet" do NOT suppress remaining reminders for the day.
 
   // Shown-today accounting (survives reopen, logging, settings save, and replans)
   const shownRecord = isPlanningToday ? state.shownTodayByDate?.[targetDateKey] : undefined;

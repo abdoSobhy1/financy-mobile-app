@@ -362,6 +362,8 @@ export async function runNativeNudgeAndClaimValidationTests(): Promise<void> {
     read("plugins/native/android/java/com/sobhy/financy/FinancyCashWidgetProvider.kt"),
     "FinancyCashWidgetProvider.kt must stay identical in android/ and plugins/",
   );
+  assert.ok(nativeKt.includes('"No Spend Yet"'), "Native action label must be 'No Spend Yet'");
+  assert.ok(!nativeKt.includes('"No Spend Today"'), "Old 'No Spend Today' label must be removed");
   assert.ok(nativeKt.includes("class FinancyNudgeActionReceiver : BroadcastReceiver()"));
   assert.ok(nativeKt.includes("class FinancyNudgeAlarmReceiver : BroadcastReceiver()"));
   assert.ok(nativeKt.includes("RemoteInput.Builder(KEY_QUICK_REPLY_TEXT)"));
@@ -523,7 +525,7 @@ export async function runNativeNudgeAndClaimValidationTests(): Promise<void> {
     assert.equal(snoozeReplay.deduped, true, "Snooze replay must be deduped");
     assert.equal(nativeScheduled.length, 1, "Snooze replay must not schedule a second alarm");
 
-    // 3. No Spend Today via native headless handler
+    // 3. "No Spend Yet" via native headless handler: records check-in WITHOUT cancelling rest-of-day nudges
     nativeCancelledCalls.length = 0;
     const cleanPayload = {
       responseKey: "smart-nudge-2026-12-29-2::NUDGE_CLEAN_DAY",
@@ -537,8 +539,8 @@ export async function runNativeNudgeAndClaimValidationTests(): Promise<void> {
     };
     const cleanRes = await processNativeNudgeAction(cleanPayload, mockBridge);
     assert.equal(cleanRes.handled, true);
-    assert.equal(cleanRes.cleanDay, true, "No Spend Today must apply cleanly");
-    assert.ok(nativeCancelledCalls.includes(true), "No Spend Today cancels remaining native nudges including snooze");
+    assert.equal(cleanRes.cleanDay, true, "No Spend Yet must apply cleanly");
+    assert.equal(nativeCancelledCalls.length, 0, "No Spend Yet must NOT cancel remaining native nudges for today");
     const runtimeAfterClean = await loadNudgeRuntimeState();
     assert.equal(runtimeAfterClean.cleanDayDateKey, getLocalDateKey(new Date(nowMs)));
 

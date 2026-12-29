@@ -253,15 +253,15 @@ export async function runThreeItemsTests(): Promise<void> {
       assert.notEqual(p.intent, plan5.planned[1].intent);
     }
 
-    // Clean day reduces count to 0 (never forces up to 5)
-    const cleanDayPlan = planNudgesForDay({
+    // "No Spend Yet" keeps remaining reminders active for the rest of the day
+    const noSpendYetPlan = planNudgesForDay({
       targetDay: baseSignals.now,
       settings: DEFAULT_SMART_NUDGE_SETTINGS,
       state: { ...freshState, cleanDayDateKey: getLocalDateKey(baseSignals.now) },
       signals: baseSignals,
       rng: makeSeededRng(606),
     });
-    assert.equal(cleanDayPlan.planned.length, 0);
+    assert.equal(noSpendYetPlan.planned.length, 5);
   }
 
   // ── ITEM 2 (Runtime DB error skip, pending snooze preservation, test nudge cap) + ITEM 3 (History Backfill) ──
