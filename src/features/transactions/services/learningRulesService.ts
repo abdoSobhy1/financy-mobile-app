@@ -1819,10 +1819,16 @@ export async function listPendingProposals(): Promise<PendingProposal[]> {
 export async function resolvePendingProposal(
   id: string,
   status: "approved" | "dismissed",
-): Promise<void> {
+): Promise<boolean> {
   await DatabaseManager.getInstance().init();
   const database = DatabaseManager.getInstance().getDatabase();
-  await database.runAsync("UPDATE pending_proposals SET status = ? WHERE id = ?", [status, id]);
+  // Conditional: only a still-pending proposal can be resolved, so a stale
+  // second surface cannot re-resolve (and re-create) an approved item.
+  const result: any = await database.runAsync(
+    "UPDATE pending_proposals SET status = ? WHERE id = ? AND status = 'pending'",
+    [status, id],
+  );
+  return Number(result?.changes ?? 0) > 0;
 }
 
 export async function getPendingProposalStatus(

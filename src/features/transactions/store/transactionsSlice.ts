@@ -207,7 +207,12 @@ export const addTransaction = createAsyncThunk(
       note: transactionData.note,
       updatedAt: Date.now(),
     };
-    const created = await db.transactions.createTransaction(transaction);
+    const created = await db.transactions.createTransaction(
+      transaction,
+      transactionData.idempotencyKey
+        ? { useProvidedId: transactionData.idempotencyKey, idempotentCreate: true }
+        : undefined,
+    );
     if (!isTransfer) {
       await checkAndTriggerBudgetAlert(created, getState());
     }
@@ -270,6 +275,12 @@ export const deleteTransaction = createAsyncThunk(
   "transactions/deleteTransaction",
   async (id: string) => {
     await db.transactions.deleteTransaction(id);
+    // Undo semantics: deleting a confirmed capture releases its dedupe
+    // claim so the same detection can be captured again.
+    try {
+      const { deleteCaptureDedupeByTransactionId } = require("../services/learningRulesService");
+      await deleteCaptureDedupeByTransactionId(id);
+    } catch {}
     return id;
   },
 );
@@ -279,6 +290,10 @@ export const deleteMultipleTransactions = createAsyncThunk(
   async (ids: string[]) => {
     for (const id of ids) {
       await db.transactions.deleteTransaction(id);
+      try {
+        const { deleteCaptureDedupeByTransactionId } = require("../services/learningRulesService");
+        await deleteCaptureDedupeByTransactionId(id);
+      } catch {}
     }
     return ids;
   },

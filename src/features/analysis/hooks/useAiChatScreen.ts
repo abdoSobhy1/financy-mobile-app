@@ -2197,7 +2197,13 @@ export function useAiChatScreen() {
       try {
         for (const action of actionsToRun) {
           if (action.kind === "delete_transaction" && action.transactionId) {
-            await dispatch(deleteTransaction(action.transactionId)).unwrap();
+            try {
+              await dispatch(deleteTransaction(action.transactionId)).unwrap();
+            } catch (delErr: any) {
+              // Already gone (e.g. retry after partial failure) = done,
+              // not a blocker for the remaining actions.
+              if (!/not found|no such|missing/i.test(String(delErr?.message || delErr))) throw delErr;
+            }
             savedCount += 1;
           } else if (
             action.kind === "update_transaction" &&
@@ -2254,6 +2260,7 @@ export function useAiChatScreen() {
                 description: action.description,
                 note: action.note,
                 date: parseTransactionDate(action.date, action.time),
+                idempotencyKey: `ai_${messageId}_${action.id}`,
               },
             );
             didTransfer = true;
@@ -2289,6 +2296,7 @@ export function useAiChatScreen() {
                 description: action.description,
                 date: safeDate,
                 note: action.note,
+                idempotencyKey: `ai_${messageId}_${action.id}`,
               }),
             ).unwrap();
             savedCount += 1;

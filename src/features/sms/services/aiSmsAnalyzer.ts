@@ -561,7 +561,26 @@ export async function analyzeSmsMessage(
     // null (the common AI path) and merged into the AI result — a learned
     // sender wallet/category beats the AI guess. Tier stays AI-only low.
     if (aiResult.transaction) {
+      // AI normalization drops reference/currency the local parser found;
+      // losing them breaks reference dedupe and foreign-currency review.
+      if (localResult.transaction) {
+        aiResult.transaction.reference =
+          aiResult.transaction.reference || localResult.transaction.reference;
+        aiResult.transaction.currency =
+          aiResult.transaction.currency || localResult.transaction.currency;
+        aiResult.transaction.isForeignCurrency =
+          aiResult.transaction.isForeignCurrency ||
+          localResult.transaction.isForeignCurrency;
+      }
       await applyLearnedRules(aiResult.transaction, true);
+      return aiResult;
+    }
+    // AI rejection (isFinancialTransaction:false / no amount) must not
+    // discard a valid deterministic local parse: everything routes to
+    // Pending Review, so a rescued capture costs one dismiss, while a
+    // discarded one is unrecoverable.
+    if (localResult.transaction) {
+      return localResult;
     }
     return aiResult;
   } catch (err) {

@@ -127,8 +127,11 @@ class BankNotificationListenerService : NotificationListenerService() {
       putDouble("timestamp", sbn.postTime.toDouble())
     }
 
-    // 1. Emit foreground JS event if React Native is currently active
-    var emittedForeground = false
+    // 1. Emit foreground JS event if React Native is currently active.
+    // emit() has no listener ack: with zero JS listeners (bootstrap not
+    // done, SMS permission denied, listener stopped) it silently no-ops,
+    // so headless must ALWAYS run too (mirrors SmsReceiver). JS raw-
+    // fingerprint check-and-set collapses the double delivery.
     try {
       val app = applicationContext as? ReactApplication
       val reactContext = app?.reactHost?.currentReactContext
@@ -137,16 +140,13 @@ class BankNotificationListenerService : NotificationListenerService() {
         reactContext
           .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
           .emit("onAppNotificationReceived", map)
-        emittedForeground = true
       }
     } catch (e: Exception) {
       Log.w(TAG, "Could not emit foreground app notification event: ${e.message}")
     }
 
-    // 2. If app is closed/backgrounded, run HeadlessJsTask directly via ReactHost (Android 12+ safe!)
-    if (!emittedForeground) {
-      runHeadlessTask(applicationContext, bundle)
-    }
+    // 2. Always run HeadlessJsTask via ReactHost (Android 12+ safe!)
+    runHeadlessTask(applicationContext, bundle)
   }
 
   private fun runHeadlessTask(context: Context, bundle: Bundle) {

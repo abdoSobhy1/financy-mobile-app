@@ -256,8 +256,10 @@ if (process.argv.includes("--login-sync-test")) {
   require("../tests/unit/pendingInboxAndQuickReply.test.ts").runPendingInboxAndQuickReplyTests();
 } else if (process.argv.includes("--blocker-handlers-test")) {
   require("../tests/unit/blockerHandlers.test.ts").runBlockerHandlerTests();
+} else if (process.argv.includes("--direct-reply-hidden-test")) {
+  require("../tests/unit/directReplyAndHiddenFixes.test.ts").runDirectReplyAndHiddenFixesTests();
 } else {
-for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test", "--three-items-test", "--chat-media-menu-test", "--pending-quick-reply-test", "--blocker-handlers-test"]) {
+for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test", "--three-items-test", "--chat-media-menu-test", "--pending-quick-reply-test", "--blocker-handlers-test", "--direct-reply-hidden-test"]) {
   const regression = require("node:child_process").spawnSync(
     process.execPath, [__filename, flag], { stdio: "inherit" },
   );

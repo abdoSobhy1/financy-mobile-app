@@ -301,16 +301,34 @@ export const walletService = {
       description?: string;
       note?: string;
       date?: Date | string;
+      idempotencyKey?: string;
     },
   ): Promise<WalletAccount[]> {
     const cleanAmount = normalizeMoney(amount);
-    if (!fromWalletId || !toWalletId || fromWalletId === toWalletId || cleanAmount <= 0) {
-      return this.getWallets();
+    // Throw instead of silently no-oping: every caller treats a resolved
+    // promise as "transfer saved" (success toast, pending proposal
+    // resolved, dedupe recorded), so a silent return loses money movement
+    // while reporting success. All callers already have try/catch.
+    if (!fromWalletId || !toWalletId) {
+      throw new Error("Transfer requires both source and destination wallets.");
+    }
+    if (fromWalletId === toWalletId) {
+      throw new Error("Transfer source and destination must be different wallets.");
+    }
+    if (cleanAmount <= 0) {
+      throw new Error("Transfer amount must be greater than zero.");
     }
 
     const db = await getDb();
     const fromWallet = await db.wallets.getWalletById(fromWalletId);
     const toWallet = await db.wallets.getWalletById(toWalletId);
+
+    if (!fromWallet || (fromWallet as any).deleted) {
+      throw new Error("Transfer source wallet was not found.");
+    }
+    if (!toWallet || (toWallet as any).deleted) {
+      throw new Error("Transfer destination wallet was not found.");
+    }
 
     if (fromWallet && toWallet) {
       const txDate =
@@ -330,7 +348,9 @@ export const walletService = {
         note: options?.note?.trim() || undefined,
         date: txDate,
         updatedAt: Date.now(),
-      });
+      }, options?.idempotencyKey
+        ? { useProvidedId: options.idempotencyKey, idempotentCreate: true }
+        : undefined);
     }
 
     return this.getWallets();

@@ -26,6 +26,23 @@ import {
 } from "./nudgeEngine";
 import { NudgeIntent, renderNudgeTemplate } from "./nudgeMessages";
 import { registerNudgeBackgroundTask } from "./nudgeBackgroundTask";
+import {
+  NUDGE_ACTION_CLEAN_DAY,
+  NUDGE_ACTION_QUICK_CASH,
+  NUDGE_ACTION_QUICK_REPLY,
+  NUDGE_ACTION_SNOOZE,
+  NUDGE_ACTION_VOICE,
+  NUDGE_DISMISS_ACTION_IDS,
+} from "./nudgeActions";
+
+export {
+  NUDGE_ACTION_CLEAN_DAY,
+  NUDGE_ACTION_QUICK_CASH,
+  NUDGE_ACTION_QUICK_REPLY,
+  NUDGE_ACTION_SNOOZE,
+  NUDGE_ACTION_VOICE,
+  NUDGE_DISMISS_ACTION_IDS,
+};
 import { DatabaseManager } from "../database";
 import {
   calculateSafeToSpend,
@@ -37,16 +54,6 @@ import {
 
 export const SMART_NUDGE_CATEGORY_ID = "financy_smart_nudge";
 export const SMART_NUDGE_CHANNEL_ID = "financy_smart_nudges";
-export const NUDGE_ACTION_QUICK_REPLY = "NUDGE_QUICK_REPLY";
-export const NUDGE_ACTION_QUICK_CASH = "NUDGE_QUICK_CASH";
-export const NUDGE_ACTION_VOICE = "NUDGE_VOICE";
-export const NUDGE_ACTION_CLEAN_DAY = "NUDGE_CLEAN_DAY";
-export const NUDGE_ACTION_SNOOZE = "NUDGE_SNOOZE";
-/** Dismissal identifiers delivered when customDismissAction is enabled. */
-export const NUDGE_DISMISS_ACTION_IDS = new Set([
-  "com.apple.UNNotificationDismissActionIdentifier",
-  "expo.modules.notifications.actions.DISMISS",
-]);
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -129,7 +136,10 @@ class NotificationService {
       return true;
     } catch (error) {
       console.warn("[NotificationService] Initialization warning:", error);
-      this.initialized = true;
+      // Do not latch initialized=true on failure: a failed first attempt
+      // (e.g. background-task registration) must retry on next initialize(),
+      // otherwise Quick Log replies have no background handler all process.
+      this.initialized = false;
       return false;
     }
   }
@@ -693,6 +703,7 @@ class NotificationService {
     try {
       await this.ensureNudgeChannel();
       await this.registerNudgeActionCategory();
+      await registerNudgeBackgroundTask();
       this.smartSettings = await loadSmartNudgeSettings();
       const [state, signals] = await Promise.all([
         loadNudgeRuntimeState(),

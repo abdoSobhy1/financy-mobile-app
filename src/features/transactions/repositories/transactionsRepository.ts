@@ -200,7 +200,7 @@ export class TransactionRepository {
 
   async createTransaction(
     transaction: Omit<Transaction, "id" | "createdAt">,
-    options?: { skipSync?: boolean; useProvidedId?: string },
+    options?: { skipSync?: boolean; useProvidedId?: string; idempotentCreate?: boolean },
   ): Promise<Transaction> {
     validateTransactionData(transaction, true);
     const cleanedTransaction = cleanTransactionData(transaction);
@@ -222,6 +222,16 @@ export class TransactionRepository {
     // If any step fails, ROLLBACK leaves zero partial state.
     await database.execAsync("BEGIN IMMEDIATE;");
     try {
+      if (options?.idempotentCreate && options?.useProvidedId) {
+        const existing = (await database.getFirstAsync(
+          "SELECT * FROM transactions WHERE id = ? LIMIT 1",
+          [id],
+        )) as TransactionTable | null;
+        if (existing) {
+          await database.execAsync("COMMIT;");
+          return transformTransaction(existing);
+        }
+      }
       await database.runAsync(
         `INSERT INTO transactions (
           id, amount, type, category_id, budget_id, account_id, to_account_id, receipt_uri, description, 

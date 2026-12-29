@@ -218,23 +218,35 @@ export function useVoiceInputScreen() {
             return;
           }
 
-          try {
-            const savedList = await Promise.all(
-              withRules.map(({ tx }) =>
-                dispatch(
-                  addTransaction({
-                    amount: formatMoneyInput(tx.amount!),
-                    type: "expense",
-                    categoryId: tx.categoryId!,
-                    budgetId: tx.budgetId,
-                    accountId: tx.accountId!,
-                    description: tx.description || "Voice expense",
-                    note: "Quick voice capture",
-                    date: tx.date instanceof Date ? tx.date : new Date(),
-                  }),
-                ).unwrap(),
-              ),
-            );
+          // Sequential saves with deterministic idempotency keys: parallel
+          // BEGIN IMMEDIATE on one connection can fail mid-batch, and the
+          // old catch routed ALL items to Verify, duplicating saved ones.
+          const batchKey = `voice_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          const savedList: any[] = [];
+          const failedItems: typeof withRules = [];
+          for (let i = 0; i < withRules.length; i += 1) {
+            const { tx } = withRules[i];
+            try {
+              const saved = await dispatch(
+                addTransaction({
+                  amount: formatMoneyInput(tx.amount!),
+                  type: "expense",
+                  categoryId: tx.categoryId!,
+                  budgetId: tx.budgetId,
+                  accountId: tx.accountId!,
+                  description: tx.description || "Voice expense",
+                  note: "Quick voice capture",
+                  date: tx.date instanceof Date ? tx.date : new Date(),
+                  idempotencyKey: `${batchKey}_${i}`,
+                }),
+              ).unwrap();
+              savedList.push(saved);
+            } catch {
+              failedItems.push(withRules[i]);
+            }
+          }
+          if (savedList.length > 0) {
+            try {
             // Reinforce the confirmed rule + capture pattern.
             for (const { tx, originalDescription } of withRules) {
               learnFromUserCorrection({
@@ -265,9 +277,11 @@ export function useVoiceInputScreen() {
               });
             });
             navigation.goBack();
-          } catch {
+            } catch {}
+          }
+          if (failedItems.length > 0) {
             navigation.replace("VoiceVerify", {
-              parsedTransactions: withRules.map(({ tx }) => tx),
+              parsedTransactions: failedItems.map(({ tx }) => tx),
               source: "voice",
               rawText: textToProcess,
               audioUri: audioUri || undefined,

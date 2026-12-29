@@ -359,6 +359,7 @@ export function useVoiceVerifyScreen() {
               categoryId: txPayload.categoryId || "",
               ...(accountId ? { accountId } : {}),
               ...(toAccountId ? { toAccountId } : {}),
+              ...(proposalId ? { idempotencyKey: `pending_${proposalId}` } : {}),
             } as any),
           ).unwrap();
           savedIndices.add(item.index);

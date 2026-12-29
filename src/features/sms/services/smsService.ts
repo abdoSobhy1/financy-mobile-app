@@ -35,6 +35,7 @@ import {
   checkAndRecordDedupe,
   enqueuePendingProposal,
   inspectDedupeStatus,
+  normalizeMerchantKeyword,
   resolveWithLearnedRules,
 } from "../../transactions/services/learningRulesService";
 import { generateId, normalizeMoney } from "../../../shared/utils";
@@ -144,7 +145,7 @@ const recentSmsFingerprints = new Map<string, number>();
 const DEDUP_WINDOW_MS = 8000;
 
 // 2. Cross-channel dedupe (e.g., InstaPay push notification + NBE bank SMS for same transfer within 45s)
-const recentParsedTransactions = new Map<string, number>();
+const recentParsedTransactions = new Map<string, { ts: number; channel: string; type: string; amount: string; merchant: string }>();
 const CROSS_CHANNEL_DEDUP_MS = 45000;
 
 function isDuplicateSms(sender: string, body: string): boolean {
@@ -166,18 +167,34 @@ function isDuplicateSms(sender: string, body: string): boolean {
 function isCrossChannelDuplicate(tx: ParsedTransaction, sourceChannel: "sms" | "app"): boolean {
   if (!tx.amount || !tx.type) return false;
   const now = Date.now();
-  for (const [key, ts] of recentParsedTransactions.entries()) {
-    if (now - ts > CROSS_CHANNEL_DEDUP_MS) {
+  for (const [key, entry] of recentParsedTransactions.entries()) {
+    if (now - entry.ts > CROSS_CHANNEL_DEDUP_MS) {
       recentParsedTransactions.delete(key);
     }
   }
   const otherChannel = sourceChannel === "sms" ? "app" : "sms";
-  const otherKey = `${otherChannel}::${tx.type}::${Number(tx.amount).toFixed(2)}`;
-  const selfKey = `${sourceChannel}::${tx.type}::${Number(tx.amount).toFixed(2)}`;
-
-  const otherSeen = recentParsedTransactions.get(otherKey);
-  recentParsedTransactions.set(selfKey, now);
-  return Boolean(otherSeen && now - otherSeen <= CROSS_CHANNEL_DEDUP_MS);
+  // Include merchant: amount+type alone silently dropped a genuinely
+  // different same-amount transaction from the other channel. Fail-open
+  // (two dismissible pending rows) beats invisible loss. Token overlap
+  // handles channel-specific prefixes around the same counterparty
+  // (e.g. app "KARIM ADEL" vs SMS "تحويل لحظي إلى KARIM ADEL").
+  const merchant = normalizeMerchantKeyword(`${tx.entityName || ""} ${tx.description || ""}`);
+  const amount = Number(tx.amount).toFixed(2);
+  const generic = new Set(["bank", "transfer", "transaction", "purchase", "card", "instapay", "تحويل", "لحظي", "انستاباي", "إنستاباي", "خصم", "sent", "received"]);
+  const tokens = new Set(merchant.split(" ").filter((t) => t.length >= 3 && !generic.has(t)));
+  let duplicate = false;
+  for (const entry of recentParsedTransactions.values()) {
+    if (entry.channel !== otherChannel || entry.type !== tx.type || entry.amount !== amount) continue;
+    if (!merchant && !entry.merchant) { duplicate = true; break; }
+    if (merchant && entry.merchant && merchant === entry.merchant) { duplicate = true; break; }
+    const otherTokens = entry.merchant.split(" ").filter((t) => t.length >= 3 && !generic.has(t));
+    if (otherTokens.some((t) => tokens.has(t))) { duplicate = true; break; }
+  }
+  recentParsedTransactions.set(
+    `${sourceChannel}::${tx.type}::${amount}::${merchant}::${now}`,
+    { ts: now, channel: sourceChannel, type: tx.type, amount, merchant },
+  );
+  return duplicate;
 }
 
 function buildSmsNotificationContent(
@@ -348,7 +365,7 @@ async function finalizeCapturedTransaction(params: {
       if (normRef) {
         const existingByRef = (await database.getFirstAsync(
           `SELECT id FROM pending_proposals
-           WHERE reference = ? AND amount = ? AND type = ?
+           WHERE reference = ? AND amount = ? AND type = ? AND status = 'pending'
            LIMIT 1`,
           [normRef, normalizeMoney(parsed.amount), parsed.type || "expense"],
         ).catch(() => null)) as { id?: string } | null;
@@ -765,20 +782,24 @@ class SmsService {
       };
     }
 
-    const sanitizedSimParsed: ParsedTransaction = { ...parsed, rawText: "" };
-    const customNotifId = `sms_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    await storeSmsTransaction(customNotifId, sanitizedSimParsed);
+    // Sandbox captures are previews only: flag every layer so the tap can
+    // never reach manual-add save, learned rules, or dedupe claims (a test
+    // fire previously burned the dedupe fingerprint of the genuine SMS).
+    const simulatedParsed: ParsedTransaction = { ...parsed, rawText: "", simulated: true };
+    const customNotifId = `sms_sim_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    await storeSmsTransaction(customNotifId, simulatedParsed);
 
     const notifContent = buildSmsNotificationContent(parsed, resolvedWallets || []);
 
     const notifId = await Notifications.scheduleNotificationAsync({
       identifier: customNotifId,
       content: {
-        title: notifContent.title,
+        title: `Test: ${notifContent.title}`,
         body: notifContent.body,
         data: {
           type: "sms-transaction",
           smsNotifId: customNotifId,
+          simulated: true,
         },
         sound: true,
       },
@@ -786,12 +807,12 @@ class SmsService {
     });
 
     if (notifId && notifId !== customNotifId) {
-      await storeSmsTransaction(notifId, sanitizedSimParsed);
+      await storeSmsTransaction(notifId, simulatedParsed);
     }
 
     return {
       success: true,
-      transaction: parsed,
+      transaction: simulatedParsed,
       analyzedByAI: analysis.analyzedByAI,
     };
   }

@@ -798,20 +798,12 @@ export class SyncService {
   ): Promise<void> {
     const canSync = await authService.isCloudSyncAllowedAsync();
     if (!canSync) {
-      if (await authService.isGuestAsync()) {
-        return;
-      }
-
-      const isAuthenticated = await authService.isAuthenticatedAsync();
-      if (!isAuthenticated) {
-        console.warn("⚠️ Not authenticated - queueing sync operation");
-        this.queueSyncOperation(collectionName, operation, documentId, data);
-        return;
-      }
-      return;
+      // Never report success for work that did not happen: callers use the
+      // resolved promise to mark outbox rows processed / records synced.
+      // Throwing keeps the durable sync_log entry pending for a later retry
+      // (guest, signed-out, or cloud sync disabled).
+      throw new Error("Cloud sync is not available for this account");
     }
-
-    const user = await authService.getCurrentAuthenticatedUser();
 
     try {
       this.syncInProgress = true;
@@ -822,20 +814,11 @@ export class SyncService {
         data,
       );
     } catch (error) {
+      // Rethrow instead of swallowing into the volatile in-memory queue:
+      // the durable outbox (sync_log) is the retry mechanism, and it can
+      // only retry what it knows failed.
       console.error("❌ Sync operation failed:", error);
-      console.error("❌ Error type:", typeof error);
-      console.error("❌ Error name:", (error as any)?.name);
-      console.error("❌ Error message:", (error as any)?.message);
-      console.error("❌ Error code:", (error as any)?.code);
-      console.error("❌ Full error object:", JSON.stringify(error, null, 2));
-      console.error("❌ Failed operation details:", {
-        collectionName,
-        operation,
-        documentId,
-        data,
-      });
-      // Queue for retry
-      this.queueSyncOperation(collectionName, operation, documentId, data);
+      throw error;
     } finally {
       this.syncInProgress = false;
     }
@@ -1151,11 +1134,9 @@ export class SyncService {
       } catch (error) {
         console.error("Failed to process queued operation:", error);
 
-        // Re-queue with retry limit
-        if (operation.retryCount < 3) {
-          operation.retryCount++;
-          this.syncQueue.push(operation);
-        }
+        // Re-queue for the next sync init; never silently drop.
+        operation.retryCount++;
+        this.syncQueue.push(operation);
       }
     }
   }

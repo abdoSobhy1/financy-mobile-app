@@ -179,6 +179,9 @@ export interface TransactionFormData {
   description: string;
   date: Date;
   note?: string;
+  /** Deterministic create key: retrying with the same key returns the
+   * already-created transaction instead of duplicating it. */
+  idempotencyKey?: string;
 }
 
 export interface ParsedTransaction {
@@ -205,6 +208,8 @@ export interface ParsedTransaction {
   possibleDuplicate?: boolean;
   autoSavedTransactionId?: string;
   proposalId?: string;
+  /** Sandbox/test capture: must never teach rules or burn dedupe claims. */
+  simulated?: boolean;
   quantity?: number;
   unitPrice?: number;
 }

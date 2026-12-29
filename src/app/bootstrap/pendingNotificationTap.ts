@@ -44,6 +44,22 @@ export async function handlePendingOrSmsNotificationTap(params: {
     return "noop";
   }
 
+  // Sandbox test notifications are previews: tapping one must never open
+  // manual-add (saving it taught rules and burned dedupe claims).
+  if (data?.simulated) {
+    const simPayloadId = data?.smsNotifId ? String(data.smsNotifId) : null;
+    if (simPayloadId) await clearSmsTransaction(simPayloadId).catch(() => {});
+    if (requestNotifId) {
+      await clearSmsTransaction(requestNotifId).catch(() => {});
+      if (dismissNotification) {
+        await dismissNotification(requestNotifId).catch(() => {});
+      } else {
+        await Notifications.dismissNotificationAsync?.(requestNotifId).catch(() => {});
+      }
+    }
+    return "dismissed_stale";
+  }
+
   const payloadNotifId =
     data?.smsNotifId && data.smsNotifId !== "pending"
       ? String(data.smsNotifId)
@@ -101,6 +117,10 @@ export async function handlePendingOrSmsNotificationTap(params: {
   if (!tx) {
     await dismissStale();
     return "noop";
+  }
+  if ((tx as any).simulated) {
+    await dismissStale();
+    return "dismissed_stale";
   }
 
   // Guard 2: Even if a legacy sms_tx_* payload carried a proposalId that is already resolved,

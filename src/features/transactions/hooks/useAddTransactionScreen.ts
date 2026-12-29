@@ -496,9 +496,12 @@ export function useAddTransactionScreen() {
           description: description.trim() || undefined,
           note: note.trim() || undefined,
           date,
+          ...(prefilledData?.proposalId
+            ? { idempotencyKey: `pending_${prefilledData.proposalId}` }
+            : {}),
         });
         // Learn sender -> wallet mapping from confirmed SMS ATM transfers too (C2)
-        if (prefilledData?.sender && accountId) {
+        if (!prefilledData?.simulated && prefilledData?.sender && accountId) {
           learnFromUserCorrection({
             sender: prefilledData.sender,
             walletId: accountId,
@@ -506,15 +509,17 @@ export function useAddTransactionScreen() {
           }).catch(() => {});
         }
         if (prefilledData?.proposalId) {
-          resolvePendingProposal(prefilledData.proposalId, "approved").catch(() => {});
+          await resolvePendingProposal(prefilledData.proposalId, "approved").catch(() => false);
         }
-        if (prefilledData?.sender || prefilledData?.reference) {
+        if (!prefilledData?.simulated && (prefilledData?.sender || prefilledData?.reference)) {
           recordConfirmedDedupe({
             source: "sms_confirm",
             sender: prefilledData.sender,
             reference: prefilledData.reference,
             amount: finalAmount,
             type: "transfer",
+            transactionId: prefilledData.proposalId ? `pending_${prefilledData.proposalId}` : undefined,
+            proposalId: prefilledData.proposalId,
             merchant: description.trim() || prefilledData.entityName,
             timestampMs: date.getTime(),
           }).catch(() => {});
@@ -556,8 +561,12 @@ export function useAddTransactionScreen() {
       description: finalDescription,
       note,
       date,
+      ...(!editTransaction && prefilledData?.proposalId
+        ? { idempotencyKey: `pending_${prefilledData.proposalId}` }
+        : {}),
     };
 
+    let createdTxId = "";
     try {
       setLoading(true);
       if (editTransaction) {
@@ -568,7 +577,8 @@ export function useAddTransactionScreen() {
           }),
         ).unwrap();
       } else {
-        await dispatch(addTransaction(transactionData)).unwrap();
+        const createdTx: any = await dispatch(addTransaction(transactionData)).unwrap();
+        createdTxId = createdTx?.id || "";
 
         await Promise.all([
           AsyncStorage.setItem(LAST_CATEGORY_KEY, categoryId),
@@ -588,9 +598,9 @@ export function useAddTransactionScreen() {
         Boolean(explicitDesc) &&
         !descriptionFromTemplateRef.current &&
         !isGenericCategoryName;
-      const senderForLearning = prefilledData?.sender;
+      const senderForLearning = prefilledData?.simulated ? undefined : prefilledData?.sender;
 
-      if ((shouldLearnMerchant || senderForLearning) && categoryId) {
+      if (!prefilledData?.simulated && (shouldLearnMerchant || senderForLearning) && categoryId) {
         learnFromUserCorrection({
           merchant: shouldLearnMerchant ? explicitDesc : undefined,
           sender: senderForLearning,
@@ -600,15 +610,17 @@ export function useAddTransactionScreen() {
         }).catch(() => {});
       }
       if (prefilledData?.proposalId) {
-        resolvePendingProposal(prefilledData.proposalId, "approved").catch(() => {});
+        await resolvePendingProposal(prefilledData.proposalId, "approved").catch(() => false);
       }
-      if (prefilledData?.sender || prefilledData?.reference) {
+      if (!prefilledData?.simulated && (prefilledData?.sender || prefilledData?.reference)) {
         recordConfirmedDedupe({
           source: "sms_confirm",
           sender: prefilledData.sender,
           reference: prefilledData.reference,
           amount: finalAmount,
           type,
+          transactionId: createdTxId || undefined,
+          proposalId: prefilledData.proposalId,
           merchant: explicitDesc || prefilledData.entityName || finalDescription,
           timestampMs: date.getTime(),
         }).catch(() => {});

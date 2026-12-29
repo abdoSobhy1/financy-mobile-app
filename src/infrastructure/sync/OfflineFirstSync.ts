@@ -106,15 +106,16 @@ class OfflineFirstSync {
     operation: "insert" | "update" | "delete",
     data: any,
     skipSyncLog: boolean = false,
-  ): Promise<void> {
+  ): Promise<boolean> {
     // Don't log sync operations when applying remote changes to prevent loops
     if (skipSyncLog) {
-      return;
+      return true;
     }
     try {
       // Check if database is ready before proceeding
       if (!this.db.isReady()) {
-        return;
+        console.warn(`[Sync] logOperation dropped (${tableName}:${recordId}): database not ready`);
+        return false;
       }
 
       const database = this.db.getDatabase();
@@ -132,44 +133,48 @@ class OfflineFirstSync {
         retry_count: 0,
       };
 
-      await database.runAsync(
-        `INSERT INTO sync_log (table_name, record_id, operation, payload, created_at, is_processed, retry_count)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [
-          logEntry.table_name,
-          logEntry.record_id,
-          logEntry.operation,
-          logEntry.payload,
-          logEntry.created_at,
-          logEntry.is_processed,
-          logEntry.retry_count,
-        ],
-      );
-
-      // Rows inserted by repositories inherit the column default, which is 'synced' on
-      // transactions/categories/budgets (added via ALTER TABLE). processSingleOperation skips
-      // rows that are already 'synced', so a brand-new record would be marked processed
-      // without ever being uploaded. Every logged write must therefore start as 'pending'.
-      if (operation !== "delete" && this.TABLE_TO_COLLECTION[tableName]) {
+      // Outbox insert + pending flag commit together: previously a failure
+      // between them left a 'synced' row whose queued upload was then
+      // skipped as already-synced, or a pending row with no outbox entry.
+      await database.execAsync("BEGIN IMMEDIATE;");
+      try {
         await database.runAsync(
-          `UPDATE ${tableName} SET sync_status = 'pending' WHERE id = ?`,
-          [recordId],
+          `INSERT INTO sync_log (table_name, record_id, operation, payload, created_at, is_processed, retry_count)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [
+            logEntry.table_name,
+            logEntry.record_id,
+            logEntry.operation,
+            logEntry.payload,
+            logEntry.created_at,
+            logEntry.is_processed,
+            logEntry.retry_count,
+          ],
         );
+        // Rows inserted by repositories inherit the column default, which is 'synced' on
+        // transactions/categories/budgets (added via ALTER TABLE). processSingleOperation skips
+        // rows that are already 'synced', so a brand-new record would be marked processed
+        // without ever being uploaded. Every logged write must therefore start as 'pending'.
+        if (operation !== "delete" && this.TABLE_TO_COLLECTION[tableName]) {
+          await database.runAsync(
+            `UPDATE ${tableName} SET sync_status = 'pending' WHERE id = ?`,
+            [recordId],
+          );
+        }
+        await database.execAsync("COMMIT;");
+      } catch (txError) {
+        await database.execAsync("ROLLBACK;").catch(() => {});
+        throw txError;
       }
-
-      // More verbose debug: include a short payload preview and stack trace origin
-      const preview = logEntry.payload
-        ? logEntry.payload.length > 200
-          ? logEntry.payload.substring(0, 200) + "..."
-          : logEntry.payload
-        : "";
-      const stack = new Error().stack || "";
 
       // Try to sync immediately if online (but don't block the operation)
       this.attemptSync();
+      return true;
     } catch (error) {
-      // Operation logging failed but this should not block the main database operation
-      // This should never fail the main database operation
+      // Still never fail the main database operation, but surface the loss
+      // instead of swallowing it silently.
+      console.warn(`[Sync] logOperation failed (${tableName}:${recordId}):`, error);
+      return false;
     }
   }
 
@@ -314,12 +319,11 @@ class OfflineFirstSync {
         logEntry.log_id!,
         error instanceof Error ? error.message : "Unknown error",
       );
-
-      // If we've retried too many times, mark as processed to avoid infinite loops
-      if (logEntry.retry_count >= 5) {
-        // Max retries reached - marking as processed to avoid infinite loops
-        await this.markOperationAsProcessed(logEntry.log_id!);
-      }
+      // Keep the entry pending no matter how many retries: marking it
+      // processed here destroyed delete tombstones (cloud copy resurrects
+      // on restore) and silently abandoned unsynced writes. Backoff via
+      // scheduleRetry bounds the retry rate instead.
+      this.scheduleRetry(Math.min((logEntry.retry_count || 0) + 1, 4));
     }
   }
 
