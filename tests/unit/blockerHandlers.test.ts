@@ -1181,6 +1181,7 @@ export async function runBlockerHandlerTests(): Promise<void> {
         // ════════════════════════════════════════════════════════════════════════
         const {
           computeDailyProactiveInsight,
+          dismissInsightForToday,
           dismissInsightForever,
           getDismissedInsightCount,
           restoreInsight,
@@ -1204,7 +1205,23 @@ export async function runBlockerHandlerTests(): Promise<void> {
         assert.ok(initialInsight, "Dismiss/restore: daily insight triggers before dismissal");
         assert.equal(await getDismissedInsightCount(), 0);
 
-        // Dismiss forever -> count becomes 1 and insight no longer shows
+        // Dismiss for today only -> suppressed today, shows again tomorrow, never adds to dismissed_insights
+        await dismissInsightForToday(midMonth);
+        assert.equal(await getDismissedInsightCount(), 0, "Dismiss for today must not permanently hide insight");
+        assert.equal(
+          await computeDailyProactiveInsight(midMonth),
+          null,
+          "Dismiss for today suppresses insight for the rest of today",
+        );
+        const nextDay = new Date("2026-12-11T12:00:00.000Z");
+        const tomorrowInsight = await computeDailyProactiveInsight(nextDay);
+        assert.equal(
+          tomorrowInsight?.type,
+          initialInsight.type,
+          "Dismiss for today allows insight to show again the next day",
+        );
+
+        // Dismiss forever (existing/legacy rows) -> count becomes 1 and insight no longer shows
         await dismissInsightForever(initialInsight.type);
         assert.equal(await getDismissedInsightCount(), 1, "Dismiss/restore: dismissed count increments");
         const hiddenCheck = await computeDailyProactiveInsight(midMonth, { ignoreDailyCap: true });

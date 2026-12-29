@@ -42,6 +42,10 @@ export async function getDismissedInsightTypes(): Promise<Set<ProactiveInsightTy
   return new Set(rows.map((r) => r.insight_type as ProactiveInsightType));
 }
 
+export async function dismissInsightForToday(now: Date = new Date()): Promise<void> {
+  await AsyncStorage.setItem(LAST_INSIGHT_DATE_KEY, getLocalDateKey(now)).catch(() => {});
+}
+
 export async function dismissInsightForever(type: ProactiveInsightType): Promise<void> {
   await DatabaseManager.getInstance().init();
   const database = DatabaseManager.getInstance().getDatabase();

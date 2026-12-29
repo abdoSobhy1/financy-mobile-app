@@ -44,6 +44,7 @@ import {
 import { mapPendingProposalsToVerifyEntries } from "../../transactions/services/pendingCaptureService";
 import {
   computeDailyProactiveInsight,
+  dismissInsightForToday,
   dismissInsightForever,
   restoreInsight,
   ProactiveInsight,
@@ -627,6 +628,11 @@ export function useDashboardScreen() {
     });
   }, [navigation, pendingProposals, activeBudgets]);
 
+  const handleDismissDailyInsightForToday = useCallback(async () => {
+    setDailyInsight(null);
+    await dismissInsightForToday().catch(() => {});
+  }, []);
+
   const handleDismissDailyInsight = useCallback(
     async (type: ProactiveInsightType) => {
       const previousInsight = dailyInsight;
@@ -690,6 +696,7 @@ export function useDashboardScreen() {
     pendingProposals,
     dailyInsight,
     handleOpenPendingReview,
+    handleDismissDailyInsightForToday,
     handleDismissDailyInsight,
     fromWalletId,
     toWalletId,

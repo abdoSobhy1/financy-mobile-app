@@ -218,6 +218,7 @@ export const DashboardScreen: React.FC = () => {
     pendingProposals,
     dailyInsight,
     handleOpenPendingReview,
+    handleDismissDailyInsightForToday,
     handleDismissDailyInsight,
     fromWalletId,
     toWalletId,
@@ -389,6 +390,7 @@ export const DashboardScreen: React.FC = () => {
             dailyInsight={dailyInsight}
             categoriesMap={categoriesMap}
             onOpenPendingReview={handleOpenPendingReview}
+            onDismissInsightForToday={handleDismissDailyInsightForToday}
             onDismissInsight={handleDismissDailyInsight}
           />
 
