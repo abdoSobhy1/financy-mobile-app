@@ -217,6 +217,18 @@ export async function runBlockerHandlerTests(): Promise<void> {
   const navCalls = { goBack: 0, replace: [] as any[], navigate: [] as any[] };
   const toastCalls = { success: [] as string[], error: [] as string[] };
   let reduxState: any = {
+    auth: {
+      user: {
+        uid: "test_owner_uid",
+        email: "owner@financy.app",
+        displayName: "Owner",
+        emailVerified: true,
+        isGuest: false,
+      },
+      loading: false,
+      error: null,
+      isAuthenticated: true,
+    },
     categories: { items: {}, ids: [] },
     budgets: { items: {}, ids: [] },
     transactions: { items: {}, dataVersion: 0 },
@@ -423,6 +435,18 @@ export async function runBlockerHandlerTests(): Promise<void> {
     });
 
     reduxState = {
+      auth: {
+        user: {
+          uid: "test_owner_uid",
+          email: "owner@financy.app",
+          displayName: "Owner",
+          emailVerified: true,
+          isGuest: false,
+        },
+        loading: false,
+        error: null,
+        isAuthenticated: true,
+      },
       categories: { items: { [catFood.id]: catFood }, ids: [catFood.id] },
       budgets: { items: { [budgetFood.id]: budgetFood }, ids: [budgetFood.id] },
       transactions: { items: {}, dataVersion: 0 },

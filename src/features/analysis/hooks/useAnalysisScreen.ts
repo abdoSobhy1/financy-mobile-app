@@ -47,8 +47,9 @@ export function useAnalysisScreen() {
   }, [dispatch]);
 
   const handleOpenAiChat = useCallback(() => {
+    if (!aiAnalysis.isAvailable) return;
     navigation.navigate("AiChat", { initialPeriod: filter });
-  }, [navigation, filter]);
+  }, [navigation, filter, aiAnalysis.isAvailable]);
 
   const { summary, categoryBreakdown, monthlyTrends, budgetUsage } = analyticsData;
   return {

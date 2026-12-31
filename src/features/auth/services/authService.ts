@@ -3,9 +3,6 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   signOut,
-  signInAnonymously,
-  EmailAuthProvider,
-  linkWithCredential,
   onAuthStateChanged,
   User as FirebaseUser,
   updateProfile,
@@ -19,12 +16,13 @@ import { User } from "../../../shared/types";
 import {
   AUTH_SESSION_KEY,
   AUTH_LAST_USER_KEY,
-  AUTH_GUEST_DATA_PENDING_KEY,
+  AUTH_PENDING_WIPE_KEY,
   AUTH_SESSION_DURATION,
   SessionData,
 } from "./authSessionStorage";
-
 import { DatabaseManager } from "../../../infrastructure/database";
+import { SerialQueue } from "../../../infrastructure/sync/syncGuards";
+import { clearAllSyncMetadata } from "../../../infrastructure/sync/cloudRestoreState";
 
 export class AuthService {
   private static instance: AuthService;
@@ -32,16 +30,22 @@ export class AuthService {
   private static readonly SESSION_KEY = AUTH_SESSION_KEY;
   private static readonly SESSION_DURATION = AUTH_SESSION_DURATION;
   private static readonly LAST_USER_KEY = AUTH_LAST_USER_KEY;
-  private static readonly GUEST_DATA_PENDING_KEY = AUTH_GUEST_DATA_PENDING_KEY;
+  private static readonly PENDING_WIPE_KEY = AUTH_PENDING_WIPE_KEY;
+
+  // Mutex + generation counter serializing all auth transitions (signOut, signIn, signUp, signInAsGuest).
+  // Guarantees sign-in never races sign-out wipe, no sync runs during a transition,
+  // and stale onAuthStateChanged callbacks are strictly ignored.
+  private transitionQueue = new SerialQueue();
+  private authGeneration = 0;
+  private transitionInProgress = false;
   // True while signOut() is running, so the auth listener can't resurrect the stored session
   private signingOut = false;
-  // B7: guest data is adopted ONLY on explicit signUp intent. Set before the
-  // Firebase call so the auth listener racing signUp cannot wipe guest data,
-  // and so a plain sign-in with a stale guest flag never adopts it.
-  private pendingGuestAdoption = false;
+
   // Per-user leftovers that must NEVER survive sign-out or user switches
   private static readonly USER_SCOPED_KEYS = [
     "financy_user_profile_v1",
+    "financy_local_cloud_owner_v1",
+    "financy_guest_data_pending_migration_v1",
     "lastUsedCategoryId",
     "lastUsedBudgetId",
     "lastUsedAccountId",
@@ -60,6 +64,7 @@ export class AuthService {
     "@financy_ai_voice_reply_v1",
     "@financy_ai_voice_name_v1",
     "@financy_ai_voice_reply_cache_v1",
+    "@financy_live_voice_recovery_v1",
     "@financy_last_proactive_insight_date",
     "@financy_ai_daily_messages_v1",
     "@financy_ai_daily_dismissed_slots_v1",
@@ -70,12 +75,11 @@ export class AuthService {
     "sms_detection_enabled",
     "@financy_smart_nudges_runtime_v1",
     "@financy_smart_nudges_settings_v1",
-    // B7: exact keys used by nudgeEngine / backfill / widget / notifications
-    // (the plural smart_nudges_* spellings above never matched real keys).
     "@financy_smart_nudge_settings_v1",
     "@financy_smart_nudge_state_v1",
     "@financy_pending_nudge_meta_v1",
     "@financy_handled_notif_responses_v1",
+    "@financy_pending_js_nudge_actions_v1",
     "budgetAlertNotificationsSentByDay",
     "@financy_history_learning_backfill_v1",
     "@financy_widget_seeded_amounts_v1",
@@ -96,12 +100,58 @@ export class AuthService {
     "financy_categories_seeded_v1_",
     "financy_wallets_seeded_v1_",
     "financy_last_sync_attempt_v1_",
+    "financy_sync_marker_",
+    "financy_user_doc_verified_",
   ];
+
+  private constructor() {}
+
+  public static getInstance(): AuthService {
+    if (!AuthService.instance) {
+      AuthService.instance = new AuthService();
+    }
+    return AuthService.instance;
+  }
+
+  public isAuthTransitionInProgress(): boolean {
+    return this.transitionInProgress || this.signingOut;
+  }
+
+  public getAuthGeneration(): number {
+    return this.authGeneration;
+  }
+
+  private runSerializedAuthTransition<T>(task: () => Promise<T>): Promise<T> {
+    let result!: T;
+    let taskError: unknown = null;
+    let hasError = false;
+
+    return this.transitionQueue
+      .enqueue(async () => {
+        this.authGeneration += 1;
+        this.transitionInProgress = true;
+        try {
+          result = await task();
+        } catch (err) {
+          taskError = err;
+          hasError = true;
+        } finally {
+          this.transitionInProgress = false;
+        }
+      })
+      .then(() => {
+        if (hasError) {
+          throw taskError;
+        }
+        return result;
+      });
+  }
 
   /**
    * Completely wipes all user-scoped local caches, AsyncStorage remnants (including
-   * dynamic sms_tx_* keys, analysis cache, OCR owner/quota cache, guest flags), and
-   * in-memory singletons so zero data survives into the next account.
+   * dynamic sms_tx_* keys, sync markers, verified-user-doc flags, analysis cache,
+   * OCR owner/quota cache, guest flags), and in-memory singletons so zero data
+   * survives into the next account.
    */
   public async wipeUserScopedLocalState(): Promise<void> {
     try {
@@ -139,8 +189,6 @@ export class AuthService {
       walletService.clearCache();
     } catch {}
 
-    // B7: native widget snapshot/selection/pending queue hold the outgoing
-    // user's balances and unlogged amounts — clear them too.
     try {
       const { clearNativeWidgetState } = require("../../wallets/services/widgetDataService");
       await clearNativeWidgetState?.().catch(() => {});
@@ -149,6 +197,8 @@ export class AuthService {
       const { clearNativeNudgeState } = require("../../../infrastructure/notifications/nudgeActionBackground");
       await clearNativeNudgeState?.().catch(() => {});
     } catch {}
+
+    await clearAllSyncMetadata();
 
     try {
       const keysToRemove = new Set<string>(AuthService.USER_SCOPED_KEYS);
@@ -161,7 +211,44 @@ export class AuthService {
       await AsyncStorage.multiRemove(Array.from(keysToRemove));
     } catch (err) {
       console.warn("Failed to remove user-scoped AsyncStorage keys:", err);
+      throw err;
     }
+  }
+
+  /**
+   * Durable wipe with crash/failure recovery: persists a pending-wipe marker BEFORE
+   * touching SQLite/AsyncStorage and removes it ONLY after every wipe step succeeds.
+   * If any step fails, the marker remains so the next launch retries automatically,
+   * and the error is rethrown to surface honestly to the user.
+   */
+  private async performDurableLocalWipe(reason: string): Promise<void> {
+    await AsyncStorage.setItem(
+      AuthService.PENDING_WIPE_KEY,
+      JSON.stringify({ reason, createdAt: Date.now() }),
+    );
+
+    await this.stopBackgroundSync();
+    await clearAllSyncMetadata();
+
+    const dbManager = DatabaseManager.getInstance();
+    await dbManager.ensureInitialized();
+    await dbManager.resetDatabase();
+
+    await this.wipeUserScopedLocalState();
+    await AsyncStorage.removeItem(AuthService.PENDING_WIPE_KEY);
+  }
+
+  /**
+   * Retries an unfinished/failed sign-out or account-switch wipe persisted from a
+   * previous launch before allowing any session restoration or cloud sync.
+   */
+  public async completePendingAuthWipeIfNeeded(): Promise<boolean> {
+    const pendingRaw = await AsyncStorage.getItem(AuthService.PENDING_WIPE_KEY).catch(() => null);
+    if (!pendingRaw) {
+      return false;
+    }
+    await this.performDurableLocalWipe("startup_retry");
+    return true;
   }
 
   // Stop polling/queues that belong to the outgoing user
@@ -174,15 +261,6 @@ export class AuthService {
     } catch (e) {
       console.warn("Failed to stop background sync:", e);
     }
-  }
-
-  private constructor() {}
-
-  public static getInstance(): AuthService {
-    if (!AuthService.instance) {
-      AuthService.instance = new AuthService();
-    }
-    return AuthService.instance;
   }
 
   // Get Firebase Auth instance (lazy initialization)
@@ -210,10 +288,7 @@ export class AuthService {
   private saveSessionPromise: Promise<void> | null = null;
   private savingUserId: string | null = null;
 
-  private async saveSession(
-    user: User,
-    options?: { adoptGuestData?: boolean },
-  ): Promise<void> {
+  private async saveSession(user: User): Promise<void> {
     if (this.saveSessionPromise && this.savingUserId === user.uid) {
       return this.saveSessionPromise;
     }
@@ -221,59 +296,58 @@ export class AuthService {
     this.savingUserId = user.uid;
     this.saveSessionPromise = (async () => {
       try {
-        const previousSession = await this.getStoredSession();
-        const lastUserId = await AsyncStorage.getItem(AuthService.LAST_USER_KEY);
-        const hasPendingGuestData =
-          (await AsyncStorage.getItem(AuthService.GUEST_DATA_PENDING_KEY)) === "true" ||
-          Boolean(previousSession?.user.isGuest || previousSession?.user.uid === "guest") ||
-          lastUserId === "guest";
         const isGuestUser = Boolean(user.isGuest || user.uid === "guest");
-        const switchingUsers = !lastUserId || lastUserId !== user.uid;
-        const adoptGuestData = Boolean(
-          options?.adoptGuestData || this.pendingGuestAdoption,
-        );
-        // Preserve only for guest->guest identity upgrades or explicit
-        // signUp adoption; any other account switch wipes local data.
-        const preserveGuestData =
-          switchingUsers &&
-          hasPendingGuestData &&
-          (isGuestUser || adoptGuestData);
+        const nextOwnerUid = isGuestUser ? "guest" : user.uid;
+        const lastUserId = await AsyncStorage.getItem(AuthService.LAST_USER_KEY);
+        const dbManager = DatabaseManager.getInstance();
+        const existingLocalOwnerUid = dbManager.isReady()
+          ? await dbManager.getLocalOwnerUid()
+          : null;
+
+        const switchingUsers =
+          (Boolean(lastUserId) && lastUserId !== nextOwnerUid) ||
+          (Boolean(existingLocalOwnerUid) && existingLocalOwnerUid !== nextOwnerUid) ||
+          (!lastUserId && Boolean(existingLocalOwnerUid) && existingLocalOwnerUid !== nextOwnerUid);
+
+        // Always wipe local DB & user-scoped caches when switching accounts (including guest -> real).
+        // Guest mode is local-only and never silently carries over or uploads into a cloud account.
+        if (switchingUsers) {
+          await this.performDurableLocalWipe(`account_switch:${lastUserId || existingLocalOwnerUid || "unknown"}->${nextOwnerUid}`);
+        } else {
+          // Ensure pending wipe from an earlier failed sign-out is completed before activating a session.
+          await this.completePendingAuthWipeIfNeeded();
+        }
+
+        // Stamp SQLite owner_uid immediately so sync & startup always know which account owns the DB.
+        try {
+          await dbManager.ensureInitialized();
+          await dbManager.setLocalOwnerUid(nextOwnerUid);
+        } catch (stampErr) {
+          console.warn("Could not stamp local DB owner_uid:", stampErr);
+        }
 
         const now = Date.now();
         const sessionData: SessionData = {
-          user,
+          user: isGuestUser
+            ? {
+                ...user,
+                uid: "guest",
+                isGuest: true,
+              }
+            : user,
           lastActivity: now,
-          expiresAt: now + AuthService.SESSION_DURATION, // Always reset to 30 days from now for rolling renewal
+          expiresAt: now + AuthService.SESSION_DURATION, // Rolling 30-day renewal
         };
         await AsyncStorage.setItem(
           AuthService.SESSION_KEY,
           JSON.stringify(sessionData),
         );
 
-        if (isGuestUser) {
-          await AsyncStorage.setItem(AuthService.GUEST_DATA_PENDING_KEY, "true");
-        } else if (hasPendingGuestData) {
-          await AsyncStorage.removeItem(AuthService.GUEST_DATA_PENDING_KEY);
-        }
-
-        // Preserve local guest data when it is intentionally adopted by a registered account.
-        // Other account switches still reset the local database to prevent data leakage.
-        if (switchingUsers && !preserveGuestData) {
-          try {
-            await this.stopBackgroundSync();
-            await this.wipeUserScopedLocalState();
-            const dbManager = DatabaseManager.getInstance();
-            await dbManager.ensureInitialized();
-            await dbManager.resetDatabase();
-          } catch (dbError) {
-            console.error("❌ Failed to reset database on user switch:", dbError);
-          }
-        }
-
         // Update last user ID
-        await AsyncStorage.setItem(AuthService.LAST_USER_KEY, user.uid);
+        await AsyncStorage.setItem(AuthService.LAST_USER_KEY, nextOwnerUid);
       } catch (error) {
         console.error("Failed to save session:", error);
+        throw error;
       } finally {
         this.saveSessionPromise = null;
         this.savingUserId = null;
@@ -310,7 +384,7 @@ export class AuthService {
       if (sessionData) {
         const now = Date.now();
         sessionData.lastActivity = now;
-        sessionData.expiresAt = now + AuthService.SESSION_DURATION; // Reset expiration for rolling renewal
+        sessionData.expiresAt = now + AuthService.SESSION_DURATION;
         await AsyncStorage.setItem(
           AuthService.SESSION_KEY,
           JSON.stringify(sessionData),
@@ -329,152 +403,110 @@ export class AuthService {
     }
   }
 
-  // Sign up with email and password
+  // Sign up with email and password (serialized; never adopts guest data silently)
   public async signUp(
     email: string,
     password: string,
     displayName?: string,
   ): Promise<User> {
-    this.pendingGuestAdoption = true;
-    try {
-      const auth = this.getAuth();
-      const currentUser = auth.currentUser;
-      const linkingGuest = Boolean(currentUser?.isAnonymous);
-      const userCredential = currentUser?.isAnonymous
-        ? await linkWithCredential(
-            currentUser,
-            EmailAuthProvider.credential(email, password),
-          )
-        : await createUserWithEmailAndPassword(auth, email, password);
-
-      // Update profile with display name if provided
-      if (displayName) {
-        await updateProfile(userCredential.user, { displayName });
-      }
-
-      const user = this.mapFirebaseUser(userCredential.user);
-      if (!user) {
-        throw new Error("Failed to create user");
-      }
-
-      // Create user document in Firestore
+    return this.runSerializedAuthTransition(async () => {
       try {
-        const db = getFirestoreInstance();
-        await setDoc(doc(db, "users", user.uid), {
-          email: user.email,
-          displayName: user.displayName || displayName || "",
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          role: "user", // Default role
-          settings: {
-            currency: "USD",
-            theme: "dark",
-            language: "en",
-          },
-        });
-      } catch (firestoreError) {
-        console.error("❌ Failed to create user document:", firestoreError);
-        // We don't throw here to ensure the auth account is still returned,
-        // but this should be handled (maybe by a cloud function or subsequent sync)
+        await this.completePendingAuthWipeIfNeeded();
+        const auth = this.getAuth();
+        if (auth.currentUser?.isAnonymous) {
+          await signOut(auth).catch(() => {});
+        }
+
+        const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+
+        if (displayName) {
+          await updateProfile(userCredential.user, { displayName });
+        }
+
+        const user = this.mapFirebaseUser(userCredential.user);
+        if (!user) {
+          throw new Error("Failed to create user");
+        }
+
+        // Create user document in Firestore
+        try {
+          const db = getFirestoreInstance();
+          await setDoc(doc(db, "users", user.uid), {
+            email: user.email,
+            displayName: user.displayName || displayName || "",
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            role: "user",
+            settings: {
+              currency: "USD",
+              theme: "dark",
+              language: "en",
+            },
+          });
+        } catch (firestoreError) {
+          console.error("❌ Failed to create user document:", firestoreError);
+        }
+
+        await this.saveSession(user);
+        return user;
+      } catch (error) {
+        console.error("Sign up error:", error);
+        throw this.handleAuthError(error as AuthError);
       }
-
-      // Save session to AsyncStorage (explicit signUp adopts guest data)
-      await this.saveSession(user, { adoptGuestData: true });
-
-      // Defaults for first-time registration are managed by UserOnboardingService.
-
-      return user;
-    } catch (error) {
-      console.error("Sign up error:", error);
-      throw this.handleAuthError(error as AuthError);
-    } finally {
-      this.pendingGuestAdoption = false;
-    }
+    });
   }
 
-  // Sign in with email and password
+  // Sign in with email and password (serialized behind any in-flight sign-out wipe)
   public async signIn(email: string, password: string): Promise<User> {
-    try {
-      const userCredential = await signInWithEmailAndPassword(
-        this.getAuth(),
-        email,
-        password,
-      );
-      const user = this.mapFirebaseUser(userCredential.user);
+    return this.runSerializedAuthTransition(async () => {
+      try {
+        await this.completePendingAuthWipeIfNeeded();
+        const auth = this.getAuth();
+        if (auth.currentUser?.isAnonymous) {
+          await signOut(auth).catch(() => {});
+        }
 
-      if (!user) {
-        throw new Error("Failed to sign in");
+        const userCredential = await signInWithEmailAndPassword(
+          auth,
+          email,
+          password,
+        );
+        const user = this.mapFirebaseUser(userCredential.user);
+
+        if (!user) {
+          throw new Error("Failed to sign in");
+        }
+
+        await this.saveSession(user);
+        return user;
+      } catch (error) {
+        console.error("Sign in error:", error);
+        throw this.handleAuthError(error as AuthError);
       }
-
-      // Save session to AsyncStorage (implements rolling 30-day renewal)
-      await this.saveSession(user);
-
-      return user;
-    } catch (error) {
-      console.error("Sign in error:", error);
-      throw this.handleAuthError(error as AuthError);
-    }
+    });
   }
 
-  // Sign in as Guest (local SQLite only; anonymous Firebase auth enables hosted AI)
+  // Sign in as Guest (strictly local SQLite only; no anonymous Firebase session, no AI, no cloud sync)
   public async signInAsGuest(): Promise<User> {
-    const auth = this.getAuth();
-    let guestUser: User;
-    try {
-      let firebaseUser = auth.currentUser;
-      if (firebaseUser && !firebaseUser.isAnonymous) {
-        await signOut(auth);
-        firebaseUser = null;
+    return this.runSerializedAuthTransition(async () => {
+      await this.completePendingAuthWipeIfNeeded();
+      const auth = this.getAuth();
+      if (auth.currentUser) {
+        await signOut(auth).catch(() => {});
       }
 
-      if (!firebaseUser) {
-        firebaseUser = (await signInAnonymously(auth)).user;
-      }
-
-      guestUser = this.mapFirebaseUser(firebaseUser)!;
-    } catch (error) {
-      console.warn(
-        "Anonymous Firebase auth is unavailable; continuing in local-only guest mode:",
-        error,
-      );
-      guestUser = {
+      const guestUser: User = {
         uid: "guest",
         email: null,
         displayName: "Guest User",
         emailVerified: false,
         isGuest: true,
       };
-    }
 
-    await AsyncStorage.removeItem("financy_user_profile_v1");
-    await this.saveSession(guestUser);
-    return guestUser;
-  }
-
-  /**
-   * Creates a Firebase anonymous identity for existing local guest sessions so
-   * hosted services can authenticate requests without enabling cloud sync.
-   */
-  public async ensureGuestFirebaseAuth(): Promise<FirebaseUser | null> {
-    const auth = this.getAuth();
-    if (auth.currentUser) {
-      return auth.currentUser.isAnonymous ? auth.currentUser : null;
-    }
-
-    const storedUser = await this.getStoredUser();
-    if (!storedUser || (!storedUser.isGuest && storedUser.uid !== "guest")) {
-      return null;
-    }
-
-    try {
-      const credential = await signInAnonymously(auth);
-      const guestUser = this.mapFirebaseUser(credential.user);
-      if (guestUser) await this.saveSession(guestUser);
-      return credential.user;
-    } catch (error) {
-      console.warn("Could not authenticate guest for hosted AI:", error);
-      return null;
-    }
+      await AsyncStorage.removeItem("financy_user_profile_v1").catch(() => {});
+      await this.saveSession(guestUser);
+      return guestUser;
+    });
   }
 
   // Update user display name in Firebase Auth, Firestore, and local session
@@ -482,7 +514,7 @@ export class AuthService {
     const cleanName = displayName.trim();
     const firebaseUser: FirebaseUser | null = this.getAuth().currentUser;
 
-    if (firebaseUser) {
+    if (firebaseUser && !firebaseUser.isAnonymous) {
       await updateProfile(firebaseUser, { displayName: cleanName });
 
       try {
@@ -525,16 +557,56 @@ export class AuthService {
 
   // Check if current session is Guest Mode
   public async isGuestAsync(): Promise<boolean> {
+    const storedUser = await this.getStoredUser();
+    if (storedUser) {
+      return Boolean(storedUser.isGuest || storedUser.uid === "guest");
+    }
     const firebaseUser = this.getAuth().currentUser;
     if (firebaseUser) {
       return firebaseUser.isAnonymous;
     }
-    const storedUser = await this.getStoredUser();
-    return Boolean(storedUser?.isGuest || storedUser?.uid === "guest");
+    return false;
   }
 
-  // Check if Firebase Cloud Sync is allowed (requires real authenticated non-guest account)
+  /**
+   * Detects conflicting auth states (such as Firebase still signed in anonymously
+   * while a real stored account is active, or two different non-guest UIDs) so sync
+   * surfaces an explicit actionable error instead of silently doing zero sync.
+   */
+  public async getCloudSyncMismatchError(): Promise<string | null> {
+    if (this.transitionInProgress || this.signingOut) {
+      return null;
+    }
+    const firebaseUser = this.getAuth().currentUser;
+    const storedUser = await this.getStoredUser();
+    const storedIsReal = Boolean(
+      storedUser && !storedUser.isGuest && storedUser.uid && storedUser.uid !== "guest",
+    );
+
+    if (firebaseUser?.isAnonymous && storedIsReal) {
+      return "Session mismatch: Firebase is still signed in anonymously while your account session is active. Please sign in again to sync.";
+    }
+    if (
+      firebaseUser &&
+      !firebaseUser.isAnonymous &&
+      storedIsReal &&
+      storedUser &&
+      firebaseUser.uid !== storedUser.uid
+    ) {
+      return "Account session mismatch detected. Please sign in again to sync.";
+    }
+    return null;
+  }
+
+  // Check if Firebase Cloud Sync is allowed (requires real authenticated non-guest account and no active transition)
   public async isCloudSyncAllowedAsync(): Promise<boolean> {
+    if (this.transitionInProgress || this.signingOut) {
+      return false;
+    }
+    const mismatch = await this.getCloudSyncMismatchError();
+    if (mismatch) {
+      return false;
+    }
     const firebaseUser = this.getAuth().currentUser;
     if (firebaseUser) {
       return !firebaseUser.isAnonymous;
@@ -546,50 +618,43 @@ export class AuthService {
     return true;
   }
 
-  // Sign out
+  // Sign out (serialized; persists pending-wipe recovery marker and surfaces any wipe failure)
   public async signOut(): Promise<void> {
-    this.signingOut = true;
-    try {
-      // 1. Stop the outgoing user's background work before anything else
-      await this.stopBackgroundSync();
-
-      // 2. Drop the persisted session & guest markers FIRST so Firebase's auth listener
-      //    cannot resurrect the old user and guest leftovers cannot bleed into the next account.
-      await this.clearStoredSession();
-      await AsyncStorage.multiRemove([
-        AuthService.LAST_USER_KEY,
-        AuthService.GUEST_DATA_PENDING_KEY,
-      ]).catch(() => {});
-
-      // 3. Sign out of Firebase
+    return this.runSerializedAuthTransition(async () => {
+      this.signingOut = true;
       try {
-        if (this.getAuth().currentUser) {
-          await signOut(this.getAuth());
+        // 1. Stop the outgoing user's background work before anything else
+        await this.stopBackgroundSync();
+
+        // 2. Drop persisted session & last-user marker FIRST so Firebase's auth listener
+        //    cannot resurrect the old user.
+        await this.clearStoredSession();
+        await AsyncStorage.removeItem(AuthService.LAST_USER_KEY).catch(() => {});
+
+        // 3. Sign out of Firebase
+        try {
+          if (this.getAuth().currentUser) {
+            await signOut(this.getAuth());
+          }
+        } catch (fbErr) {
+          console.warn("Firebase signOut failed (continuing local wipe):", fbErr);
         }
-      } catch (fbErr) {
-        console.warn("Firebase signOut failed (continuing local wipe):", fbErr);
-      }
 
-      // 4. ALWAYS reset local SQLite on explicit sign-out (including guest sessions)
-      //    so zero financial data survives into the next account.
-      //    (In-place guest adoption happens via signUp()/linkWithCredential without signing out.)
-      try {
-        const dbManager = DatabaseManager.getInstance();
-        await dbManager.ensureInitialized();
-        await dbManager.resetDatabase();
-      } catch (dbResetErr) {
-        console.warn("Failed to reset local database on sign out:", dbResetErr);
+        // 4. Durable local wipe: resets SQLite + clears all sync metadata & user caches.
+        //    If any step fails, AUTH_PENDING_WIPE_KEY stays persisted for next launch retry
+        //    and the error is surfaced to the caller instead of silently swallowed.
+        await this.performDurableLocalWipe("sign_out");
+      } catch (error: any) {
+        console.error("Sign out error:", error);
+        throw new Error(
+          error?.message
+            ? `Failed to finish signing out cleanly: ${error.message}`
+            : "Failed to sign out cleanly. Local cleanup will retry on next launch.",
+        );
+      } finally {
+        this.signingOut = false;
       }
-
-      // 5. Wipe all user-scoped AsyncStorage caches (analysis cache, OCR owner/quota cache,
-      //    SMS config & sms_tx_* remnants, AI keys/chats/memories, nudges, preferences).
-      await this.wipeUserScopedLocalState();
-    } catch (error) {
-      console.error("Sign out error:", error);
-      throw new Error("Failed to sign out");
-    } finally {
-      this.signingOut = false;
-    }
+    });
   }
 
   // Send password reset email
@@ -607,25 +672,46 @@ export class AuthService {
     return this.mapFirebaseUser(this.getAuth().currentUser);
   }
 
-  // Listen to auth state changes
+  // Listen to auth state changes (ignores callbacks during transitions or stale generations)
   public onAuthStateChanged(callback: (user: User | null) => void): () => void {
     return onAuthStateChanged(this.getAuth(), async (firebaseUser) => {
+      if (this.transitionInProgress || this.signingOut) {
+        return;
+      }
+      const capturedGeneration = this.authGeneration;
       const user = this.mapFirebaseUser(firebaseUser);
+
       if (user) {
-        // Ensure session save and any required database reset complete BEFORE notifying UI listeners
-        await this.saveSession(user);
+        // Ignore stray anonymous Firebase user if stored session is already a real account
+        // (mismatch will be surfaced explicitly by sync instead of overwriting the real session).
+        if (user.isGuest) {
+          const stored = await this.getStoredUser();
+          if (capturedGeneration !== this.authGeneration || this.transitionInProgress || this.signingOut) {
+            return;
+          }
+          if (stored && !stored.isGuest && stored.uid !== "guest") {
+            callback(stored);
+            return;
+          }
+        }
+
+        try {
+          await this.saveSession(user);
+        } catch (err) {
+          console.error("Failed to save session in onAuthStateChanged:", err);
+        }
+        if (capturedGeneration !== this.authGeneration || this.transitionInProgress || this.signingOut) {
+          return;
+        }
         callback(user);
         return;
       }
 
-      // Signing out: report "no user" immediately, never the stored one
-      if (this.signingOut) {
-        callback(null);
+      // Preserve active stored session (authenticated user or Guest Mode) when Firebase has not yet hydrated
+      const storedUser = await this.getStoredUser();
+      if (capturedGeneration !== this.authGeneration || this.transitionInProgress || this.signingOut) {
         return;
       }
-
-      // Preserve active stored session (authenticated user or Guest Mode) when Firebase has not yet hydrated or has no user
-      const storedUser = await this.getStoredUser();
       if (storedUser) {
         callback(storedUser);
         return;
@@ -637,25 +723,18 @@ export class AuthService {
 
   // Check if user is authenticated (Firebase or stored session)
   public isAuthenticated(): boolean {
-    // First check Firebase auth
     if (this.getAuth().currentUser !== null) {
       return true;
     }
-    // If no Firebase user, this method can't check async storage synchronously
-    // Use isAuthenticatedAsync for full check
     return false;
   }
 
   // Async version that checks both Firebase and stored session
   public async isAuthenticatedAsync(): Promise<boolean> {
-    // Check Firebase auth first
     if (this.getAuth().currentUser !== null) {
       return true;
     }
-
-    // Check stored session
-    const hasSession = await this.hasValidSession();
-    return hasSession;
+    return await this.hasValidSession();
   }
 
   // Get user ID (throws if not authenticated)
@@ -667,8 +746,6 @@ export class AuthService {
       }
       return user.uid;
     }
-
-    // Fallback: throw error with guidance to use async version
     throw new Error(
       "User not authenticated via Firebase. Use requireUserIdAsync() to check stored session.",
     );
@@ -676,7 +753,11 @@ export class AuthService {
 
   // Async version that checks both Firebase and stored session
   public async requireUserIdAsync(): Promise<string> {
-    // Check Firebase auth first
+    const mismatch = await this.getCloudSyncMismatchError();
+    if (mismatch) {
+      throw new Error(mismatch);
+    }
+
     const firebaseUser = this.getAuth().currentUser;
     if (firebaseUser) {
       if (firebaseUser.isAnonymous) {
@@ -685,7 +766,6 @@ export class AuthService {
       return firebaseUser.uid;
     }
 
-    // Check stored session
     const storedUser = await this.getStoredUser();
     if (storedUser) {
       if (storedUser.isGuest || storedUser.uid === "guest") {
@@ -697,18 +777,15 @@ export class AuthService {
     throw new Error("User not authenticated");
   }
 
-  // Check for stored session and restore if valid
+  // Check for stored session and restore if valid (completes any pending wipe from a failed sign-out first)
   public async tryRestoreSession(): Promise<User | null> {
     try {
+      await this.completePendingAuthWipeIfNeeded();
+
       const sessionData = await this.getStoredSession();
       if (sessionData) {
-        // Update activity timestamp to extend session
         await this.updateSessionActivity();
-
-        // Try to restore Firebase auth state if possible
-        // This helps with sync operations that expect Firebase auth
         await this.ensureFirebaseAuthState(sessionData.user);
-
         return sessionData.user;
       }
       return null;
@@ -721,44 +798,44 @@ export class AuthService {
   // Ensure Firebase auth state matches stored session (if possible)
   private async ensureFirebaseAuthState(storedUser: User): Promise<void> {
     try {
-      // Check if Firebase user matches stored user
       const firebaseUser = this.getAuth().currentUser;
       if (!firebaseUser || firebaseUser.uid !== storedUser.uid) {
-        // We don't force re-authentication here, just log the difference
-        // The sync service will work with stored session until Firebase auth catches up
+        // Logged/checked explicitly by getCloudSyncMismatchError() during sync.
       }
     } catch (error) {
       console.warn("Could not verify Firebase auth state:", error);
     }
   }
 
-  // Update session activity (call this on app usage)
   public async updateActivity(): Promise<void> {
     await this.updateSessionActivity();
   }
 
-  // Check if there's a valid stored session
   public async hasValidSession(): Promise<boolean> {
     const sessionData = await this.getStoredSession();
     return sessionData !== null;
   }
 
-  // Get stored user without Firebase auth check
   public async getStoredUser(): Promise<User | null> {
     const sessionData = await this.getStoredSession();
     return sessionData?.user || null;
   }
 
-  // Get current authenticated user (checks both Firebase and stored session)
   public async getCurrentAuthenticatedUser(): Promise<User | null> {
-    // First check Firebase auth
+    const storedUser = await this.getStoredUser();
     const firebaseUser = this.getCurrentUser();
+    // Never let a stray anonymous Firebase user mask an active stored real account
+    if (
+      firebaseUser?.isGuest &&
+      storedUser &&
+      !storedUser.isGuest &&
+      storedUser.uid !== "guest"
+    ) {
+      return storedUser;
+    }
     if (firebaseUser) {
       return firebaseUser;
     }
-
-    // Fallback to stored session
-    const storedUser = await this.getStoredUser();
     return storedUser;
   }
 

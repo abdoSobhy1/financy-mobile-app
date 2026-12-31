@@ -12,8 +12,7 @@ import type {
   WalletAccount,
 } from "../../../shared/types";
 import { getActiveCurrency } from "../../../shared/utils";
-import { hasCustomAIApiKey } from "../../../infrastructure/ai/aiConfigService";
-import { useIsOwner } from "../../auth/hooks/useIsOwner";
+import { useAiAccess } from "./useAiAccess";
 import { walletService } from "../../wallets/services/walletService";
 import { isSecretWallet } from "../../wallets/model/walletVisibility";
 import {
@@ -69,8 +68,7 @@ export function useAiAnalysis({
   startDate,
   endDate,
 }: UseAiAnalysisOptions) {
-  const isOwner = useIsOwner();
-  const [hasCustomKey, setHasCustomKey] = useState(false);
+  const { canUseAi: isAvailable } = useAiAccess();
 
   const dataVersion = useSelector((state: RootState) => state.transactions?.dataVersion ?? 0);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -115,12 +113,6 @@ export function useAiAnalysis({
       })
       .catch(() => {});
 
-    hasCustomAIApiKey()
-      .then((custom) => {
-        if (active) setHasCustomKey(custom);
-      })
-      .catch(() => {});
-
     getAiAnalysisPreferences()
       .then((prefs) => {
         if (active) {
@@ -137,8 +129,6 @@ export function useAiAnalysis({
       active = false;
     };
   }, []);
-
-  const isAvailable = isOwner || hasCustomKey;
 
   const hasSecretWallets = useMemo(
     () => wallets.some((w) => !w.deleted && !w.archived && isSecretWallet(w)),
@@ -226,7 +216,7 @@ export function useAiAnalysis({
   }, [language]);
 
   const generate = useCallback(async () => {
-    if (isGenerating) return;
+    if (isGenerating || !isAvailable) return;
     const mySeq = ++requestSeqRef.current;
     const myScopeKey = scopeKey;
     setIsGenerating(true);

@@ -1,8 +1,8 @@
 import * as SQLite from "expo-sqlite";
 import { DATABASE } from "../../shared/constants";
-import { invalidateCloudRestore } from "../sync/cloudRestoreState";
+import { clearAllSyncMetadata, invalidateCloudRestore } from "../sync/cloudRestoreState";
 
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
 
 export interface SqliteLikeDatabase {
   execAsync(source: string): Promise<void>;
@@ -160,7 +160,13 @@ const BASE_SCHEMA_DDL = `
     created_at INTEGER NOT NULL,
     is_processed INTEGER DEFAULT 0 CHECK (is_processed IN (0, 1)),
     retry_count INTEGER DEFAULT 0,
-    error_message TEXT
+    error_message TEXT,
+    owner_uid TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS app_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT
   );
 `;
 
@@ -283,6 +289,7 @@ const REQUIRED_TABLES = [
   "debt_payments",
   "wallets",
   "sync_log",
+  "app_meta",
   "merchant_rules",
   "sender_rules",
   "capture_patterns",
@@ -366,6 +373,9 @@ const REQUIRED_COLUMNS: Record<string, Array<{ name: string; definition: string 
   sender_rules: [
     { name: "evidence_count", definition: "INTEGER NOT NULL DEFAULT 0" },
     { name: "source", definition: "TEXT NOT NULL DEFAULT 'learned'" },
+  ],
+  sync_log: [
+    { name: "owner_uid", definition: "TEXT" },
   ],
 };
 
@@ -565,6 +575,25 @@ export async function runDatabaseMigrations(database: SqliteLikeDatabase): Promi
     }
   }
 
+  if (version < 5) {
+    await database.execAsync("BEGIN IMMEDIATE;");
+    try {
+      await database.execAsync(`
+        CREATE TABLE IF NOT EXISTS app_meta (
+          key TEXT PRIMARY KEY,
+          value TEXT
+        );
+      `);
+      await repairMissingColumns(database);
+      await database.execAsync("PRAGMA user_version = 5;");
+      await database.execAsync("COMMIT;");
+      version = 5;
+    } catch (error) {
+      await database.execAsync("ROLLBACK;").catch(() => {});
+      throw error;
+    }
+  }
+
   return {
     fromVersion: currentVersion,
     toVersion: version,
@@ -684,9 +713,34 @@ export class DatabaseManager {
     }
   }
 
-  public async resetDatabase(): Promise<void> {
+  public async getLocalOwnerUid(): Promise<string | null> {
+    try {
+      if (!this.db) return null;
+      const row = await this.db.getFirstAsync<{ value: string | null }>(
+        "SELECT value FROM app_meta WHERE key = 'owner_uid' LIMIT 1",
+      );
+      return row?.value ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  public async setLocalOwnerUid(ownerUid: string | null): Promise<void> {
     if (!this.db) return;
-    await invalidateCloudRestore();
+    if (!ownerUid) {
+      await this.db.runAsync("DELETE FROM app_meta WHERE key = 'owner_uid'");
+      return;
+    }
+    await this.db.runAsync(
+      "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('owner_uid', ?)",
+      [ownerUid],
+    );
+  }
+
+  public async resetDatabase(): Promise<void> {
+    // Always invalidate local cloud owner & sync markers even when SQLite handle is not open yet.
+    await clearAllSyncMetadata();
+    if (!this.db) return;
 
     // Atomic DROP + recreate + index + seed inside a single SQLite transaction so an
     // interrupted reset can NEVER leave a half-dropped schema.
@@ -701,6 +755,7 @@ export class DatabaseManager {
         DROP TABLE IF EXISTS categories;
         DROP TABLE IF EXISTS settings;
         DROP TABLE IF EXISTS sync_log;
+        DROP TABLE IF EXISTS app_meta;
         DROP TABLE IF EXISTS sms_settings;
         DROP TABLE IF EXISTS merchant_rules;
         DROP TABLE IF EXISTS sender_rules;

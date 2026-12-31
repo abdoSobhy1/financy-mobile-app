@@ -6,7 +6,13 @@ import NetInfo from "@react-native-community/netinfo";
 import { addDeviceTracking } from "../device/deviceTracking";
 import NotificationService from "../notifications/notificationService";
 import { normalizeSyncTimestamp } from "../../shared/utils/syncTimestamp";
-import { hasRestoredCloudData, markCloudDataRestored, invalidateCloudRestore } from "./cloudRestoreState";
+import {
+  hasRestoredCloudData,
+  markCloudDataRestored,
+  invalidateCloudRestore,
+  clearAllSyncMetadata,
+  hasFutureSyncMarkers,
+} from "./cloudRestoreState";
 import { applyRestoreBatches, RestoreWrite, RestoreWriter } from "./restoreBatches";
 import { SmsSettingsRepository, validateSmsPreferences } from "../../features/sms/services/smsSettingsRepository";
 import { cleanDebtData } from "../../shared/utils/validation";
@@ -29,6 +35,7 @@ export interface SyncLogEntry {
   is_processed: boolean;
   retry_count: number;
   error_message?: string;
+  owner_uid?: string | null;
 }
 
 class OfflineFirstSync {
@@ -54,6 +61,93 @@ class OfflineFirstSync {
     sms_settings: COLLECTIONS.SMS_SETTINGS,
   };
 
+  private async resolveSyncLogOwnerUid(): Promise<string> {
+    try {
+      const localOwner = await this.db.getLocalOwnerUid?.();
+      if (localOwner) return localOwner;
+    } catch {}
+    try {
+      const user = await authService.getCurrentAuthenticatedUser?.();
+      if (user) {
+        return user.isGuest || user.uid === "guest" ? "guest" : user.uid;
+      }
+    } catch {}
+    return "guest";
+  }
+
+  /**
+   * Reconciles local SQLite ownership (`app_meta.owner_uid`), `sync_log` outbox rows,
+   * and sync metadata markers against `userId`.
+   * - If `owner_uid` mismatches `userId` (e.g. leftover guest data) or future-dated sync
+   *   markers exist, invalidates owner flag + all sync markers + last-sync + verified flags,
+   *   drops foreign/guest outbox rows (and resets DB on foreign owner), and forces a full
+   *   cloud restore before any upload can run.
+   */
+  public async reconcileLocalOwnerForUser(userId: string): Promise<{
+    needsFullRestore: boolean;
+    ownerMismatch: boolean;
+    clearedFutureMarkers: boolean;
+  }> {
+    await this.db.ensureInitialized();
+    const database = this.db.getDatabase();
+    const localOwnerUid = (await this.db.getLocalOwnerUid?.()) ?? null;
+    const ownerMismatch = Boolean(localOwnerUid && localOwnerUid !== userId);
+    const futureMarkers = await hasFutureSyncMarkers();
+
+    if (ownerMismatch) {
+      await clearAllSyncMetadata();
+      if (typeof this.db.resetDatabase === "function") {
+        await this.db.resetDatabase();
+      } else {
+        await database
+          .runAsync(`DELETE FROM sync_log WHERE owner_uid IS NOT NULL AND owner_uid != ?`, [
+            userId,
+          ])
+          .catch(() => {});
+      }
+      await this.db.setLocalOwnerUid?.(userId);
+      return {
+        needsFullRestore: true,
+        ownerMismatch: true,
+        clearedFutureMarkers: futureMarkers,
+      };
+    }
+
+    // Even if app_meta.owner_uid was not stamped yet (e.g. upgraded DB), never allow
+    // guest or foreign sync_log rows to upload to this userId. Check first so clean
+    // accounts incur zero SQLite writes during restore.
+    const foreignRow = await database
+      .getFirstAsync<{ count: number }>(
+        `SELECT COUNT(*) as count FROM sync_log WHERE owner_uid IS NOT NULL AND owner_uid != ?`,
+        [userId],
+      )
+      .catch(() => null);
+    if (foreignRow && Number(foreignRow.count) > 0) {
+      await database
+        .runAsync(
+          `DELETE FROM sync_log WHERE owner_uid IS NOT NULL AND owner_uid != ?`,
+          [userId],
+        )
+        .catch(() => {});
+    }
+
+    if (futureMarkers) {
+      await clearAllSyncMetadata();
+      return {
+        needsFullRestore: true,
+        ownerMismatch: false,
+        clearedFutureMarkers: true,
+      };
+    }
+
+    const restored = await hasRestoredCloudData(userId);
+    return {
+      needsFullRestore: !restored,
+      ownerMismatch: false,
+      clearedFutureMarkers: false,
+    };
+  }
+
   /**
    * Writes a sync_log outbox entry and marks the entity row pending using the caller's
    * active SQLite transaction (so entity mutation + outbox write commit/rollback atomically).
@@ -67,15 +161,17 @@ class OfflineFirstSync {
     data: any,
   ): Promise<void> {
     const enhancedData = await addDeviceTracking(data);
+    const ownerUid = await this.resolveSyncLogOwnerUid();
     await database.runAsync(
-      `INSERT INTO sync_log (table_name, record_id, operation, payload, created_at, is_processed, retry_count)
-       VALUES (?, ?, ?, ?, ?, 0, 0)`,
+      `INSERT INTO sync_log (table_name, record_id, operation, payload, created_at, is_processed, retry_count, owner_uid)
+       VALUES (?, ?, ?, ?, ?, 0, 0, ?)`,
       [
         tableName,
         recordId,
         operation,
         JSON.stringify(enhancedData),
         Date.now(),
+        ownerUid,
       ],
     );
 
@@ -122,6 +218,7 @@ class OfflineFirstSync {
 
       // Add device tracking to prevent sync loops
       const enhancedData = await addDeviceTracking(data);
+      const ownerUid = await this.resolveSyncLogOwnerUid();
 
       const logEntry = {
         table_name: tableName,
@@ -131,6 +228,7 @@ class OfflineFirstSync {
         created_at: Date.now(),
         is_processed: 0,
         retry_count: 0,
+        owner_uid: ownerUid,
       };
 
       // Outbox insert + pending flag commit together: previously a failure
@@ -139,8 +237,8 @@ class OfflineFirstSync {
       await database.execAsync("BEGIN IMMEDIATE;");
       try {
         await database.runAsync(
-          `INSERT INTO sync_log (table_name, record_id, operation, payload, created_at, is_processed, retry_count)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO sync_log (table_name, record_id, operation, payload, created_at, is_processed, retry_count, owner_uid)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             logEntry.table_name,
             logEntry.record_id,
@@ -149,6 +247,7 @@ class OfflineFirstSync {
             logEntry.created_at,
             logEntry.is_processed,
             logEntry.retry_count,
+            logEntry.owner_uid,
           ],
         );
         // Rows inserted by repositories inherit the column default, which is 'synced' on
@@ -182,7 +281,7 @@ class OfflineFirstSync {
    * Attempt to sync all pending operations - runs in background
    */
   private attemptSync = async (): Promise<void> => {
-    if (this.isProcessing) {
+    if (this.isProcessing || authService.isAuthTransitionInProgress?.()) {
       return;
     }
 
@@ -209,10 +308,19 @@ class OfflineFirstSync {
    * Process all unsynced operations from the log
    */
   private async processUnSyncedOperations(afterRestore = false): Promise<void> {
+    if (authService.isAuthTransitionInProgress?.()) {
+      return;
+    }
+    const mismatchErr = await authService.getCloudSyncMismatchError?.();
+    if (mismatchErr) {
+      throw new Error(mismatchErr);
+    }
+
+    const userId = await authService.requireUserIdAsync();
     if (!afterRestore) {
       if (this.fullSyncPromise) return;
-      const userId = await authService.requireUserIdAsync();
-      if (!(await hasRestoredCloudData(userId))) {
+      const reconciliation = await this.reconcileLocalOwnerForUser(userId);
+      if (reconciliation.needsFullRestore || !(await hasRestoredCloudData(userId))) {
         await this.syncWithFirebase();
         return;
       }
@@ -236,7 +344,7 @@ class OfflineFirstSync {
       const result = (await database.getAllAsync(sql)) as SyncLogEntry[];
 
       for (const logEntry of result) {
-        await this.processSingleOperation(logEntry);
+        await this.processSingleOperation(logEntry, userId);
       }
 
       // If we hit the 50-row batch limit, continue processing remaining queued operations
@@ -251,7 +359,7 @@ class OfflineFirstSync {
           if (nextBatch.length === 0) break;
           for (const logEntry of nextBatch) {
             if (logEntry.log_id !== undefined) attemptedLogIds.add(logEntry.log_id);
-            await this.processSingleOperation(logEntry);
+            await this.processSingleOperation(logEntry, userId);
           }
           if (nextBatch.length < 50) break;
         }
@@ -268,8 +376,26 @@ class OfflineFirstSync {
   /**
    * Process a single sync operation
    */
-  private async processSingleOperation(logEntry: SyncLogEntry): Promise<void> {
+  private async processSingleOperation(
+    logEntry: SyncLogEntry,
+    expectedUserId?: string,
+  ): Promise<void> {
     try {
+      // Never upload guest or foreign-account outbox rows to a different UID.
+      if (
+        logEntry.owner_uid &&
+        (logEntry.owner_uid === "guest" ||
+          (expectedUserId && logEntry.owner_uid !== expectedUserId))
+      ) {
+        console.warn(
+          `[Sync] Blocking cross-account outbox upload (${logEntry.table_name}:${logEntry.record_id}, owner=${logEntry.owner_uid}, active=${expectedUserId || "unknown"})`,
+        );
+        if (logEntry.log_id !== undefined) {
+          await this.markOperationAsProcessed(logEntry.log_id);
+        }
+        return;
+      }
+
       let data = JSON.parse(logEntry.payload);
       const collectionName = this.TABLE_TO_COLLECTION[logEntry.table_name];
 
@@ -541,11 +667,20 @@ class OfflineFirstSync {
    */
   private async initializeFirebaseListeners(): Promise<void> {
     try {
+      if (authService.isAuthTransitionInProgress?.()) {
+        return;
+      }
+      const mismatchErr = await authService.getCloudSyncMismatchError?.();
+      if (mismatchErr) {
+        console.error("❌ Sync session mismatch:", mismatchErr);
+        return;
+      }
       if (!(await authService.isCloudSyncAllowedAsync())) {
         return;
       }
       const userId = await authService.requireUserIdAsync();
-      if (await hasRestoredCloudData(userId)) {
+      const reconciliation = await this.reconcileLocalOwnerForUser(userId);
+      if (!reconciliation.needsFullRestore && (await hasRestoredCloudData(userId))) {
         await this.forceSyncAll();
         await syncService.initializeSync();
       } else {
@@ -690,6 +825,17 @@ class OfflineFirstSync {
 
     this.fullSyncPromise = (async () => {
       try {
+        if (authService.isAuthTransitionInProgress?.()) {
+          throw new Error(
+            "Authentication transition is still finishing. Please wait a moment and try again.",
+          );
+        }
+
+        const mismatchErr = await authService.getCloudSyncMismatchError?.();
+        if (mismatchErr) {
+          throw new Error(mismatchErr);
+        }
+
         await this.db.ensureInitialized();
 
         const canSync = await authService.isCloudSyncAllowedAsync();
@@ -705,17 +851,20 @@ class OfflineFirstSync {
           throw new Error("No internet connection");
         }
 
-        await invalidateCloudRestore();
         const userId = await authService.requireUserIdAsync();
+        await this.reconcileLocalOwnerForUser(userId);
+        // Clear owner flag + stale/future sync markers + verified flags before restore
+        await clearAllSyncMetadata();
 
         // Restore must succeed before any queued writes can reach cloud.
         const pullResult = await this.performComprehensiveCloudRestore();
         if (pullResult.errors.length > 0) {
           throw new Error(`Cloud restore failed: ${pullResult.errors.join("; ")}`);
         }
-        if (userId !== await authService.requireUserIdAsync()) {
+        if (userId !== (await authService.requireUserIdAsync())) {
           throw new Error("Account changed during cloud restore");
         }
+        await this.db.setLocalOwnerUid?.(userId);
         await markCloudDataRestored(userId);
         await this.processUnSyncedOperations(true);
 
@@ -741,16 +890,16 @@ class OfflineFirstSync {
         }
 
         // Sync progress is metadata, not an edit to the user's preferences.
+        // Re-arm real-time listeners cleanly after every full sync.
         try {
           const { SettingsRepository } = require("../../features/settings/repositories/settingsRepository");
           const settingsRepo = new SettingsRepository();
           const now = Date.now();
           await settingsRepo.setLastSyncAttempt(now);
-          await syncService.initializeSync();
         } catch (e) {
-          console.warn("Could not update syncUpdatedAt setting:", e);
+          console.warn("Could not update lastSyncAttempt metadata:", e);
         }
-
+        await syncService.initializeSync();
 
         return {
           push: {

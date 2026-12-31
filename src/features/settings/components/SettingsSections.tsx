@@ -88,7 +88,7 @@ export function SettingsSections({ settings }: SettingsSectionsProps) {
         <SettingRow
           icon="log-in-outline"
           title="Sign In / Create Account"
-          subtitle="Upgrade from Guest Mode to enable Firebase cloud sync"
+          subtitle="Leaves Guest Mode and deletes local guest data on this device"
           onPress={handleSignOut}
         />
       )}

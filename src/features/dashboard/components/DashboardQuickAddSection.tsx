@@ -11,6 +11,7 @@ import { AnimatedPressable } from "../../../shared/ui/AnimatedPressable";
 interface DashboardQuickAddSectionProps {
   quickAddSlots: DashboardScreenController["quickAddSlots"];
   handleQuickAddPress: DashboardScreenController["handleQuickAddPress"];
+  showAiChat: DashboardScreenController["showAiChat"];
   handleOpenAiChat: DashboardScreenController["handleOpenAiChat"];
   handleOpenLiveVoice: DashboardScreenController["handleOpenLiveVoice"];
   isLiveVoiceActive: DashboardScreenController["isLiveVoiceActive"];
@@ -21,6 +22,7 @@ interface DashboardQuickAddSectionProps {
 export function DashboardQuickAddSection({
   quickAddSlots,
   handleQuickAddPress,
+  showAiChat,
   handleOpenAiChat,
   handleOpenLiveVoice,
   isLiveVoiceActive,
@@ -38,21 +40,25 @@ export function DashboardQuickAddSection({
     accessibilityLabel: string;
     onPress: () => void;
   }[] = [
-    {
-      key: "ai-chat",
-      label: "AI Chat",
-      icon: "chatbubble-ellipses-outline",
-      accessibilityLabel: "Open AI assistant chat",
-      onPress: handleOpenAiChat,
-    },
-    {
-      key: "live-ai",
-      label: isLiveVoiceActive ? "Live On" : "Live AI",
-      icon: isLiveVoiceActive ? "radio" : "radio-outline",
-      iconColor: isLiveVoiceActive ? glow.accentVibrant : undefined,
-      accessibilityLabel: "Open AI Voice Live Chat",
-      onPress: handleOpenLiveVoice,
-    },
+    ...(showAiChat
+      ? [
+          {
+            key: "ai-chat",
+            label: "AI Chat",
+            icon: "chatbubble-ellipses-outline" as keyof typeof Ionicons.glyphMap,
+            accessibilityLabel: "Open AI assistant chat",
+            onPress: handleOpenAiChat,
+          },
+          {
+            key: "live-ai",
+            label: isLiveVoiceActive ? "Live On" : "Live AI",
+            icon: (isLiveVoiceActive ? "radio" : "radio-outline") as keyof typeof Ionicons.glyphMap,
+            iconColor: isLiveVoiceActive ? glow.accentVibrant : undefined,
+            accessibilityLabel: "Open AI Voice Live Chat",
+            onPress: handleOpenLiveVoice,
+          },
+        ]
+      : []),
     {
       key: "scan",
       label: "Scan",

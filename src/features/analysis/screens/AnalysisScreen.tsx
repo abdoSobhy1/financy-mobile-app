@@ -38,7 +38,7 @@ export const AnalysisScreen: React.FC = () => {
       <View style={{ flex: 1, paddingTop: insets.top }}>
         <AppHeader
           title="Analytics"
-          showAiChat={true}
+          showAiChat={aiAnalysis.isAvailable}
           onAiChatPress={handleOpenAiChat}
           showSettings={true}
         />

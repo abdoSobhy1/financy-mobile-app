@@ -37,7 +37,7 @@ import {
   resetDailyGeminiUsage,
   type GeminiDailyUsage,
 } from "../../../infrastructure/ai/geminiQuotaService";
-import { useIsOwner } from "../../auth/hooks/useIsOwner";
+import { useAiAccess } from "./useAiAccess";
 import { addCategory } from "../../categories/store/categoriesSlice";
 import { addBudget, updateBudget } from "../../budgets/store/budgetsSlice";
 import {
@@ -291,7 +291,7 @@ export function useAiChatScreen() {
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
   const { showError, showSuccess } = useToast();
-  const isOwner = useIsOwner();
+  const { canUseAi, isGuest, isOwner } = useAiAccess();
   const params = (route.params || {}) as AiChatRouteParams;
 
   const [periodFilter, setPeriodFilter] = useState<AnalysisPeriodFilter>(
@@ -1809,11 +1809,19 @@ export function useAiChatScreen() {
       },
     ) => {
       if (
+        !canUseAi ||
         isSendingRef.current ||
         isSending ||
         isPreparingImage ||
         confirmingProposalRef.current
       ) {
+        if (!canUseAi) {
+          showError(
+            isGuest
+              ? "Sign in with an account to use Financy AI. Guest mode does not include AI."
+              : "Financy AI is not available for this session.",
+          );
+        }
         return;
       }
 
@@ -1927,6 +1935,8 @@ export function useAiChatScreen() {
       });
     },
     [
+      canUseAi,
+      isGuest,
       isSending,
       isPreparingImage,
       attachedImages,
@@ -2118,6 +2128,14 @@ export function useAiChatScreen() {
 
   const handleRetryMessage = useCallback(
     (targetMessage: AiChatMessage) => {
+      if (!canUseAi) {
+        showError(
+          isGuest
+            ? "Sign in with an account to use Financy AI. Guest mode does not include AI."
+            : "Financy AI is not available for this session.",
+        );
+        return;
+      }
       if (isSendingRef.current || isSending || confirmingProposalRef.current) return;
       const plan = resolveMessageRetryPlan(
         activeSessionRef.current.messages,
@@ -2147,7 +2165,7 @@ export function useAiChatScreen() {
         overrideHistoryBeforeSend: plan.historyBeforeTurn,
       }).catch(() => {});
     },
-    [isSending, executeSendTurn],
+    [canUseAi, isGuest, isSending, executeSendTurn, showError],
   );
 
   const handleSwitchMessageVersion = useCallback(
@@ -2789,6 +2807,7 @@ export function useAiChatScreen() {
 
   useEffect(() => {
     if (
+      canUseAi &&
       historyLoaded &&
       params.initialPrompt &&
       !initialPromptHandledRef.current
@@ -2796,11 +2815,19 @@ export function useAiChatScreen() {
       initialPromptHandledRef.current = true;
       sendMessage(params.initialPrompt);
     }
-  }, [historyLoaded, params.initialPrompt, sendMessage]);
+  }, [canUseAi, historyLoaded, params.initialPrompt, sendMessage]);
 
   const liveVoiceSupported = liveVoice.isSupported;
 
   const startLiveVoiceSession = useCallback(async () => {
+    if (!canUseAi) {
+      showError(
+        isGuest
+          ? "Sign in with an account to use Financy AI Live Voice. Guest mode does not include AI."
+          : "Financy AI is not available for this session.",
+      );
+      return;
+    }
     const targetSession = activeSessionRef.current;
 
     if (liveVoice.isActive) {
@@ -2894,6 +2921,8 @@ export function useAiChatScreen() {
       },
     });
   }, [
+    canUseAi,
+    isGuest,
     handleStopSpeaking,
     includeSecretVaults,
     language,
@@ -2901,6 +2930,7 @@ export function useAiChatScreen() {
     periodFilter,
     selectedVoiceName,
     authDisplayName,
+    showError,
   ]);
 
   const handleGoBack = useCallback(() => {
@@ -2913,6 +2943,8 @@ export function useAiChatScreen() {
   }, [handleStopSpeaking, navigation]);
 
   return {
+    canUseAi,
+    isGuest,
     periodFilter,
     setPeriodFilter,
     language,

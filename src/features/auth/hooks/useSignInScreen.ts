@@ -60,7 +60,7 @@ export function useSignInScreen() {
   const handleContinueAsGuest = async () => {
     AlertService.alert(
       "Continue as a guest?",
-      "Your data will stay on this device only. Guest mode has no cloud sync or backup, so you may lose access to your data if you change or lose this device. You can sign in or sign up later to keep this data and enable sync.",
+      "Your data stays on this device only. Guest mode has no cloud sync, backup, or Financy AI, and all local guest data is permanently deleted when you leave Guest Mode or sign in to an account. Export a backup from Settings first if you want to keep a copy.",
       [
         {
           text: "Sign Up Instead",

@@ -10,6 +10,7 @@ import { fetchBudgets } from "../../../features/budgets/store/budgetsSlice";
 import { fetchCategories } from "../../../features/categories/store/categoriesSlice";
 import { fetchDebts } from "../../../features/debts/store/debtsSlice";
 import { fetchSettings } from "../../../features/settings/store/settingsSlice";
+import { walletService } from "../../../features/wallets/services/walletService";
 import { ToastService } from "../../../shared/ui/ToastProvider";
 import { syncService } from "../syncService";
 
@@ -31,7 +32,9 @@ export const syncWithFirebase = createAsyncThunk(
     try {
       const result = await offlineFirstSync.syncWithFirebase(true);
 
-      // Refresh all Redux slices so the UI updates immediately with restored cloud data
+      // Refresh wallet cache and all Redux slices so UI updates immediately with restored cloud data
+      walletService.clearCache();
+      await walletService.getWallets({ includeArchived: true }).catch(() => {});
       dispatch(invalidateTransactions());
       await Promise.all([
         dispatch(fetchCategories({ force: true })),

@@ -61,9 +61,10 @@ import {
 import { db } from "../../infrastructure/database/repositories";
 import { subscribeSmsConfig } from "../../features/sms/services/smsConfigService";
 import NotificationService from "../../infrastructure/notifications/notificationService";
+import { authService } from "../../features/auth/services/authService";
 import {
-  claimNotificationResponseKey,
   completeNotificationResponseKey,
+  drainPendingJsNudgeActions,
   releaseNotificationResponseKey,
   tryBeginNotificationResponseKey,
 } from "../../infrastructure/notifications/nudgeBackgroundTask";
@@ -152,12 +153,24 @@ export function useAppBootstrap() {
           NotificationService.getInstance()
             .checkAndRescheduleIfNeeded()
             .catch(() => {});
+          drainPendingJsNudgeActions()
+            .then((res) => {
+              if (res.processed > 0) store.dispatch(invalidateTransactions());
+            })
+            .catch(() => {});
           if (Platform.OS === "android") {
             drainPendingWidgetLog().catch(() => {});
             syncWidgetSnapshot().catch(() => {});
           }
         }
       });
+
+      // Drain any interrupted JS-only background Quick Log / nudge actions on startup
+      drainPendingJsNudgeActions()
+        .then((res) => {
+          if (res.processed > 0) store.dispatch(invalidateTransactions());
+        })
+        .catch(() => {});
 
       // Drain any interrupted headless widget quick-log and push fresh widget snapshot
       if (Platform.OS === "android") {
@@ -203,9 +216,12 @@ export function useAppBootstrap() {
       try {
         setIsLoading(true);
 
-        // Critical path BEFORE hiding splash: DB open + settings + first-screen SQL aggregates ONLY
+        // Critical path BEFORE hiding splash: DB open + finish any unfinished sign-out wipe + first-screen aggregates
         const dbManager = DatabaseManager.getInstance();
         await dbManager.init();
+        await authService.completePendingAuthWipeIfNeeded().catch((wipeErr) => {
+          console.warn("[Bootstrap] Pending auth wipe retry failed:", wipeErr);
+        });
 
         try {
           const [settingsAction, , budgetsAction, wallets] = await Promise.all([
@@ -377,71 +393,89 @@ export function useAppBootstrap() {
         return;
       }
 
-      const claimed = await claimNotificationResponseKey(responseKey);
-      await Notifications.clearLastNotificationResponseAsync?.().catch(() => {});
-      if (!claimed) return;
+      const began = await tryBeginNotificationResponseKey(responseKey);
+      if (!began) return;
 
-      // Pending Review & SMS notifications (including stale-notification dismissal
-      // after in-app confirmation and fallback manual-add prefill on DB failure).
-      if (data?.type === "pending-review" || data?.type === "sms-transaction") {
-        await handlePendingOrSmsNotificationTap({
-          requestNotifId: response.notification.request.identifier,
-          data,
-          navigateToPendingVerify: (entries) => {
-            navigateWhenReady(() => {
-              (navigationRef as any).navigate("Main", {
-                screen: "Transactions",
-                params: {
-                  screen: "VoiceVerify",
+      try {
+        // Pending Review & SMS notifications (including stale-notification dismissal
+        // after in-app confirmation and fallback manual-add prefill on DB failure).
+        if (data?.type === "pending-review" || data?.type === "sms-transaction") {
+          await handlePendingOrSmsNotificationTap({
+            requestNotifId: response.notification.request.identifier,
+            data,
+            navigateToPendingVerify: (entries) => {
+              navigateWhenReady(() => {
+                (navigationRef as any).navigate("Main", {
+                  screen: "Transactions",
                   params: {
-                    source: "pending",
-                    parsedTransactions: entries,
+                    screen: "VoiceVerify",
+                    params: {
+                      source: "pending",
+                      parsedTransactions: entries,
+                    },
                   },
-                },
+                });
               });
-            });
-          },
-          navigateToManualAdd: (tx) => {
-            navigateWhenReady(() => {
-              (navigationRef as any).navigate("Main", {
-                screen: "Transactions",
-                params: {
-                  screen: "AddTransaction",
-                  params: { prefilledData: tx },
-                },
+            },
+            navigateToManualAdd: (tx) => {
+              navigateWhenReady(() => {
+                (navigationRef as any).navigate("Main", {
+                  screen: "Transactions",
+                  params: {
+                    screen: "AddTransaction",
+                    params: { prefilledData: tx },
+                  },
+                });
               });
-            });
-          },
-        });
-        return;
-      }
-
-      // Legacy auto-saved SMS notifications from pre-confirm-rule builds:
-      // Undo deletes, Change Category opens the saved row for editing.
-      // No new sms-autosave notification is created (all captures pending).
-      if (data?.type === "sms-autosave" && data?.transactionId) {
-        const txId = String(data.transactionId);
-        const payloadNotifId = data?.smsNotifId ? String(data.smsNotifId) : null;
-        if (response.actionIdentifier === SMS_ACTION_UNDO) {
-          await db.transactions.deleteTransaction(txId).catch(() => {});
-          // C4: release the dedupe claim so the same SMS can re-deliver.
-          await deleteCaptureDedupeByTransactionId(txId).catch(() => {});
-          if (payloadNotifId) await clearSmsTransaction(payloadNotifId);
-          store.dispatch(invalidateTransactions());
-          return;
-        }
-        const savedTx = await db.transactions.getTransactionById(txId).catch(() => null);
-        if (!savedTx) return;
-        navigateWhenReady(() => {
-          (navigationRef as any).navigate("Main", {
-            screen: "Transactions",
-            params: {
-              screen: "AddTransaction",
-              params: { editTransaction: savedTx },
             },
           });
-        });
-        return;
+          await completeNotificationResponseKey(responseKey);
+          await Notifications.clearLastNotificationResponseAsync?.().catch(() => {});
+          return;
+        }
+
+        // Legacy auto-saved SMS notifications from pre-confirm-rule builds:
+        // Undo deletes, Change Category opens the saved row for editing.
+        // No new sms-autosave notification is created (all captures pending).
+        if (data?.type === "sms-autosave" && data?.transactionId) {
+          const txId = String(data.transactionId);
+          const payloadNotifId = data?.smsNotifId ? String(data.smsNotifId) : null;
+          if (response.actionIdentifier === SMS_ACTION_UNDO) {
+            await db.transactions.deleteTransaction(txId).catch(() => {});
+            // C4: release the dedupe claim so the same SMS can re-deliver.
+            await deleteCaptureDedupeByTransactionId(txId).catch(() => {});
+            if (payloadNotifId) await clearSmsTransaction(payloadNotifId);
+            store.dispatch(invalidateTransactions());
+            await completeNotificationResponseKey(responseKey);
+            await Notifications.clearLastNotificationResponseAsync?.().catch(() => {});
+            return;
+          }
+          const savedTx = await db.transactions.getTransactionById(txId).catch(() => null);
+          if (!savedTx) {
+            await completeNotificationResponseKey(responseKey);
+            await Notifications.clearLastNotificationResponseAsync?.().catch(() => {});
+            return;
+          }
+          navigateWhenReady(() => {
+            (navigationRef as any).navigate("Main", {
+              screen: "Transactions",
+              params: {
+                screen: "AddTransaction",
+                params: { editTransaction: savedTx },
+              },
+            });
+          });
+          await completeNotificationResponseKey(responseKey);
+          await Notifications.clearLastNotificationResponseAsync?.().catch(() => {});
+          return;
+        }
+
+        await completeNotificationResponseKey(responseKey);
+        await Notifications.clearLastNotificationResponseAsync?.().catch(() => {});
+      } catch (err) {
+        handledNotifKeys.delete(responseKey);
+        await releaseNotificationResponseKey(responseKey);
+        console.warn("[Bootstrap] Notification tap handling failed; kept for retry:", err);
       }
     };
 

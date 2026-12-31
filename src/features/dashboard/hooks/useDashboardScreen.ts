@@ -29,8 +29,7 @@ import { walletService } from "../../wallets/services/walletService";
 import { getVisibleWallets } from "../../wallets/model/walletVisibility";
 import { OcrReceiptResult } from "../../receipts/services/ocrService";
 import { prefetchOcrQuota } from "../../receipts/services/ocrRateLimitService";
-import { useIsOwner } from "../../auth/hooks/useIsOwner";
-import { hasCustomAIApiKey } from "../../../infrastructure/ai/aiConfigService";
+import { useAiAccess } from "../../analysis/hooks/useAiAccess";
 import { useLiveVoice } from "../../analysis/providers/DeferredLiveVoiceProvider";
 import {
   DEFAULT_AI_VOICE_NAME,
@@ -139,39 +138,32 @@ export function useDashboardScreen() {
   }, [route.params?.openScanReceipt, navigation]);
   const [fromWalletId, setFromWalletId] = useState<string>("default_cash");
   const [toWalletId, setToWalletId] = useState<string>("default_bank");
-  const isOwner = useIsOwner();
-  const [hasCustomAiKey, setHasCustomAiKey] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    hasCustomAIApiKey()
-      .then((custom) => {
-        if (active) setHasCustomAiKey(custom);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const showAiChat = isOwner || hasCustomAiKey;
+  const { canUseAi: showAiChat, isGuest } = useAiAccess();
   const liveVoice = useLiveVoice();
 
   const handleOpenAiChat = useCallback(() => {
     if (!showAiChat) {
-      showInfo("Configure an AI API key in Settings to use AI Chat.");
+      showInfo(
+        isGuest
+          ? "Sign in with an account to use Financy AI. Guest mode does not include AI."
+          : "Configure an AI API key in Settings to use AI Chat.",
+      );
       return;
     }
     navigation.navigate("AiChat", { initialPeriod: "This Month" });
-  }, [navigation, showAiChat, showInfo]);
+  }, [navigation, showAiChat, isGuest, showInfo]);
 
   const handleOpenLiveVoice = useCallback(async () => {
-    if (liveVoice.isActive) {
-      liveVoice.expandLiveSession();
+    if (!showAiChat) {
+      showInfo(
+        isGuest
+          ? "Sign in with an account to use Financy AI Live Voice. Guest mode does not include AI."
+          : "Configure an AI API key in Settings to use Live Voice.",
+      );
       return;
     }
-    if (!showAiChat) {
-      showInfo("Configure an AI API key in Settings to use Live Voice.");
+    if (liveVoice.isActive) {
+      liveVoice.expandLiveSession();
       return;
     }
     if (!liveVoice.isSupported) {
@@ -192,7 +184,7 @@ export function useDashboardScreen() {
       console.error("[DashboardScreen] Failed to start Live Voice:", error);
       showError("Could not start AI Live Voice session.");
     }
-  }, [liveVoice, navigation, showAiChat, showError, showInfo]);
+  }, [liveVoice, navigation, showAiChat, isGuest, showError, showInfo]);
 
   const visibleWallets = useMemo(
     () => getVisibleWallets(wallets.length > 0 ? wallets : walletService.getCachedWallets()),
@@ -336,7 +328,7 @@ export function useDashboardScreen() {
           .catch(() => {});
         Promise.all([
           computeDailyProactiveInsight().catch(() => null),
-          getHomeAiInsightForNow().catch(() => null),
+          showAiChat ? getHomeAiInsightForNow().catch(() => null) : Promise.resolve(null),
         ])
           .then(([localInsight, aiInsight]) => {
             // Keep urgent 48h payment obligations first; otherwise prefer current time-of-day Arabic AI brief
@@ -346,6 +338,8 @@ export function useDashboardScreen() {
               setDailyInsight(aiInsight);
             } else if (localInsight) {
               setDailyInsight(localInsight);
+            } else {
+              setDailyInsight(null);
             }
           })
           .catch(() => {});
@@ -353,7 +347,7 @@ export function useDashboardScreen() {
         console.error("Failed to load dashboard aggregates:", error);
       }
     },
-    [dispatch, billingRange, budgetsMap, syncDefaultTransferPair],
+    [dispatch, billingRange, budgetsMap, syncDefaultTransferPair, showAiChat],
   );
 
   useEffect(() => {

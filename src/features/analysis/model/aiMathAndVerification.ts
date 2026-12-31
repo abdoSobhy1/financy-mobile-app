@@ -758,17 +758,79 @@ const ARABIC_SPELLED_VALUE_MAP: ReadonlyArray<[RegExp, number]> = [
   [/^(?:أربعين|اربعين)$/, 40],
   [/^(?:تلاتين|ثلاثين)$/, 30],
   [/^عشرين$/, 20],
+  [/^(?:تسعتاشر|تسعة\s+عشر)$/, 19],
+  [/^(?:تمنتاشر|ثمانية\s+عشر)$/, 18],
+  [/^(?:سبعتاشر|سبعة\s+عشر)$/, 17],
+  [/^(?:ستاشر|ستة\s+عشر)$/, 16],
+  [/^(?:خمستاشر|خمسة\s+عشر)$/, 15],
+  [/^(?:اربعتاشر|أربعتاشر|أربعة\s+عشر|اربعة\s+عشر)$/, 14],
+  [/^(?:تلتاشر|ثلاثة\s+عشر|تلاتة\s+عشر)$/, 13],
+  [/^(?:اتناشر|اثناشر|اثنا\s+عشر|إثنا\s+عشر|اثني\s+عشر)$/, 12],
+  [/^(?:حداشر|أحد\s+عشر|احد\s+عشر)$/, 11],
   [/^(?:عشرة|عشر)$/, 10],
+  [/^(?:تسعة|تسع)$/, 9],
+  [/^(?:ثمانية|تمانية|ثمان|تمن)$/, 8],
+  [/^(?:سبعة|سبع)$/, 7],
+  [/^(?:ستة|ست)$/, 6],
+  [/^(?:خمسة|خمس)$/, 5],
+  [/^(?:أربعة|اربعة|أربع|اربع)$/, 4],
+  [/^(?:تلاتة|ثلاثة|تلت|ثلاث)$/, 3],
+  [/^(?:اتنين|اثنين|إثنين|اثنان)$/, 2],
+  [/^(?:واحد|واحدة|جنيه)$/, 1],
 ];
 
-const SPELLED_ARABIC_AMOUNT_REGEX =
-  /(?:^|[^\u0600-\u06FF])((?:واحد|اتنين|اثنين|تلاتة|ثلاثة|تلت|ثلاث|أربعة|اربعة|أربع|اربع|خمسة|خمس|ستة|ست|سبعة|سبع|ثمانية|تمانية|ثمان|تمن|تسعة|تسع|عشرة|عشر|عشرين|تلاتين|ثلاثين|أربعين|اربعين|خمسين|ستين|سبعين|ثمانين|تمانين|تسعين|مية|مائة|ميتين|مئتين|مئتان|تلتمية|تلتماية|ثلاثمائة|تلاتمية|ربعمية|ربعمائة|أربعمية|خمسمية|خمسمائة|ستمية|ستمائة|سبعمية|سبعمائة|تمنمية|ثمنمية|ثمانمائة|تسعمية|تسعمائة|ألف|الف|ألفين|الفين|ألفان|الفان|آلاف|الاف|مليون|مليونين|مليونان|ملايين)(?:\s+(?:آلاف|الاف|ملايين))?)\s+(?:جنيه|جنيها|جنيهًا|في\s*المية|في\s*المئة|بالمية|بالمئة)/g;
+const ARABIC_NUMBER_ATOM =
+  "(?:واحد|واحدة|اتنين|اثنين|إثنين|اثنان|تلاتة|ثلاثة|تلت|ثلاث|أربعة|اربعة|أربع|اربع|خمسة|خمس|ستة|ست|سبعة|سبع|ثمانية|تمانية|ثمان|تمن|تسعة|تسع|عشرة|عشر|حداشر|اتناشر|اثناشر|تلتاشر|اربعتاشر|أربعتاشر|خمستاشر|ستاشر|سبعتاشر|تمنتاشر|تسعتاشر|عشرين|تلاتين|ثلاثين|أربعين|اربعين|خمسين|ستين|سبعين|ثمانين|تمانين|تسعين|مية|مائة|ميتين|مئتين|مئتان|تلتمية|تلتماية|ثلاثمائة|تلاتمية|ربعمية|ربعمائة|أربعمية|خمسمية|خمسمائة|ستمية|ستمائة|سبعمية|سبعمائة|تمنمية|ثمنمية|ثمانمائة|تسعمية|تسعمائة|ألف|الف|ألفين|الفين|ألفان|الفان|آلاف|الاف|مليون|مليونين|مليونان|ملايين)";
 
-function parseSimpleArabicSpelledNumber(phrase: string): number | null {
-  const clean = phrase.replace(/\s+/g, " ").trim();
+const SPELLED_ARABIC_AMOUNT_REGEX = new RegExp(
+  `(?:^|[^\\u0600-\\u06FF])(${ARABIC_NUMBER_ATOM}(?:(?:\\s+(?:و\\s*)?|\\s+و)${ARABIC_NUMBER_ATOM}){0,4})\\s+(?:جنيه|جنيها|جنيهًا|في\\s*المية|في\\s*المئة|بالمية|بالمئة)`,
+  "g",
+);
+
+function parseAtomicArabicSpelledNumber(term: string): number | null {
+  const clean = term.replace(/\s+/g, " ").trim();
   for (const [rx, val] of ARABIC_SPELLED_VALUE_MAP) {
     if (rx.test(clean)) return val;
   }
+  return null;
+}
+
+export function parseSimpleArabicSpelledNumber(phrase: string): number | null {
+  const clean = phrase.replace(/\s+/g, " ").trim();
+  if (!clean) return null;
+
+  const direct = parseAtomicArabicSpelledNumber(clean);
+  if (direct !== null) return direct;
+
+  // Handle "<compound 1..999> ألف/آلاف [و <remainder>]" (e.g. "خمسة وعشرين ألف", "عشرين ألف وخمسمية")
+  const thousandSplit = clean.match(/^(.+?)\s+(?:ألف|الف|آلاف|الاف)(?:\s+(?:و\s*)?(.+))?$/);
+  if (thousandSplit) {
+    const thousandsLead = parseSimpleArabicSpelledNumber(thousandSplit[1]);
+    if (thousandsLead !== null && thousandsLead > 0 && thousandsLead < 1000) {
+      const remainderRaw = thousandSplit[2]?.replace(/^و\s*/, "").trim();
+      if (!remainderRaw) return thousandsLead * 1_000;
+      const remainderVal = parseSimpleArabicSpelledNumber(remainderRaw);
+      if (remainderVal !== null && remainderVal >= 0 && remainderVal < 1_000) {
+        return thousandsLead * 1_000 + remainderVal;
+      }
+    }
+  }
+
+  // Handle compound "و" phrases (e.g. "خمسة وعشرين" -> 25, "مية وخمسين" -> 150, "ألف وخمسمية" -> 1500)
+  const parts = clean
+    .split(/\s+و\s*|\s+و(?=[\u0600-\u06FF])/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length > 1) {
+    let total = 0;
+    for (const part of parts) {
+      const val = parseAtomicArabicSpelledNumber(part);
+      if (val === null) return null;
+      total += val;
+    }
+    return total > 0 ? total : null;
+  }
+
   return null;
 }
 

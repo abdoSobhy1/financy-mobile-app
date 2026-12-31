@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { View, Text, StyleSheet, StyleProp, ViewStyle } from "react-native";
 import { useNavigation } from "@react-navigation/native";
 import { useAppTheme } from "../theme/ThemeProvider";
@@ -6,7 +6,9 @@ import { IconChip } from "./IconChip";
 import {
   APP_HEADER_AI_CHAT_CONFIG,
   APP_HEADER_SETTINGS_CONFIG,
+  getHeaderAiAccess,
   resolveAppHeaderActions,
+  subscribeHeaderAiAccess,
   triggerHeaderAiChatNavigation,
 } from "./appHeaderActions";
 
@@ -38,10 +40,17 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   const { colors, spacing, typography, resolveFontFamily } = useAppTheme();
   const navigation = useNavigation<any>();
   const isArabicTitle = /[\u0600-\u06FF]/.test(title);
+  const [canUseAi, setCanUseAi] = useState<boolean>(() => getHeaderAiAccess());
+
+  useEffect(() => {
+    setCanUseAi(getHeaderAiAccess());
+    return subscribeHeaderAiAccess(setCanUseAi);
+  }, []);
 
   const actions = resolveAppHeaderActions({
     showSettings,
     showAiChat,
+    canUseAi,
     hasCustomRightAction: Boolean(rightAction),
   });
 
@@ -55,7 +64,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
 
   const handleAiChatPress = () => {
     try {
-      triggerHeaderAiChatNavigation(navigation, onAiChatPress);
+      triggerHeaderAiChatNavigation(navigation, onAiChatPress, { canUseAi });
     } catch (e) {
       console.warn("Could not navigate to AiChat:", e);
     }

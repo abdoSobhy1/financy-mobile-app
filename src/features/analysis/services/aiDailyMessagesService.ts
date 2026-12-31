@@ -25,6 +25,11 @@ import {
   getDismissedInsightTypes,
   type ProactiveInsight,
 } from "./proactiveInsightService";
+import {
+  canUseAiAsync,
+  isGuestOrUnauthenticatedUser,
+} from "./aiAccessPolicy";
+import { authService } from "../../auth/services/authService";
 
 export type AiDailyMessageSlot = "morning" | "afternoon" | "evening";
 
@@ -679,6 +684,18 @@ export async function getOrGenerateDailyAiMessages(
     generator?: (systemPrompt: string, userPrompt: string) => Promise<string>;
   },
 ): Promise<DailyAiMessageBundle | null> {
+  // Single AI access gate: guests must never generate or receive AI daily messages.
+  const currentUser = await authService.getCurrentAuthenticatedUser().catch(() => null);
+  if (currentUser && isGuestOrUnauthenticatedUser(currentUser)) {
+    return null;
+  }
+  if (!options?.generator) {
+    const allowed = await canUseAiAsync().catch(() => false);
+    if (!allowed) {
+      return null;
+    }
+  }
+
   const settings = await loadSmartNudgeSettings().catch(() => null);
   if (settings && settings.aiMessagesEnabled === false) {
     return null;
@@ -818,6 +835,17 @@ export async function getHomeAiInsightForNow(
     generator?: (systemPrompt: string, userPrompt: string) => Promise<string>;
   },
 ): Promise<ProactiveInsight | null> {
+  const currentUser = await authService.getCurrentAuthenticatedUser().catch(() => null);
+  if (currentUser && isGuestOrUnauthenticatedUser(currentUser)) {
+    return null;
+  }
+  if (!options?.generator) {
+    const allowed = await canUseAiAsync().catch(() => false);
+    if (!allowed) {
+      return null;
+    }
+  }
+
   const slot = getCurrentAiMessageSlot(now);
   const [dismissed, slotDismissed] = await Promise.all([
     getDismissedInsightTypes().catch(() => new Set<string>()),

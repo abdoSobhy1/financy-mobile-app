@@ -7,8 +7,8 @@ import {
   type EmitterSubscription,
 } from "react-native";
 import { getFirebaseAuth } from "../../../infrastructure/firebase/client";
-import { authService } from "../../auth/services/authService";
 import { getAIConfig } from "../../../infrastructure/ai/aiConfigService";
+import { evaluateAiAccessAsync } from "./aiAccessPolicy";
 import { findMatchingBudgetForCategory } from "../../budgets/utils/budgetMatching";
 import type { TransactionType } from "../../../shared/types";
 import { parseMoneyInput } from "../../../shared/utils";
@@ -1474,6 +1474,15 @@ export class AiLiveVoiceController {
   }
 
   public async start(options: StartLiveVoiceOptions): Promise<void> {
+    const access = await evaluateAiAccessAsync();
+    if (!access.canUseAi) {
+      throw new Error(
+        access.isGuest
+          ? "Sign in with an account to use Financy AI Live Voice. Guest mode does not include AI."
+          : "Sign in to use Financy AI Live Voice.",
+      );
+    }
+
     if (!isLiveVoiceSupported()) {
       throw new Error("Live voice streaming is only supported on Android builds.");
     }
@@ -1524,13 +1533,12 @@ export class AiLiveVoiceController {
       if (!endpoint) {
         throw new Error("Hosted Gemini Live is not configured.");
       }
-      let user = getFirebaseAuth().currentUser;
-      if (!user) {
-        user = await authService.ensureGuestFirebaseAuth();
-      }
+      const user = getFirebaseAuth().currentUser;
       if (this.isClosed || this.sessionSeq !== mySeq) return;
-      if (!user) {
-        throw new Error("Sign in to use Financy AI Live Voice.");
+      if (!user || user.isAnonymous) {
+        throw new Error(
+          "Sign in with an account to use Financy AI Live Voice. Guest mode does not include AI.",
+        );
       }
       firebaseToken = await user.getIdToken();
       if (this.isClosed || this.sessionSeq !== mySeq) return;

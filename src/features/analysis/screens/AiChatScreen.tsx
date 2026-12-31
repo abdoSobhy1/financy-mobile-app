@@ -55,6 +55,8 @@ function formatRecTime(seconds: number): string {
 
 export const AiChatScreen: React.FC = () => {
   const {
+    canUseAi,
+    isGuest,
     periodFilter,
     setPeriodFilter,
     language,
@@ -342,6 +344,82 @@ export const AiChatScreen: React.FC = () => {
 
   const drawerBackdropBg = isDark ? colors.background : colors.surfaceVariant;
   const ChatBackdropTarget = getNativeLiquidGlass() ? View : BlurTargetView;
+
+  if (!canUseAi) {
+    return (
+      <View
+        style={[
+          styles.viewport,
+          {
+            backgroundColor: colors.background,
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom + 24,
+            paddingHorizontal: 24,
+            justifyContent: "center",
+            alignItems: "center",
+          },
+        ]}
+      >
+        <StatusBar
+          barStyle={isDark ? "light-content" : "dark-content"}
+          backgroundColor="transparent"
+          translucent
+        />
+        <Ionicons
+          name="lock-closed-outline"
+          size={40}
+          color={colors.onSurfaceVariant}
+          style={{ marginBottom: 14 }}
+        />
+        <Text
+          style={{
+            fontSize: 20,
+            fontWeight: "700",
+            color: colors.onBackground,
+            textAlign: "center",
+            marginBottom: 8,
+          }}
+        >
+          {isGuest ? "Sign in required for Financy AI" : "Financy AI unavailable"}
+        </Text>
+        <Text
+          style={{
+            fontSize: 14,
+            lineHeight: 20,
+            color: colors.onSurfaceVariant,
+            textAlign: "center",
+            marginBottom: 24,
+            maxWidth: 320,
+          }}
+        >
+          {isGuest
+            ? "Guest mode keeps your data offline on this device and does not include Financy AI. Sign in with an account from Settings to use AI features."
+            : "Configure an AI provider in Settings to use Financy AI."}
+        </Text>
+        <TouchableOpacity
+          onPress={handleGoBack}
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+          style={{
+            paddingHorizontal: 22,
+            paddingVertical: 12,
+            borderRadius: RADIUS.lg,
+            backgroundColor: glow.accentVibrant,
+          }}
+        >
+          <Text
+            style={{
+              fontSize: 14,
+              fontWeight: "600",
+              color: glow.onAccentVibrant,
+            }}
+          >
+            Go Back
+          </Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   return (
     <GestureDetector gesture={panGesture}>

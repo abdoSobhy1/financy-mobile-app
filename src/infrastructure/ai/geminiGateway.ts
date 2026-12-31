@@ -1,5 +1,4 @@
 import { getFirebaseAuth } from "../firebase/client";
-import { authService } from "../../features/auth/services/authService";
 
 interface GatewayErrorBody {
   error?: string;
@@ -55,6 +54,16 @@ export interface HostedGeminiVoicesResponse {
   checkedAt: number;
 }
 
+export interface HostedGeminiEntitlementResponse {
+  uid: string;
+  isOwner: boolean;
+  tier: "owner" | "standard";
+  unlimitedOcr: boolean;
+  dailyLimit: number;
+  entitlementDocSynced: boolean;
+  reason?: string;
+}
+
 export class GeminiGatewayError extends Error {
   code: string;
   details?: GeminiGatewayErrorDetails;
@@ -76,13 +85,10 @@ async function callWorker<T>(body: object, timeoutMs = 50000): Promise<T> {
     );
   }
 
-  let user = getFirebaseAuth().currentUser;
-  if (!user) {
-    user = await authService.ensureGuestFirebaseAuth();
-  }
-  if (!user) {
+  const user = getFirebaseAuth().currentUser;
+  if (!user || user.isAnonymous) {
     throw new GeminiGatewayError(
-      "Hosted Gemini needs Firebase Authentication. Enable Anonymous sign-in for guest access, or sign in to your account.",
+      "Sign in with an account to use Financy AI. Guest mode does not include AI.",
       "unauthenticated",
     );
   }
@@ -168,6 +174,13 @@ export function fetchHostedGeminiVoices() {
   );
 }
 
+export function fetchHostedGeminiEntitlement() {
+  return callWorker<HostedGeminiEntitlementResponse>(
+    { action: "entitlement" },
+    15000,
+  );
+}
+
 export async function streamWithHostedGemini(
   models: string | string[],
   contents: unknown[],
@@ -182,13 +195,10 @@ export async function streamWithHostedGemini(
     );
   }
 
-  let user = getFirebaseAuth().currentUser;
-  if (!user) {
-    user = await authService.ensureGuestFirebaseAuth();
-  }
-  if (!user) {
+  const user = getFirebaseAuth().currentUser;
+  if (!user || user.isAnonymous) {
     throw new GeminiGatewayError(
-      "Hosted Gemini needs Firebase Authentication. Enable Anonymous sign-in for guest access, or sign in to your account.",
+      "Sign in with an account to use Financy AI. Guest mode does not include AI.",
       "unauthenticated",
     );
   }

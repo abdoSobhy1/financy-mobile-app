@@ -35,9 +35,10 @@ import { resolveLiveProposal } from "../../src/features/analysis/services/aiLive
 import { offlineFirstSync } from "../../src/infrastructure/sync/OfflineFirstSync";
 import { authService } from "../../src/features/auth/services/authService";
 import {
-  AUTH_GUEST_DATA_PENDING_KEY,
   AUTH_LAST_USER_KEY,
 } from "../../src/features/auth/services/authSessionStorage";
+
+const LEGACY_GUEST_DATA_PENDING_KEY = "financy_guest_data_pending_migration_v1";
 import { getCachedOcrQuotaSync } from "../../src/features/receipts/services/ocrRateLimitService";
 import { transformWallet, toWalletTable } from "../../src/infrastructure/database/models";
 import type { Transaction, WalletAccount } from "../../src/shared/types";
@@ -541,7 +542,7 @@ export async function runGroupBMoneyTests(): Promise<void> {
 
     // ── B7. Sign-out wipe clears guest leftovers, analysis cache, OCR owner cache, and SMS remnants ──
     {
-      await AsyncStorage.setItem(AUTH_GUEST_DATA_PENDING_KEY, "true");
+      await AsyncStorage.setItem(LEGACY_GUEST_DATA_PENDING_KEY, "true");
       await AsyncStorage.setItem("@financy_ai_analysis_cache_v3", JSON.stringify({ stale: true }));
       await AsyncStorage.setItem("@financy_ai_analysis_prefs_v1", JSON.stringify({ includeSecretVaults: true }));
       await AsyncStorage.setItem(
@@ -582,7 +583,7 @@ export async function runGroupBMoneyTests(): Promise<void> {
       }
 
       // Verify ALL leftovers are gone
-      assert.equal(await AsyncStorage.getItem(AUTH_GUEST_DATA_PENDING_KEY), null, "Guest pending flag cleared");
+      assert.equal(await AsyncStorage.getItem(LEGACY_GUEST_DATA_PENDING_KEY), null, "Legacy guest pending flag cleared");
       assert.equal(await AsyncStorage.getItem("@financy_ai_analysis_cache_v3"), null, "Analysis cache cleared");
       assert.equal(await AsyncStorage.getItem("@financy_ai_analysis_prefs_v1"), null, "Analysis prefs cleared");
       assert.equal(await AsyncStorage.getItem("@financy_owner_status_v1"), null, "OCR owner cache cleared");
@@ -599,13 +600,13 @@ export async function runGroupBMoneyTests(): Promise<void> {
       const remainingTxs = (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions").get() as any).c;
       assert.equal(remainingTxs, 0, "SQLite transactions wiped on sign-out");
 
-      // B7: guest adoption only on explicit signUp intent — a plain sign-in
-      // with a stale guest flag wipes local guest data instead of adopting it.
+      // B7: switching from guest to any registered account (sign-in or sign-up)
+      // always wipes local guest data cleanly so guest data never leaks or uploads.
       rawDb.exec(
         "INSERT INTO transactions (id, amount, type, description, date) VALUES ('t_guest', 10, 'expense', 'guest spend', '2026-01-01T00:00:00.000Z');",
       );
       await AsyncStorage.setItem(AUTH_LAST_USER_KEY, "guest");
-      await AsyncStorage.setItem(AUTH_GUEST_DATA_PENDING_KEY, "true");
+      await AsyncStorage.setItem(LEGACY_GUEST_DATA_PENDING_KEY, "true");
       await (authService as any).saveSession({
         uid: "user_signin",
         email: "a@example.com",
@@ -616,29 +617,34 @@ export async function runGroupBMoneyTests(): Promise<void> {
       assert.equal(
         (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions WHERE id='t_guest'").get() as any).c,
         0,
-        "Plain sign-in must NOT adopt stale guest data",
+        "Sign-in from guest must wipe local guest data",
+      );
+      assert.equal(
+        await dbManager.getLocalOwnerUid(),
+        "user_signin",
+        "SQLite app_meta.owner_uid must be stamped with active user",
       );
 
-      // Explicit signUp adoption preserves it.
       rawDb.exec(
         "INSERT INTO transactions (id, amount, type, description, date) VALUES ('t_guest2', 10, 'expense', 'guest spend', '2026-01-01T00:00:00.000Z');",
       );
       await AsyncStorage.setItem(AUTH_LAST_USER_KEY, "guest");
-      await AsyncStorage.setItem(AUTH_GUEST_DATA_PENDING_KEY, "true");
-      await (authService as any).saveSession(
-        {
-          uid: "user_signup",
-          email: "b@example.com",
-          displayName: "B",
-          emailVerified: true,
-          isGuest: false,
-        },
-        { adoptGuestData: true },
-      );
+      await (authService as any).saveSession({
+        uid: "user_signup",
+        email: "b@example.com",
+        displayName: "B",
+        emailVerified: true,
+        isGuest: false,
+      });
       assert.equal(
         (rawDb.prepare("SELECT COUNT(*) AS c FROM transactions WHERE id='t_guest2'").get() as any).c,
-        1,
-        "Explicit signUp adoption preserves guest data",
+        0,
+        "Sign-up from guest must also wipe local guest data cleanly under honest wipe policy",
+      );
+      assert.equal(
+        await dbManager.getLocalOwnerUid(),
+        "user_signup",
+        "SQLite app_meta.owner_uid updated to new user",
       );
     }
 

@@ -476,7 +476,17 @@ export async function runAiPrivacyAndSecurityTests(): Promise<void> {
     assert.ok(!aiServiceSrc.includes("?key=") && !aiServiceSrc.includes("&key="), "aiService.ts must pass Gemini key in x-goog-api-key header, never URL");
     assert.ok(!aiConfigSrc.includes("?key="), "aiConfigService.ts must pass Gemini key in x-goog-api-key header, never URL");
     assert.ok(!ocrQuotaSrc.includes("EXPO_PUBLIC_OCR_LEDGER_PASS"), "Bundled shared OCR credentials must be removed");
-    assert.ok(rulesSrc.includes("allow write: if false;") && rulesSrc.includes("affectedKeys().hasAny"), "Firestore rules must block self-granting entitlements");
+    const entBlockMatch = rulesSrc.match(/match\s+\/entitlements\/\{userId\}\s*\{([\s\S]*?)\}/);
+    const entBlock = entBlockMatch ? entBlockMatch[1] : "";
+    const entitlementsBlockClientSelfGrant =
+      /allow\s+write\s*:\s*if\s+false\s*;/.test(entBlock) ||
+      (entBlock.includes("C8hK8G3O6JNzGzeTz0NwXqXnEMW2") &&
+        entBlock.includes("sign_in_provider != 'anonymous'") &&
+        !/allow\s+write\s*:[^;]*isOwner\s*\(\s*userId\s*\)/.test(entBlock));
+    assert.ok(
+      entitlementsBlockClientSelfGrant && rulesSrc.includes("affectedKeys().hasAny"),
+      "Firestore rules must block self-granting entitlements",
+    );
 
     // Fresh-dataset + learning wiring (empty-context race / exact-rule confirm)
     const readSrc = (...parts: string[]) => fs.readFileSync(path.join(repoRoot, ...parts), "utf8");

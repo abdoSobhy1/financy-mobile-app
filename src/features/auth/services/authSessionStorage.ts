@@ -9,7 +9,7 @@ export interface SessionData {
 
 export const AUTH_SESSION_KEY = "financy_user_session";
 export const AUTH_LAST_USER_KEY = "financy_last_user_id";
-export const AUTH_GUEST_DATA_PENDING_KEY = "financy_guest_data_pending_migration_v1";
+export const AUTH_PENDING_WIPE_KEY = "@financy_pending_auth_wipe_v1";
 export const AUTH_SESSION_DURATION = 30 * 24 * 60 * 60 * 1000; // 30 days in ms
 
 /**

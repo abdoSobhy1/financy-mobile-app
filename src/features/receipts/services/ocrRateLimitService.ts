@@ -2,6 +2,10 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { doc, getDoc } from "firebase/firestore";
 import { authService } from "../../auth/services/authService";
 import { getFirestoreInstance } from "../../../infrastructure/firebase/client";
+import {
+  fetchHostedGeminiEntitlement,
+  type HostedGeminiEntitlementResponse,
+} from "../../../infrastructure/ai/geminiGateway";
 
 export interface OcrQuotaStatus {
   isUnlimited: boolean;
@@ -215,16 +219,52 @@ function buildQuotaStatus(
   };
 }
 
-async function syncOcrQuotaFromCloud(): Promise<OcrQuotaStatus> {
+export interface OcrEntitlementResolverDeps {
+  readFirestoreEntitlement?: (uid: string) => Promise<{
+    exists: boolean;
+    data?: Record<string, unknown>;
+  } | null>;
+  fetchServerEntitlement?: () => Promise<HostedGeminiEntitlementResponse | null>;
+}
+
+async function defaultReadFirestoreEntitlement(uid: string): Promise<{
+  exists: boolean;
+  data?: Record<string, unknown>;
+} | null> {
+  const snap = await getDoc(doc(getFirestoreInstance(), "entitlements", uid)).catch(() => null);
+  if (!snap) return null;
+  if (!snap.exists()) return { exists: false };
+  return {
+    exists: true,
+    data: (snap.data() || {}) as Record<string, unknown>,
+  };
+}
+
+async function defaultFetchServerEntitlement(): Promise<HostedGeminiEntitlementResponse | null> {
+  try {
+    return await fetchHostedGeminiEntitlement();
+  } catch {
+    return null;
+  }
+}
+
+export async function syncOcrQuotaFromCloud(
+  deps?: OcrEntitlementResolverDeps,
+): Promise<OcrQuotaStatus> {
   const currentUser = await authService.getCurrentAuthenticatedUser();
   const isSignedInAccount = Boolean(
     currentUser && !currentUser.isGuest && currentUser.uid !== "guest",
   );
   const activeUid = isSignedInAccount && currentUser ? currentUser.uid : "guest";
 
-  if (backgroundSyncPromise && backgroundSyncUid === activeUid) {
+  if (!deps && backgroundSyncPromise && backgroundSyncUid === activeUid) {
     return backgroundSyncPromise;
   }
+
+  const readFirestoreEntitlement =
+    deps?.readFirestoreEntitlement ?? defaultReadFirestoreEntitlement;
+  const fetchServerEntitlement =
+    deps?.fetchServerEntitlement ?? defaultFetchServerEntitlement;
 
   const syncPromise = (async () => {
     const today = getTodayDateString();
@@ -244,26 +284,58 @@ async function syncOcrQuotaFromCloud(): Promise<OcrQuotaStatus> {
     const maxUsedToday = localCache?.count || 0;
     let isUnlimited = false;
     let reason: string | undefined;
-    let cloudCheckSucceeded = false;
+    // Only set true when we receive an AUTHORITATIVE server verdict.
+    // A missing `entitlements/{uid}` doc alone is INCONCLUSIVE (e.g., before
+    // backfill runs) and MUST NEVER overwrite a valid cached `isOwner: true`.
+    let authoritativeCloudVerdict = false;
 
     if (isSignedInAccount && currentUser) {
       try {
-        // Read strictly from server-managed, client-read-only `entitlements/{uid}` collection.
-        const entitlementSnap = await getDoc(
-          doc(getFirestoreInstance(), "entitlements", currentUser.uid),
-        ).catch(() => null);
+        const entitlementDoc = await readFirestoreEntitlement(currentUser.uid);
 
-        if (entitlementSnap) {
-          cloudCheckSucceeded = true;
-          if (entitlementSnap.exists()) {
-            const data = entitlementSnap.data() || {};
-            dailyLimit =
-              typeof data.dailyLimit === "number" && data.dailyLimit > 0
-                ? data.dailyLimit
-                : DEFAULT_DAILY_LIMIT;
-            if (data.unlimitedOcr === true || data.tier === "owner") {
+        if (entitlementDoc?.exists) {
+          const data = entitlementDoc.data || {};
+          dailyLimit =
+            typeof data.dailyLimit === "number" && data.dailyLimit > 0
+              ? data.dailyLimit
+              : DEFAULT_DAILY_LIMIT;
+          if (data.unlimitedOcr === true || data.tier === "owner") {
+            isUnlimited = true;
+            reason = "server_entitlement";
+            authoritativeCloudVerdict = true;
+          }
+        }
+
+        // If the Firestore entitlement doc is missing OR does not yet grant owner,
+        // ask the Worker entitlement endpoint, which verifies owner server-side and
+        // idempotently backfills `entitlements/{uid}` on first login.
+        if (!isUnlimited) {
+          const serverEntitlement = await fetchServerEntitlement();
+          if (
+            serverEntitlement &&
+            typeof serverEntitlement.isOwner === "boolean" &&
+            (!serverEntitlement.uid || serverEntitlement.uid === currentUser.uid)
+          ) {
+            authoritativeCloudVerdict = true;
+            if (
+              typeof serverEntitlement.dailyLimit === "number" &&
+              serverEntitlement.dailyLimit > 0
+            ) {
+              dailyLimit = serverEntitlement.dailyLimit;
+            }
+            if (serverEntitlement.isOwner || serverEntitlement.unlimitedOcr) {
               isUnlimited = true;
-              reason = "server_entitlement";
+              reason = serverEntitlement.reason || "worker_entitlement_backfill";
+            } else {
+              isUnlimited = false;
+              reason = serverEntitlement.reason;
+            }
+          } else if (entitlementDoc?.exists) {
+            // Existing doc explicitly says non-owner and worker was unreachable;
+            // trust existing doc ONLY when it does not conflict with cached owner,
+            // or if there is no cached owner.
+            if (!hasCachedOwnerForUid) {
+              authoritativeCloudVerdict = true;
             }
           }
         }
@@ -272,7 +344,7 @@ async function syncOcrQuotaFromCloud(): Promise<OcrQuotaStatus> {
       }
     }
 
-    if (!cloudCheckSucceeded && hasCachedOwnerForUid) {
+    if (!authoritativeCloudVerdict && hasCachedOwnerForUid) {
       isUnlimited = true;
       reason = persistedOwner?.reason || "owner_cached";
     }
@@ -283,10 +355,10 @@ async function syncOcrQuotaFromCloud(): Promise<OcrQuotaStatus> {
       date: today,
       uid: activeUid,
       status,
-      syncedAt: cloudCheckSucceeded ? nowMs : 0,
+      syncedAt: authoritativeCloudVerdict ? nowMs : 0,
     };
 
-    if (cloudCheckSucceeded && isSignedInAccount) {
+    if (authoritativeCloudVerdict && isSignedInAccount) {
       await writePersistedOwnerCache({
         uid: activeUid,
         isOwner: isUnlimited,
@@ -309,16 +381,28 @@ async function syncOcrQuotaFromCloud(): Promise<OcrQuotaStatus> {
     return status;
   })();
 
-  backgroundSyncUid = activeUid;
-  backgroundSyncPromise = syncPromise;
+  if (!deps) {
+    backgroundSyncUid = activeUid;
+    backgroundSyncPromise = syncPromise;
+  }
   try {
     return await syncPromise;
   } finally {
-    if (backgroundSyncPromise === syncPromise) {
+    if (!deps && backgroundSyncPromise === syncPromise) {
       backgroundSyncPromise = null;
       backgroundSyncUid = null;
     }
   }
+}
+
+/**
+ * Triggers automatic owner entitlement verification & idempotent Firestore
+ * `entitlements/{uid}` backfill upon real account login.
+ */
+export async function refreshOwnerEntitlementOnLogin(
+  deps?: OcrEntitlementResolverDeps,
+): Promise<OcrQuotaStatus> {
+  return syncOcrQuotaFromCloud(deps);
 }
 
 export async function getOcrQuotaStatus(options?: {

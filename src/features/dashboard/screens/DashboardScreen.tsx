@@ -263,7 +263,7 @@ export const DashboardScreen: React.FC = () => {
       <View style={{ flex: 1, paddingTop: insets.top }}>
         <AppHeader
           title="Dashboard"
-          showAiChat={true}
+          showAiChat={showAiChat}
           onAiChatPress={handleOpenAiChat}
           showSettings={true}
         />
@@ -389,6 +389,7 @@ export const DashboardScreen: React.FC = () => {
           <DashboardQuickAddSection
             quickAddSlots={quickAddSlots}
             handleQuickAddPress={handleQuickAddPress}
+            showAiChat={showAiChat}
             handleOpenAiChat={handleOpenAiChat}
             handleOpenLiveVoice={handleOpenLiveVoice}
             isLiveVoiceActive={isLiveVoiceActive}

@@ -68,6 +68,7 @@ import {
 import { getAiMemories, type AiMemoryItem } from "../services/aiMemoryService";
 import { loadFreshAiDataset } from "../services/freshAiDataset";
 import { cancelVoiceRecording, stopAiSpeech } from "../services/aiVoiceService";
+import { evaluateAiAccessAsync } from "../services/aiAccessPolicy";
 
 const { LiveOverlayModule } = NativeModules;
 
@@ -367,6 +368,17 @@ function useLiveVoiceControllerState() {
     async (params: StartLiveSessionParams, previousTurns: LiveTranscriptTurn[] = []) => {
       const mySeq = ++sessionSeqRef.current;
       const isFreshSession = previousTurns.length === 0;
+
+      const access = await evaluateAiAccessAsync();
+      if (sessionSeqRef.current !== mySeq) return;
+      if (!access.canUseAi) {
+        showError(
+          access.isGuest
+            ? "Sign in with an account to use Financy AI Live Voice. Guest mode does not include AI."
+            : "Financy AI is not available for this session.",
+        );
+        return;
+      }
 
       const granted = await requestMicPermission();
       if (sessionSeqRef.current !== mySeq) return;

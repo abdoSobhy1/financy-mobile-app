@@ -283,19 +283,34 @@ export function useSettingsScreen() {
     return "Tap to sync your data with cloud";
   }, [isGuest, syncing, newSyncState?.isSyncing, isAuthenticated, syncState.lastSync]);
 
+  const executeSignOut = async () => {
+    try {
+      await dispatch(signOut()).unwrap();
+    } catch (e: any) {
+      showError(e?.message || "Failed to sign out cleanly. Please try again.");
+    }
+  };
+
+  const confirmLeaveGuestMode = () => {
+    showAlert(
+      "Leave Guest Mode?",
+      "Leaving Guest Mode permanently deletes all local guest transactions, wallets, budgets, and settings on this device before signing in. Export a backup from Settings first if you want to keep a copy.",
+      [
+        { text: "Stay as Guest", style: "cancel" },
+        {
+          text: "Delete & Continue",
+          style: "destructive",
+          onPress: () => {
+            void executeSignOut();
+          },
+        },
+      ],
+    );
+  };
+
   const handleSyncNow = async () => {
     if (!isAuthenticated || isGuest) {
-      showAlert(
-        "Cloud Sync Unavailable",
-        "Guest Mode stores your data locally on this device only. Sign in with an account to enable Firebase cloud backup and sync.",
-        [
-          { text: "Stay as Guest", style: "cancel" },
-          {
-            text: "Sign In",
-            onPress: () => dispatch(signOut()),
-          },
-        ],
-      );
+      confirmLeaveGuestMode();
       return;
     }
     if (syncing || newSyncState.isSyncing) {
@@ -453,7 +468,13 @@ export function useSettingsScreen() {
     ]);
   };
 
-  const handleSignOut = () => dispatch(signOut());
+  const handleSignOut = () => {
+    if (isGuest) {
+      confirmLeaveGuestMode();
+      return;
+    }
+    void executeSignOut();
+  };
 
   return {
     ...aiSettings,

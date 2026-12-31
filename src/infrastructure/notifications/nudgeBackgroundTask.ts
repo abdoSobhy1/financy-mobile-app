@@ -10,9 +10,106 @@ import {
 
 export const SMART_NUDGE_BACKGROUND_TASK = "FINANCY_SMART_NUDGE_BG_RESPONSE";
 const HANDLED_RESPONSES_KEY = "@financy_handled_notif_responses_v1";
+export const PENDING_JS_NUDGE_ACTIONS_KEY = "@financy_pending_js_nudge_actions_v1";
 // In-flight guard serializes concurrent claims within one JS runtime (e.g.
 // native headless task + bootstrap drain) without caching across AsyncStorage.clear().
 const inFlightClaimKeys = new Set<string>();
+
+export interface PendingJsNudgeAction {
+  responseKey: string;
+  notificationId: string;
+  actionId: string;
+  payload: Record<string, any>;
+  userText?: string;
+  receivedAtMs: number;
+}
+
+export async function loadPendingJsNudgeActions(): Promise<PendingJsNudgeAction[]> {
+  try {
+    const raw = await AsyncStorage.getItem(PENDING_JS_NUDGE_ACTIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PendingJsNudgeAction[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function enqueuePendingJsNudgeAction(
+  entry: PendingJsNudgeAction,
+): Promise<void> {
+  try {
+    const current = await loadPendingJsNudgeActions();
+    if (current.some((item) => item.responseKey === entry.responseKey)) return;
+    const next = [...current.slice(-29), entry];
+    await AsyncStorage.setItem(PENDING_JS_NUDGE_ACTIONS_KEY, JSON.stringify(next));
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function removePendingJsNudgeAction(responseKey: string): Promise<void> {
+  try {
+    const current = await loadPendingJsNudgeActions();
+    const next = current.filter((item) => item.responseKey !== responseKey);
+    if (next.length === 0) {
+      await AsyncStorage.removeItem(PENDING_JS_NUDGE_ACTIONS_KEY);
+    } else {
+      await AsyncStorage.setItem(PENDING_JS_NUDGE_ACTIONS_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+/**
+ * Drains durable JS-only background Quick Log / Smart Nudge actions persisted
+ * before `handleNudgeResponse` ran (recovering from mid-handle failure or OS kill).
+ */
+export async function drainPendingJsNudgeActions(): Promise<{
+  processed: number;
+  deduped: number;
+  failed: number;
+}> {
+  const entries = await loadPendingJsNudgeActions();
+  if (entries.length === 0) {
+    return { processed: 0, deduped: 0, failed: 0 };
+  }
+
+  const NotificationService = require("./notificationService").default;
+  let processed = 0;
+  let deduped = 0;
+  let failed = 0;
+
+  for (const entry of entries) {
+    const began = await tryBeginNotificationResponseKey(entry.responseKey);
+    if (!began) {
+      if (await isNotificationResponseCompleted(entry.responseKey)) {
+        await removePendingJsNudgeAction(entry.responseKey);
+      }
+      deduped += 1;
+      continue;
+    }
+
+    try {
+      await NotificationService.getInstance().handleNudgeResponse(
+        entry.actionId,
+        { ...entry.payload, responseKey: entry.responseKey },
+        new Date(entry.receivedAtMs || Date.now()),
+        entry.userText,
+      );
+      await completeNotificationResponseKey(entry.responseKey);
+      await removePendingJsNudgeAction(entry.responseKey);
+      processed += 1;
+    } catch (err) {
+      await releaseNotificationResponseKey(entry.responseKey);
+      failed += 1;
+      console.warn("[NudgeBackgroundTask] Retry of pending JS nudge action failed:", err);
+    }
+  }
+
+  return { processed, deduped, failed };
+}
 
 /**
  * Returns true only when `responseKey` was persistently recorded as completed
@@ -148,6 +245,18 @@ if (typeof TaskManager.defineTask === "function") {
         typeof (response as any).userText === "string"
           ? (response as any).userText
           : undefined;
+
+      // Persist action durably BEFORE handling so a mid-handle DB failure or OS kill
+      // on JS-only background Quick Log is retried cleanly on next launch.
+      await enqueuePendingJsNudgeAction({
+        responseKey,
+        notificationId,
+        actionId,
+        payload,
+        userText,
+        receivedAtMs: Date.now(),
+      });
+
       // Lazy require: notificationService imports the registrar from this
       // module; a top-level import here would be circular headless.
       const NotificationService = require("./notificationService").default;
@@ -159,6 +268,7 @@ if (typeof TaskManager.defineTask === "function") {
           userText,
         );
         await completeNotificationResponseKey(responseKey);
+        await removePendingJsNudgeAction(responseKey);
       } catch (err) {
         await releaseNotificationResponseKey(responseKey);
         throw err;
