@@ -103,7 +103,9 @@ import {
   checkModelSupportsImages,
   dedupeImageUris,
   deleteChatImageFiles,
+  loadChatImageForUpload,
   prepareAndPersistChatImage,
+  resolveChatImagesForUpload,
   type PersistedChatImage,
 } from "../services/aiChatMediaService";
 import {
@@ -462,6 +464,7 @@ export function useAiChatScreen() {
           shortLabel: m.shortLabel,
           used: rec?.requestCount || 0,
           rpd: meta?.rpd,
+          isApproximateQuota: meta?.isApproximateQuota,
           isRateLimited: Boolean(rec?.isRateLimited),
           cooldownRemainingSec: getModelCooldownRemainingSeconds(rec, nowMs),
           isSessionOverloaded: isModelOverloadedInSession(m.name),
@@ -798,6 +801,7 @@ export function useAiChatScreen() {
         ...item,
         used: rec?.requestCount || 0,
         rpd: meta?.rpd,
+        isApproximateQuota: meta?.isApproximateQuota,
         isRateLimited: Boolean(rec?.isRateLimited),
         cooldownRemainingSec: getModelCooldownRemainingSeconds(rec, nowMs),
         isSessionOverloaded: isModelOverloadedInSession(item.id),
@@ -1336,6 +1340,7 @@ export function useAiChatScreen() {
             userImageUri: effectiveImageUri,
             userImageUris: effectiveImageUris,
             preparedImages:
+              effectivePreparedImages.length >= effectiveImageUris.length &&
               effectivePreparedImages.length > 0
                 ? effectivePreparedImages
                 : undefined,
@@ -1676,10 +1681,7 @@ export function useAiChatScreen() {
       const draftImageUris = draftImages
         .map((img) => img.localUri)
         .filter(Boolean);
-      const draftPrepared = draftImages
-        .filter((img) => Boolean(img.base64))
-        .map((img) => ({ base64: img.base64, mimeType: img.mimeType }));
-      const hasImage = draftImageUris.length > 0 || draftPrepared.length > 0;
+      const hasImage = draftImageUris.length > 0;
       if (!textToSend && !hasImage) return;
 
       // Close double-submit window synchronously before any async validation await
@@ -1687,6 +1689,7 @@ export function useAiChatScreen() {
       setIsSending(true);
       const originalSessionSnapshot = activeSessionRef.current;
       const savedExistingUriSet = new Set(existingImageUrisRef.current);
+      let resolvedPreparedImages: Array<{ base64: string; mimeType: string }> = [];
 
       try {
         const outcome = await executeGuardedEditSubmission({
@@ -1717,6 +1720,23 @@ export function useAiChatScreen() {
                   "The selected model does not support images. Switch to a vision-capable model before sending photos.",
               };
             }
+            try {
+              resolvedPreparedImages = await resolveChatImagesForUpload(draftImages);
+            } catch (loadErr: any) {
+              return {
+                ok: false,
+                error:
+                  loadErr?.message ||
+                  "One or more existing photos could not be loaded from this device. Remove unavailable photos before saving your edit.",
+              };
+            }
+            if (resolvedPreparedImages.length !== draftImageUris.length) {
+              return {
+                ok: false,
+                error:
+                  "Could not load all attached photos for this edit. Remove unavailable photos and try again.",
+              };
+            }
             return { ok: true };
           },
           onClearDraft: () => {
@@ -1738,7 +1758,10 @@ export function useAiChatScreen() {
             executeSendTurn(textToSend, {
               userImageUri: draftImageUris[0],
               userImageUris: draftImageUris,
-              preparedImages: draftPrepared.length > 0 ? draftPrepared : undefined,
+              preparedImages:
+                resolvedPreparedImages.length > 0
+                  ? resolvedPreparedImages
+                  : undefined,
               imageWidth: draftImages[0]?.width,
               imageHeight: draftImages[0]?.height,
               overrideBaseMessages: baseMessages,
@@ -2195,6 +2218,24 @@ export function useAiChatScreen() {
           }));
         });
         existingImageUrisRef.current = new Set(targetImageUris);
+        // Eagerly hydrate existing images' base64 from disk in the background so
+        // editing + adding a new image keeps every photo ready for upload.
+        for (const uri of targetImageUris) {
+          loadChatImageForUpload(uri)
+            .then((loaded) => {
+              if (!isMountedRef.current) return;
+              setAttachedImages((prev) =>
+                prev.map((item) =>
+                  item.localUri === uri && !item.base64
+                    ? { ...item, base64: loaded.base64, mimeType: "image/jpeg" as const }
+                    : item,
+                ),
+              );
+            })
+            .catch(() => {
+              // Handled honestly at submit time via resolveChatImagesForUpload
+            });
+        }
         return;
       }
 
@@ -2522,7 +2563,9 @@ export function useAiChatScreen() {
                 await dispatch(updateBudget({ id, updates })).unwrap();
               },
             },
-            `ai_${messageId}_${action.id}`,
+            action.id.startsWith("live_prop_")
+              ? `ai_live_${action.id}`
+              : `ai_${messageId}_${action.id}`,
           );
           if (applied) savedCount += 1;
         }

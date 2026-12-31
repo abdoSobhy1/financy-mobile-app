@@ -6,6 +6,7 @@ import { detectCategory, parseVoiceInput } from "../../voice/services/voiceParse
 import { findPrimaryCashWallet } from "../../wallets/services/widgetDataService";
 import {
   enqueuePendingProposal,
+  enqueuePendingProposalIdempotent,
   resolveWithLearnedRules,
   type PendingProposal,
 } from "./learningRulesService";
@@ -94,6 +95,7 @@ function formatPendingSourceNote(source: string, sender?: string | null): string
 export async function enqueueNotificationQuickReplyToPending(
   rawText: string,
   now: Date = new Date(),
+  responseKey?: string,
 ): Promise<NotificationQuickReplyResult> {
   const cleaned = (rawText || "").trim();
   if (!cleaned) {
@@ -135,7 +137,8 @@ export async function enqueueNotificationQuickReplyToPending(
   const created: PendingProposal[] = [];
   const nowMs = now.getTime();
 
-  for (const entry of parsedEntries) {
+  for (let idx = 0; idx < parsedEntries.length; idx += 1) {
+    const entry = parsedEntries[idx];
     const txType: "income" | "expense" = entry.type === "income" ? "income" : "expense";
     const lookupText = entry.entityName || entry.description || cleaned;
     let categoryId =
@@ -176,12 +179,22 @@ export async function enqueueNotificationQuickReplyToPending(
       rawText: "",
     };
 
-    const proposal = await enqueuePendingProposal({
-      source: "notification_reply",
-      parsed: enriched,
-      possibleDuplicate: false,
-      now: nowMs,
-    });
+    const proposal = responseKey
+      ? (
+          await enqueuePendingProposalIdempotent({
+            source: "notification_reply",
+            parsed: enriched,
+            possibleDuplicate: false,
+            now: nowMs,
+            dedupeFingerprint: `notif_reply::${responseKey}::${idx}`,
+          })
+        ).proposal
+      : await enqueuePendingProposal({
+          source: "notification_reply",
+          parsed: enriched,
+          possibleDuplicate: false,
+          now: nowMs,
+        });
     created.push(proposal);
   }
 

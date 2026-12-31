@@ -697,8 +697,8 @@ export interface GroundedNumberValidationResult {
 }
 
 /**
- * Strips date/time strings and markdown list markers so they are not mistaken
- * for ungrounded financial figures.
+ * Strips date/time strings, calendar durations (without currency/percent), and
+ * markdown list markers so they are not mistaken for ungrounded financial figures.
  */
 function maskNonFinancialNumericTokens(text: string): string {
   return normalizeLocalizedDigits(text)
@@ -710,8 +710,66 @@ function maskNonFinancialNumericTokens(text: string): string {
     .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm|ص|م)?\b/gi, " ")
     // Numbered markdown list prefixes at start of line: "1. " "2) "
     .replace(/^\s*\d{1,2}[.)]\s+/gm, " ")
+    // Calendar month-day expressions (e.g. "31 Dec", "Dec 31", "31 ديسمبر")
+    .replace(
+      /\b\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|يناير|فبراير|مارس|ابريل|أبريل|مايو|يونيو|يوليو|اغسطس|أغسطس|سبتمبر|اكتوبر|أكتوبر|نوفمبر|ديسمبر)(?![A-Za-z\u0600-\u06FF])/gi,
+      " ",
+    )
+    .replace(
+      /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?\b/gi,
+      " ",
+    )
+    // Non-currency time durations (e.g. "last 30 days", "12 months", "24 hours", "60 seconds", "30 يوم")
+    .replace(
+      /\b\d{1,3}\s+(?:days?|weeks?|months?|years?|hours?|minutes?|mins?|seconds?|secs?|يوم(?:ا|ًا)?|أيام|ايام|أسبوع|اسبوع|أسابيع|شهر(?:ا|ًا)?|شهور|أشهر|ساعة|ساعات|دقيقة|دقائق|ثانية|ثواني)(?![A-Za-z\u0600-\u06FF])/gi,
+      " ",
+    )
     // Years like 2024..2035
     .replace(/\b20[2-3]\d\b/g, " ");
+}
+
+const ARABIC_SPELLED_VALUE_MAP: ReadonlyArray<[RegExp, number]> = [
+  [/^(?:مليونين|مليونان)$/, 2_000_000],
+  [/^مليون$/, 1_000_000],
+  [/^(?:عشرة|عشر)\s+(?:آلاف|الاف)$/, 10_000],
+  [/^(?:تسعة|تسع)\s+(?:آلاف|الاف)$/, 9_000],
+  [/^(?:ثمانية|تمانية|ثمان|تمن)\s+(?:آلاف|الاف)$/, 8_000],
+  [/^(?:سبعة|سبع)\s+(?:آلاف|الاف)$/, 7_000],
+  [/^(?:ستة|ست)\s+(?:آلاف|الاف)$/, 6_000],
+  [/^(?:خمسة|خمس)\s+(?:آلاف|الاف)$/, 5_000],
+  [/^(?:أربعة|اربعة|أربع|اربع)\s+(?:آلاف|الاف)$/, 4_000],
+  [/^(?:تلاتة|ثلاثة|تلت|ثلاث)\s+(?:آلاف|الاف)$/, 3_000],
+  [/^(?:ألفين|الفين|ألفان|الفان)$/, 2_000],
+  [/^(?:ألف|الف)$/, 1_000],
+  [/^(?:تسعمية|تسعمائة)$/, 900],
+  [/^(?:تمنمية|ثمنمية|ثمانمائة)$/, 800],
+  [/^(?:سبعمية|سبعمائة)$/, 700],
+  [/^(?:ستمية|ستمائة)$/, 600],
+  [/^(?:خمسمية|خمسمائة)$/, 500],
+  [/^(?:ربعمية|ربعمائة|أربعمية)$/, 400],
+  [/^(?:تلتمية|تلتماية|ثلاثمائة|تلاتمية)$/, 300],
+  [/^(?:ميتين|مئتين|مئتان)$/, 200],
+  [/^(?:مية|مائة)$/, 100],
+  [/^تسعين$/, 90],
+  [/^(?:ثمانين|تمانين)$/, 80],
+  [/^سبعين$/, 70],
+  [/^ستين$/, 60],
+  [/^خمسين$/, 50],
+  [/^(?:أربعين|اربعين)$/, 40],
+  [/^(?:تلاتين|ثلاثين)$/, 30],
+  [/^عشرين$/, 20],
+  [/^(?:عشرة|عشر)$/, 10],
+];
+
+const SPELLED_ARABIC_AMOUNT_REGEX =
+  /(?:^|[^\u0600-\u06FF])((?:واحد|اتنين|اثنين|تلاتة|ثلاثة|تلت|ثلاث|أربعة|اربعة|أربع|اربع|خمسة|خمس|ستة|ست|سبعة|سبع|ثمانية|تمانية|ثمان|تمن|تسعة|تسع|عشرة|عشر|عشرين|تلاتين|ثلاثين|أربعين|اربعين|خمسين|ستين|سبعين|ثمانين|تمانين|تسعين|مية|مائة|ميتين|مئتين|مئتان|تلتمية|تلتماية|ثلاثمائة|تلاتمية|ربعمية|ربعمائة|أربعمية|خمسمية|خمسمائة|ستمية|ستمائة|سبعمية|سبعمائة|تمنمية|ثمنمية|ثمانمائة|تسعمية|تسعمائة|ألف|الف|ألفين|الفين|ألفان|الفان|آلاف|الاف|مليون|مليونين|مليونان|ملايين)(?:\s+(?:آلاف|الاف|ملايين))?)\s+(?:جنيه|جنيها|جنيهًا|في\s*المية|في\s*المئة|بالمية|بالمئة)/g;
+
+function parseSimpleArabicSpelledNumber(phrase: string): number | null {
+  const clean = phrase.replace(/\s+/g, " ").trim();
+  for (const [rx, val] of ARABIC_SPELLED_VALUE_MAP) {
+    if (rx.test(clean)) return val;
+  }
+  return null;
 }
 
 /**
@@ -792,6 +850,22 @@ export function validateGroundedNumbers(
     if (!isValueAllowed(val) && !seen.has(rawNum)) {
       seen.add(rawNum);
       ungrounded.push({ raw: rawNum, value: val });
+    }
+  }
+
+  // Also check spelled-out Arabic currency/percent amounts (e.g. "خمسة آلاف جنيه").
+  // Unambiguous words matching an allowed value pass to avoid false positives.
+  SPELLED_ARABIC_AMOUNT_REGEX.lastIndex = 0;
+  let spelledMatch: RegExpExecArray | null;
+  while ((spelledMatch = SPELLED_ARABIC_AMOUNT_REGEX.exec(masked)) !== null) {
+    const phrase = spelledMatch[1].trim();
+    const before = masked.slice(0, spelledMatch.index).trimEnd();
+    if (/\d$/.test(before)) continue; // Digit + multiplier already checked above
+    const parsedVal = parseSimpleArabicSpelledNumber(phrase);
+    if (parsedVal !== null && isValueAllowed(parsedVal)) continue;
+    if (!seen.has(phrase)) {
+      seen.add(phrase);
+      ungrounded.push({ raw: phrase, value: parsedVal ?? NaN });
     }
   }
 
@@ -941,14 +1015,14 @@ export function validateContextualFinancialClaims(
     rules.push({
       metric: "today_expenses",
       labelPattern:
-        /(?:today(?:'s)?\s+(?:total\s+)?(?:expenses?|spend(?:ing)?)|spent\s+today|(?:إجمالي\s*)?(?:مصاريف|مصروفات)\s*النهار(?:دة|ده)|صرفت\s*النهار(?:دة|ده))/i,
+        /(?:today(?:'s)?\s+(?:total\s+)?(?:expenses?|spend(?:ing)?)|(?:today\s+)?(?:you\s+)?spent\s+today|today\s+you\s+spent|(?:إجمالي\s*)?(?:مصاريفك?|مصروفاتك?)\s*النهار(?:دة|ده)|صرفت\s*النهار(?:دة|ده))/i,
       expectedValues: [normalizeMoney(snapshot.todaySummary.expenseTotal)],
       primaryExpected: normalizeMoney(snapshot.todaySummary.expenseTotal),
     });
     rules.push({
       metric: "today_income",
       labelPattern:
-        /(?:today(?:'s)?\s+(?:total\s+)?income|earned\s+today|(?:إجمالي\s*)?دخل\s*النهار(?:دة|ده))/i,
+        /(?:today(?:'s)?\s+(?:total\s+)?income|earned\s+today|(?:إجمالي\s*)?دخل(?:ك)?\s*النهار(?:دة|ده))/i,
       expectedValues: [normalizeMoney(snapshot.todaySummary.incomeTotal)],
       primaryExpected: normalizeMoney(snapshot.todaySummary.incomeTotal),
     });
@@ -958,14 +1032,14 @@ export function validateContextualFinancialClaims(
     rules.push({
       metric: "yesterday_expenses",
       labelPattern:
-        /(?:yesterday(?:'s)?\s+(?:total\s+)?(?:expenses?|spend(?:ing)?)|spent\s+yesterday|(?:إجمالي\s*)?(?:مصاريف|مصروفات)\s*(?:إمبارح|امبارح|أمس)|صرفت\s*(?:إمبارح|امبارح|أمس))/i,
+        /(?:yesterday(?:'s)?\s+(?:total\s+)?(?:expenses?|spend(?:ing)?)|spent\s+yesterday|yesterday\s+you\s+spent|(?:إجمالي\s*)?(?:مصاريفك?|مصروفاتك?)\s*(?:إمبارح|امبارح|أمس)|صرفت\s*(?:إمبارح|امبارح|أمس))/i,
       expectedValues: [normalizeMoney(snapshot.yesterdaySummary.expenseTotal)],
       primaryExpected: normalizeMoney(snapshot.yesterdaySummary.expenseTotal),
     });
     rules.push({
       metric: "yesterday_income",
       labelPattern:
-        /(?:yesterday(?:'s)?\s+(?:total\s+)?income|(?:إجمالي\s*)?دخل\s*(?:إمبارح|امبارح|أمس))/i,
+        /(?:yesterday(?:'s)?\s+(?:total\s+)?income|(?:إجمالي\s*)?دخل(?:ك)?\s*(?:إمبارح|امبارح|أمس))/i,
       expectedValues: [normalizeMoney(snapshot.yesterdaySummary.incomeTotal)],
       primaryExpected: normalizeMoney(snapshot.yesterdaySummary.incomeTotal),
     });
@@ -974,7 +1048,7 @@ export function validateContextualFinancialClaims(
   rules.push({
     metric: "period_expenses",
     labelPattern:
-      /(?:(?:this\s+month(?:'s)?|monthly|period|total)\s+(?:expenses?|spend(?:ing)?)|(?:إجمالي\s*)?(?:مصاريف|مصروفات)\s*(?:الشهر(?:\s*ده)?|الفترة))/i,
+      /(?:(?:this\s+month(?:'s)?|monthly|period|total)\s+(?:expenses?|spend(?:ing)?)|this\s+month\s+you\s+spent|(?:إجمالي\s*)?(?:مصاريفك?|مصروفاتك?)\s*(?:الشهر(?:\s*ده)?|الفترة))/i,
     expectedValues: [normalizeMoney(snapshot.summary.totalExpenses)],
     primaryExpected: normalizeMoney(snapshot.summary.totalExpenses),
   });
@@ -1031,9 +1105,9 @@ export function validateContextualFinancialClaims(
       // Skip if this is an arithmetic expression (handled by equation validator)
       if (/^\s*[+*×÷/]/.test(afterLabel)) continue;
 
-      // Capture the first number immediately tied to the metric label (including dash/em-dash separators in headings)
+      // Capture the first number immediately tied to the metric label (including natural phrasing & heading separators)
       const valueMatch = afterLabel.match(
-        /^\s*(?:\([^)]{1,16}\)\s*)?(?::|—|–|-\s+|is|was|are|equals?|=|≈|at|of|totall?ing|هو|هي|كان|كانت|وصلت?|بلغت?|يساوي|تساوي|بـ?|حوالي)?\s*(-?\d[\d,]*(?:\.\d+)?)\s*(?:%|جنيه|ج\.م|جم|egp|le|usd|eur|sar|aed|£|\$)?/i,
+        /^\s*(?:\([^)]{1,16}\)\s*)?(?::|—|–|-\s+|(?:is|was|are)\s+(?:currently\s+|around\s+|about\s+)?|came\s+to|comes?\s+to|stands?\s+at|reached|hit|totaled|totall?ing|equals?|=|≈|at|of|هو|هي|كان|كانت|وصلت?(?:\s+لـ?)?|بلغت?|عاملة?|عملت?|طلعت?|بقت?|بقيت?|يساوي|تساوي|بـ?|حوالي|تقريب[اًا]|دلوقتي)?\s*(?:لـ?\s*)?(-?\d[\d,]*(?:\.\d+)?)\s*(?:%|جنيه|ج\.م|جم|egp|le|usd|eur|sar|aed|£|\$)?/i,
       );
       if (!valueMatch) continue;
 

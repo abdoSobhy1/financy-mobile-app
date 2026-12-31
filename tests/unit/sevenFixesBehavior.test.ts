@@ -213,14 +213,29 @@ export async function runSevenFixesBehaviorTests(): Promise<void> {
     }
   }
 
-  // When local worker source is present, also verify worker allowlist & multi-image validator behaviorally
+  // When local worker source is present, also verify worker allowlist, multi-image validator,
+  // contextRefresh, and 429 rateLimitReasons behaviorally; otherwise log an explicit notice.
   const workerPath = path.join(repoRoot, "workers", "gemini", "src", "index.js");
-  if (fs.existsSync(workerPath)) {
+  if (!fs.existsSync(workerPath)) {
+    console.warn(
+      "[sevenFixesBehavior] NOTICE: workers/gemini/src/index.js is absent (gitignored). Skipping local worker AST/VM check; live deployed worker proof recorded for version 473a95a8-1519-49de-9104-eec7cdbc56ae.",
+    );
+  } else {
     const workerSrc = read("workers/gemini/src/index.js");
     assert.ok(workerSrc.includes('"gemini-helium"'), "Worker allowlist includes exact 'gemini-helium'");
     assert.ok(
       workerSrc.includes("maxMediaCount = 4"),
       "Worker supports up to 4 images per message",
+    );
+    assert.ok(
+      workerSrc.includes('msg?.type === "contextRefresh"'),
+      "Worker /live handler supports contextRefresh frames",
+    );
+    assert.ok(
+      workerSrc.includes("rateLimitReasons") &&
+        workerSrc.includes("quotaId") &&
+        workerSrc.includes("retryDelay"),
+      "Worker propagates rateLimitReasons with quotaId and retryDelay",
     );
 
     const runnableWorkerSrc = workerSrc

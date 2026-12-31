@@ -1683,11 +1683,13 @@ export async function sendAiChatMessage({
     : undefined;
 
   const resolvedImages: PreparedImage[] =
-    providedPreparedImages.length > 0
-      ? providedPreparedImages
-      : allImageUris.length > 0
-        ? await loadChatImagesForUpload(allImageUris)
-        : [];
+    allImageUris.length > 0 && providedPreparedImages.length < allImageUris.length
+      ? await loadChatImagesForUpload(allImageUris)
+      : providedPreparedImages.length > 0
+        ? providedPreparedImages
+        : allImageUris.length > 0
+          ? await loadChatImagesForUpload(allImageUris)
+          : [];
 
   const sanitizeUserTurn = (text: string) =>
     String(text || "")

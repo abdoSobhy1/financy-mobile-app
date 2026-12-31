@@ -1005,6 +1005,15 @@ export async function runBlockerHandlerTests(): Promise<void> {
       };
 
       // Put an image on u1 so edit-replace runs async getAIConfig() vision validation
+      const FileSystemMod: any = require("expo-file-system/legacy");
+      const origFsRead = FileSystemMod.readAsStringAsync;
+      const tinyValidJpegB64 = Buffer.from([
+        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+        0x01, 0x01, 0x00, 0x48, 0x00, 0x48, 0x00, 0x00, 0xff, 0xd9,
+      ]).toString("base64");
+      FileSystemMod.readAsStringAsync = async (uri: string) =>
+        uri === "file:///retained_receipt.jpg" ? tinyValidJpegB64 : origFsRead(uri);
+
       const imgSession = {
         ...fourMsgSession,
         messages: [
@@ -1052,6 +1061,7 @@ export async function runBlockerHandlerTests(): Promise<void> {
       configDeferred.resolve({ provider: "gemini", model: "gemini-3.8-flash" });
       await new Promise((r) => setTimeout(r, 40));
 
+      FileSystemMod.readAsStringAsync = origFsRead;
       assert.equal(
         sendCallCount,
         1,

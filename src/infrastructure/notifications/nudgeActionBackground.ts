@@ -1,7 +1,9 @@
 import { NativeModules, Platform } from "react-native";
 import {
-  claimNotificationResponseKey,
+  completeNotificationResponseKey,
+  isNotificationResponseCompleted,
   releaseNotificationResponseKey,
+  tryBeginNotificationResponseKey,
 } from "./nudgeBackgroundTask";
 
 export interface NativeNudgeActionPayload {
@@ -58,9 +60,13 @@ export async function processNativeNudgeAction(
       ? (NativeModules?.SmartNudgeNativeModule as NativeNudgeBridgeLike | undefined)
       : undefined);
 
-  const claimed = await claimNotificationResponseKey(responseKey);
-  if (!claimed) {
-    await bridge?.acknowledgePendingAction?.(responseKey).catch(() => {});
+  const began = await tryBeginNotificationResponseKey(responseKey);
+  if (!began) {
+    // Only ack when already completed persistently; concurrent in-flight calls
+    // must NOT ack before the winning handler finishes and persists completion.
+    if (await isNotificationResponseCompleted(responseKey)) {
+      await bridge?.acknowledgePendingAction?.(responseKey).catch(() => {});
+    }
     return { handled: false, deduped: true };
   }
 
@@ -72,6 +78,7 @@ export async function processNativeNudgeAction(
 
   const data: Record<string, any> = {
     type: "smart_nudge",
+    responseKey,
     nudgeId,
     templateId: taskData.templateId || "unknown",
     intent: taskData.intent || "cash_capture",
@@ -100,6 +107,8 @@ export async function processNativeNudgeAction(
     throw err;
   }
 
+  // Persist handled key and acknowledge native queue ONLY after handling succeeds.
+  await completeNotificationResponseKey(responseKey);
   await bridge?.acknowledgePendingAction?.(responseKey).catch(() => {});
 
   if (result?.pendingAdded && result.pendingAdded > 0) {

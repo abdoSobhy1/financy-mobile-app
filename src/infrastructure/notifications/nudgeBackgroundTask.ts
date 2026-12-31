@@ -15,11 +15,27 @@ const HANDLED_RESPONSES_KEY = "@financy_handled_notif_responses_v1";
 const inFlightClaimKeys = new Set<string>();
 
 /**
- * Persistently deduplicates notification responses across native headless
- * execution, JS background task, and foreground cold-start replay so
- * yesterday's tap never replays today and concurrent handlers never duplicate.
+ * Returns true only when `responseKey` was persistently recorded as completed
+ * (never true for an in-flight call killed mid-handle).
  */
-export async function claimNotificationResponseKey(responseKey: string): Promise<boolean> {
+export async function isNotificationResponseCompleted(responseKey: string): Promise<boolean> {
+  try {
+    const raw = await AsyncStorage.getItem(HANDLED_RESPONSES_KEY);
+    if (!raw) return false;
+    const list: string[] = JSON.parse(raw);
+    return Array.isArray(list) && list.includes(responseKey);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Phase 1 of two-phase notification action claim: checks in-memory in-flight
+ * guard and persisted completed keys WITHOUT persisting to AsyncStorage yet.
+ * If the process is killed or times out mid-handle, the durable native queue
+ * retains the action and retries it cleanly on next launch.
+ */
+export async function tryBeginNotificationResponseKey(responseKey: string): Promise<boolean> {
   if (inFlightClaimKeys.has(responseKey)) {
     return false;
   }
@@ -27,17 +43,46 @@ export async function claimNotificationResponseKey(responseKey: string): Promise
   try {
     const raw = await AsyncStorage.getItem(HANDLED_RESPONSES_KEY);
     const list: string[] = raw ? JSON.parse(raw) : [];
-    if (list.includes(responseKey)) {
+    if (Array.isArray(list) && list.includes(responseKey)) {
+      inFlightClaimKeys.delete(responseKey);
       return false;
     }
-    const next = [...list.slice(-79), responseKey];
-    await AsyncStorage.setItem(HANDLED_RESPONSES_KEY, JSON.stringify(next));
     return true;
   } catch {
     return true;
+  }
+}
+
+/**
+ * Phase 2 of two-phase claim: persists the completed key to AsyncStorage ONLY
+ * after the handler succeeded, then releases the in-flight memory lock.
+ */
+export async function completeNotificationResponseKey(responseKey: string): Promise<void> {
+  try {
+    const raw = await AsyncStorage.getItem(HANDLED_RESPONSES_KEY);
+    const list: string[] = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(list) || !list.includes(responseKey)) {
+      const safeList = Array.isArray(list) ? list : [];
+      const next = [...safeList.slice(-79), responseKey];
+      await AsyncStorage.setItem(HANDLED_RESPONSES_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Non-fatal: native ack or next dedupe check handles fallback
   } finally {
     inFlightClaimKeys.delete(responseKey);
   }
+}
+
+/**
+ * Persistently deduplicates notification responses across native headless
+ * execution, JS background task, and foreground cold-start replay so
+ * yesterday's tap never replays today and concurrent handlers never duplicate.
+ */
+export async function claimNotificationResponseKey(responseKey: string): Promise<boolean> {
+  const began = await tryBeginNotificationResponseKey(responseKey);
+  if (!began) return false;
+  await completeNotificationResponseKey(responseKey);
+  return true;
 }
 
 export async function releaseNotificationResponseKey(responseKey: string): Promise<void> {
@@ -96,8 +141,8 @@ if (typeof TaskManager.defineTask === "function") {
       await Notifications.dismissNotificationAsync?.(notificationId).catch(() => {});
 
       const responseKey = `${notificationId}::${actionId}`;
-      const claimed = await claimNotificationResponseKey(responseKey);
-      if (!claimed) return;
+      const began = await tryBeginNotificationResponseKey(responseKey);
+      if (!began) return;
 
       const userText =
         typeof (response as any).userText === "string"
@@ -109,10 +154,11 @@ if (typeof TaskManager.defineTask === "function") {
       try {
         await NotificationService.getInstance().handleNudgeResponse(
           actionId,
-          payload,
+          { ...payload, responseKey },
           new Date(),
           userText,
         );
+        await completeNotificationResponseKey(responseKey);
       } catch (err) {
         await releaseNotificationResponseKey(responseKey);
         throw err;

@@ -219,6 +219,7 @@ function useLiveVoiceControllerState() {
   const lastOverlaySyncMsRef = useRef<number>(0);
   const autoReconnectTimestampsRef = useRef<number[]>([]);
   const sessionSeqRef = useRef<number>(0);
+  const confirmingProposalRef = useRef<boolean>(false);
 
   const [includeSecretVaults, setIncludeSecretVaults] = useState(false);
 
@@ -690,8 +691,9 @@ function useLiveVoiceControllerState() {
   const handleConfirmProposal = useCallback(
     async (proposalId: string) => {
       const proposal = pendingProposals.find((p) => p.id === proposalId);
-      if (!proposal || confirmingProposalId) return;
+      if (!proposal || confirmingProposalId || confirmingProposalRef.current) return;
 
+      confirmingProposalRef.current = true;
       touchActivity();
       setConfirmingProposalId(proposalId);
       try {
@@ -823,6 +825,7 @@ function useLiveVoiceControllerState() {
       } catch (err: any) {
         showError(err?.message || "Could not apply change.");
       } finally {
+        confirmingProposalRef.current = false;
         setConfirmingProposalId(null);
       }
     },

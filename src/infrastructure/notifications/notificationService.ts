@@ -979,52 +979,71 @@ class NotificationService {
       if (!replyText) {
         return { route: "quick_add" };
       }
-      state = applyNudgeAction(state, "quick_cash", now, nudgeId);
-      await saveNudgeRuntimeState(state);
 
-      try {
-        const {
-          enqueueNotificationQuickReplyToPending,
-        } = require("../../features/transactions/services/pendingCaptureService");
-        const result = await enqueueNotificationQuickReplyToPending(replyText, now);
-        if (result.ok && result.created.length > 0) {
-          const count = result.created.length;
-          // Per owner decision: on successful Quick Log, dismiss the nudge
-          // cleanly and do NOT post a lingering follow-up notification in the
-          // tray. The entry waits quietly in Pending Review for confirmation.
-          const nativeMod = getNativeSmartNudgeModule();
-          if (nudgeId && nativeMod?.dismissNudgeNotification) {
-            await nativeMod.dismissNudgeNotification(nudgeId).catch(() => {});
-          }
-          if (nudgeId) {
-            await Notifications.dismissNotificationAsync?.(nudgeId).catch(() => {});
-          }
-          return { route: null, pendingAdded: count };
-        }
+      const responseKey =
+        typeof data.responseKey === "string" && data.responseKey.trim()
+          ? data.responseKey.trim()
+          : undefined;
+      const {
+        enqueueNotificationQuickReplyToPending,
+      } = require("../../features/transactions/services/pendingCaptureService");
+      // Let insert/SQLite errors propagate (never swallow as success!) so
+      // callers release the claim, keep the notification queued, and retry.
+      const result = await enqueueNotificationQuickReplyToPending(
+        replyText,
+        now,
+        responseKey,
+      );
+      if (result.ok && result.created.length > 0) {
+        state = applyNudgeAction(state, "quick_cash", now, nudgeId);
+        await saveNudgeRuntimeState(state);
+        const count = result.created.length;
+        // Per owner decision: on successful Quick Log, dismiss the nudge
+        // cleanly and do NOT post a lingering follow-up notification in the
+        // tray. The entry waits quietly in Pending Review for confirmation.
         const nativeMod = getNativeSmartNudgeModule();
-        if (nativeMod?.showResultNotification) {
-          await nativeMod
-            .showResultNotification(
-              `nudge-reply-err-${now.getTime()}`,
-              "Could not detect an amount",
-              "Include a number like \"Transport 70\" or tap to enter manually.",
-              "financy://quick-add?wallet=cash&focus=amount",
-              true,
-            )
-            .catch(() => {});
-        } else {
-          await Notifications.scheduleNotificationAsync({
-            content: {
-              title: "Could not detect an amount",
-              body: "Include a number like \"Transport 70\" or tap to enter manually.",
-              data: { type: "smart_nudge" },
-              sound: false,
-            },
-            trigger: null,
-          }).catch(() => {});
+        if (nudgeId && nativeMod?.dismissNudgeNotification) {
+          await nativeMod.dismissNudgeNotification(nudgeId).catch(() => {});
         }
-      } catch (err) {
-        console.warn("[NotificationService] Quick reply capture failed:", err);
+        if (nudgeId) {
+          await Notifications.dismissNotificationAsync?.(nudgeId).catch(() => {});
+        }
+        return { route: null, pendingAdded: count };
+      }
+      if (
+        !result.ok &&
+        result.reason !== "EMPTY_TEXT" &&
+        result.reason !== "NO_AMOUNT_FOUND"
+      ) {
+        throw new Error(
+          `Quick Log pending insert failed (${result.reason || "UNKNOWN"}).`,
+        );
+      }
+      if (result.ok && result.created.length === 0) {
+        throw new Error("Quick Log insert returned zero pending proposals.");
+      }
+
+      const nativeMod = getNativeSmartNudgeModule();
+      if (nativeMod?.showResultNotification) {
+        await nativeMod
+          .showResultNotification(
+            `nudge-reply-err-${now.getTime()}`,
+            "Could not detect an amount",
+            "Include a number like \"Transport 70\" or tap to enter manually.",
+            "financy://quick-add?wallet=cash&focus=amount",
+            true,
+          )
+          .catch(() => {});
+      } else {
+        await Notifications.scheduleNotificationAsync({
+          content: {
+            title: "Could not detect an amount",
+            body: "Include a number like \"Transport 70\" or tap to enter manually.",
+            data: { type: "smart_nudge" },
+            sound: false,
+          },
+          trigger: null,
+        }).catch(() => {});
       }
       return { route: null, pendingAdded: 0 };
     }

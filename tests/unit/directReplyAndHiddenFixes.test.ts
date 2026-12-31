@@ -64,8 +64,10 @@ export async function runDirectReplyAndHiddenFixesTests(): Promise<void> {
   const bgSrc = read("src/infrastructure/notifications/nudgeBackgroundTask.ts");
   assert.ok(bgSrc.includes("void registerNudgeBackgroundTask();"), "background task registers at module scope");
   assert.ok(!bgSrc.includes("TaskManager.isTaskRegisteredAsync") && !bgSrc.includes("Notifications.isTaskRegisteredAsync"), "stale-registry guard removed");
+  const bgTaskBody = bgSrc.slice(bgSrc.indexOf("TaskManager.defineTask("));
   assert.ok(
-    bgSrc.indexOf("dismissNotificationAsync") < bgSrc.indexOf("claimNotificationResponseKey(responseKey)"),
+    bgTaskBody.indexOf("dismissNotificationAsync") >= 0 &&
+      bgTaskBody.indexOf("dismissNotificationAsync") < bgTaskBody.indexOf("tryBeginNotificationResponseKey(responseKey)"),
     "notification dismissed before claim/handle so RemoteInput spinner stops first",
   );
   assert.ok(bgSrc.includes('require("./notificationService")'), "circular top-level import avoided headless");

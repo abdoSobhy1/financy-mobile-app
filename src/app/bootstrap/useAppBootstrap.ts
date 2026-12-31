@@ -61,7 +61,12 @@ import {
 import { db } from "../../infrastructure/database/repositories";
 import { subscribeSmsConfig } from "../../features/sms/services/smsConfigService";
 import NotificationService from "../../infrastructure/notifications/notificationService";
-import { claimNotificationResponseKey } from "../../infrastructure/notifications/nudgeBackgroundTask";
+import {
+  claimNotificationResponseKey,
+  completeNotificationResponseKey,
+  releaseNotificationResponseKey,
+  tryBeginNotificationResponseKey,
+} from "../../infrastructure/notifications/nudgeBackgroundTask";
 import { getDateRangeForBillingPeriod } from "../../shared/utils";
 import { AlertService } from "../../shared/services/AlertService";
 
@@ -318,24 +323,32 @@ export function useAppBootstrap() {
       if (handledNotifKeys.has(responseKey)) return;
       handledNotifKeys.add(responseKey);
 
-      const claimed = await claimNotificationResponseKey(responseKey);
-      await Notifications.clearLastNotificationResponseAsync?.().catch(() => {});
-      if (!claimed) return;
-
       const data = response.notification.request.content.data as any;
 
       // Smart Nudge actions (Quick Log direct reply, Voice, Clean Day, Snooze) & body tap
       if (data?.type === "smart_nudge") {
+        const began = await tryBeginNotificationResponseKey(responseKey);
+        if (!began) return;
         const userText =
           typeof (response as any).userText === "string"
             ? (response as any).userText
             : undefined;
-        const result = await NotificationService.getInstance().handleNudgeResponse(
-          response.actionIdentifier,
-          data,
-          new Date(),
-          userText,
-        );
+        let result: Awaited<ReturnType<NotificationService["handleNudgeResponse"]>>;
+        try {
+          result = await NotificationService.getInstance().handleNudgeResponse(
+            response.actionIdentifier,
+            { ...data, responseKey },
+            new Date(),
+            userText,
+          );
+          await completeNotificationResponseKey(responseKey);
+          await Notifications.clearLastNotificationResponseAsync?.().catch(() => {});
+        } catch (err) {
+          handledNotifKeys.delete(responseKey);
+          await releaseNotificationResponseKey(responseKey);
+          console.warn("[Bootstrap] Smart nudge handling failed; kept for retry:", err);
+          return;
+        }
         if (result.pendingAdded && result.pendingAdded > 0) {
           store.dispatch(invalidateTransactions());
           return;
@@ -363,6 +376,10 @@ export function useAppBootstrap() {
         }
         return;
       }
+
+      const claimed = await claimNotificationResponseKey(responseKey);
+      await Notifications.clearLastNotificationResponseAsync?.().catch(() => {});
+      if (!claimed) return;
 
       // Pending Review & SMS notifications (including stale-notification dismissal
       // after in-app confirmation and fallback manual-add prefill on DB failure).

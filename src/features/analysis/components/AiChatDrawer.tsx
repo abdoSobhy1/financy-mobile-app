@@ -21,6 +21,7 @@ export interface DrawerModelQuotaItem {
   shortLabel: string;
   used: number;
   rpd?: number;
+  isApproximateQuota?: boolean;
   isRateLimited: boolean;
   cooldownRemainingSec?: number;
   isSessionOverloaded?: boolean;
@@ -530,7 +531,9 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
                   : m.isSessionOverloaded
                     ? "Busy"
                     : hasRpd
-                      ? `${m.used}/${m.rpd}`
+                      ? m.isApproximateQuota
+                        ? `${m.used}/~${m.rpd}`
+                        : `${m.used}/${m.rpd}`
                       : `${m.used} req`;
               return (
                 <View key={m.name} style={styles.modelBarItem}>

@@ -19,6 +19,7 @@ export interface AiChatModelChoice {
   icon: keyof typeof Ionicons.glyphMap;
   used?: number;
   rpd?: number;
+  isApproximateQuota?: boolean;
   isRateLimited?: boolean;
   cooldownRemainingSec?: number;
   isSessionOverloaded?: boolean;
@@ -99,9 +100,11 @@ export const AiModelPickerModal: React.FC<AiModelPickerModalProps> = ({
                 : inRpmCooldown
                   ? `RPM cooldown (~${item.cooldownRemainingSec}s)`
                   : item.isSessionOverloaded
-                    ? "Busy (skipped this session)"
+                    ? "Busy (auto-skipped; tap to retry)"
                     : typeof item.rpd === "number"
-                      ? `${item.used ?? 0}/${item.rpd} today`
+                      ? item.isApproximateQuota
+                        ? `${item.used ?? 0}/~${item.rpd} today (approx.)`
+                        : `${item.used ?? 0}/${item.rpd} today`
                       : typeof item.used === "number" && item.id !== "auto"
                         ? `${item.used} req today`
                         : null;

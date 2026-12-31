@@ -877,87 +877,104 @@ export interface RecoveredLiveSessionResult {
   notice?: string;
 }
 
+let recoverLiveSessionInFlight: Promise<RecoveredLiveSessionResult> | null = null;
+
 /**
  * Recovers any interrupted Live Voice call after OS process death.
+ * Single-flight lock ensures concurrent startup callers (e.g. LiveVoiceProvider
+ * and useAiChatScreen) execute restoration strictly once and never create
+ * duplicate sessions or duplicate unconfirmed cards.
  * Persists the saved transcript and any unconfirmed proposal cards (kept
  * strictly as pending — NEVER auto-saved) into the chat session with an
  * explicit English notice, then clears the recovery buffer.
  */
 export async function recoverInterruptedLiveSessionIntoChat(): Promise<RecoveredLiveSessionResult> {
-  const recovery = await loadLiveVoiceRecoveryState();
-  if (!recovery) {
-    return { recovered: false, recoveredTurnCount: 0, recoveredProposalCount: 0 };
+  if (recoverLiveSessionInFlight) {
+    return recoverLiveSessionInFlight;
   }
 
-  const sessions = await getAiChatSessions().catch(() => []);
-  const existing = recovery.chatSessionId
-    ? sessions.find((s) => s.id === recovery.chatSessionId)
-    : undefined;
-  const target =
-    existing ??
-    createEmptyChatSession(
-      (recovery.periodFilter as any) || "This Month",
-      recovery.language || "ar",
+  recoverLiveSessionInFlight = (async (): Promise<RecoveredLiveSessionResult> => {
+    const recovery = await loadLiveVoiceRecoveryState();
+    if (!recovery) {
+      return { recovered: false, recoveredTurnCount: 0, recoveredProposalCount: 0 };
+    }
+
+    const sessions = await getAiChatSessions().catch(() => []);
+    const deterministicSessionId = `live_recovery_session_${recovery.updatedAt}`;
+    const existing = recovery.chatSessionId
+      ? sessions.find((s) => s.id === recovery.chatSessionId)
+      : sessions.find((s) => s.id === deterministicSessionId);
+    const target = existing ?? {
+      ...createEmptyChatSession(
+        (recovery.periodFilter as any) || "This Month",
+        recovery.language || "ar",
+      ),
+      id: recovery.chatSessionId || deterministicSessionId,
+    };
+
+    const recoveredMessages: AiChatMessage[] = recovery.turns
+      .filter((t) => typeof t.text === "string" && t.text.trim().length > 0)
+      .map((t) => ({
+        id: `rec_${t.id}`,
+        role: t.role,
+        text: t.text.trim(),
+        createdAt: new Date(t.createdAt || recovery.updatedAt).toISOString(),
+        modelUsed: t.role === "assistant" ? recovery.modelName : undefined,
+      }));
+
+    const pendingCount = recovery.pendingProposals.length;
+    const noticeText =
+      pendingCount > 0
+        ? `Previous live voice session ended unexpectedly. Recovered ${recoveredMessages.length} transcript message${recoveredMessages.length === 1 ? "" : "s"} and ${pendingCount} unconfirmed proposal card${pendingCount === 1 ? "" : "s"} below. Nothing was saved automatically — review and tap Confirm to apply.`
+        : `Previous live voice session ended unexpectedly. Recovered ${recoveredMessages.length} transcript message${recoveredMessages.length === 1 ? "" : "s"} from the interrupted call.`;
+
+    const noticeMessage: AiChatMessage = {
+      id: `live_recovery_${recovery.updatedAt}`,
+      role: "assistant",
+      text: noticeText,
+      language: "en",
+      modelUsed: recovery.modelName,
+      createdAt: new Date(recovery.updatedAt).toISOString(),
+      ...(pendingCount > 0
+        ? {
+            proposedActions: recovery.pendingProposals,
+            proposalIds: recovery.pendingProposals.map((p) => p.id),
+            proposalStatus: "pending" as const,
+          }
+        : {}),
+    };
+
+    const existingIds = new Set(target.messages.map((m) => m.id));
+    const toAppend = [...recoveredMessages, noticeMessage].filter(
+      (m) => !existingIds.has(m.id),
     );
 
-  const recoveredMessages: AiChatMessage[] = recovery.turns
-    .filter((t) => typeof t.text === "string" && t.text.trim().length > 0)
-    .map((t) => ({
-      id: `rec_${t.id}`,
-      role: t.role,
-      text: t.text.trim(),
-      createdAt: new Date(t.createdAt || recovery.updatedAt).toISOString(),
-      modelUsed: t.role === "assistant" ? recovery.modelName : undefined,
-    }));
+    const firstUserText = recovery.turns.find((t) => t.role === "user")?.text;
+    const updatedSession = {
+      ...target,
+      title:
+        target.messages.length === 0 && firstUserText
+          ? firstUserText.slice(0, 42)
+          : target.title,
+      updatedAt: new Date().toISOString(),
+      messages: [...target.messages, ...toAppend],
+    };
 
-  const pendingCount = recovery.pendingProposals.length;
-  const noticeText =
-    pendingCount > 0
-      ? `Previous live voice session ended unexpectedly. Recovered ${recoveredMessages.length} transcript message${recoveredMessages.length === 1 ? "" : "s"} and ${pendingCount} unconfirmed proposal card${pendingCount === 1 ? "" : "s"} below. Nothing was saved automatically — review and tap Confirm to apply.`
-      : `Previous live voice session ended unexpectedly. Recovered ${recoveredMessages.length} transcript message${recoveredMessages.length === 1 ? "" : "s"} from the interrupted call.`;
+    await saveAiChatSession(updatedSession);
+    await clearLiveVoiceRecoveryState();
 
-  const noticeMessage: AiChatMessage = {
-    id: `live_recovery_${recovery.updatedAt}`,
-    role: "assistant",
-    text: noticeText,
-    language: "en",
-    modelUsed: recovery.modelName,
-    createdAt: new Date(recovery.updatedAt).toISOString(),
-    ...(pendingCount > 0
-      ? {
-          proposedActions: recovery.pendingProposals,
-          proposalIds: recovery.pendingProposals.map((p) => p.id),
-          proposalStatus: "pending" as const,
-        }
-      : {}),
-  };
+    return {
+      recovered: true,
+      sessionId: updatedSession.id,
+      recoveredTurnCount: recoveredMessages.length,
+      recoveredProposalCount: pendingCount,
+      notice: noticeText,
+    };
+  })().finally(() => {
+    recoverLiveSessionInFlight = null;
+  });
 
-  const existingIds = new Set(target.messages.map((m) => m.id));
-  const toAppend = [...recoveredMessages, noticeMessage].filter(
-    (m) => !existingIds.has(m.id),
-  );
-
-  const firstUserText = recovery.turns.find((t) => t.role === "user")?.text;
-  const updatedSession = {
-    ...target,
-    title:
-      target.messages.length === 0 && firstUserText
-        ? firstUserText.slice(0, 42)
-        : target.title,
-    updatedAt: new Date().toISOString(),
-    messages: [...target.messages, ...toAppend],
-  };
-
-  await saveAiChatSession(updatedSession);
-  await clearLiveVoiceRecoveryState();
-
-  return {
-    recovered: true,
-    sessionId: updatedSession.id,
-    recoveredTurnCount: recoveredMessages.length,
-    recoveredProposalCount: pendingCount,
-    notice: noticeText,
-  };
+  return recoverLiveSessionInFlight;
 }
 
 export type LiveContextRefreshReason =

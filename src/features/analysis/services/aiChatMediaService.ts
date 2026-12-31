@@ -524,6 +524,45 @@ export async function loadChatImagesForUpload(
   return results;
 }
 
+/**
+ * Resolves a mixed list of draft images (newly picked images with base64 in
+ * memory + existing edited message images whose base64 may be empty until
+ * read from disk). Throws honestly if any image cannot be loaded so old
+ * images are never silently dropped while claiming all were sent.
+ */
+export async function resolveChatImagesForUpload(
+  images: Array<{ localUri: string; base64?: string; mimeType?: string }>,
+  deps: {
+    readBase64File?: (uri: string) => Promise<string>;
+    maxBytes?: number;
+    maxCount?: number;
+  } = {},
+): Promise<PreparedImage[]> {
+  const maxCount = Math.max(1, deps.maxCount ?? MAX_CHAT_IMAGES_PER_MESSAGE);
+  const seen = new Set<string>();
+  const uniqueImages: Array<{ localUri: string; base64?: string; mimeType?: string }> = [];
+  for (const img of images) {
+    const uri = typeof img?.localUri === "string" ? img.localUri.trim() : "";
+    if (!uri || seen.has(uri)) continue;
+    seen.add(uri);
+    uniqueImages.push({ ...img, localUri: uri });
+    if (uniqueImages.length >= maxCount) break;
+  }
+
+  const resolved: PreparedImage[] = [];
+  for (const img of uniqueImages) {
+    if (typeof img.base64 === "string" && img.base64.trim().length > 0) {
+      resolved.push({
+        base64: img.base64,
+        mimeType: img.mimeType || "image/jpeg",
+      });
+    } else {
+      resolved.push(await loadChatImageForUpload(img.localUri, deps));
+    }
+  }
+  return resolved;
+}
+
 export async function deleteChatImageFiles(
   uris: Iterable<string>,
   deleteFn: (uri: string) => Promise<void> = async (uri) => {

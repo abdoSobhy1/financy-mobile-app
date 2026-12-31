@@ -66,6 +66,8 @@ export interface ModelQuotaMeta {
   rpd?: number;
   tpm?: string;
   isGenerous: boolean;
+  /** True when RPM/RPD/TPM values are an owner-confirmed approximation, not officially measured. */
+  isApproximateQuota?: boolean;
 }
 
 export const GEMINI_MODEL_METADATA: Record<string, ModelQuotaMeta> = {
@@ -80,7 +82,12 @@ export const GEMINI_MODEL_METADATA: Record<string, ModelQuotaMeta> = {
   "gemini-helium": {
     name: "gemini-helium",
     label: "Gemini Helium",
+    // Owner-confirmed approximation (~same quota as Gemini 4 Hydrogen); NOT officially measured.
+    rpm: 5,
+    rpd: 20,
+    tpm: "250K",
     isGenerous: false,
+    isApproximateQuota: true,
   },
   "gemini-3.8-flash": {
     name: "gemini-3.8-flash",
@@ -436,7 +443,8 @@ export async function recordModelSuccess(
  */
 export async function getAvailableGeminiModels(
   preferredModel?: string,
-  referenceDate?: Date
+  referenceDate?: Date,
+  options?: { allowOverloadedPreferred?: boolean },
 ): Promise<string[]> {
   const usage = await getDailyGeminiUsage(referenceDate);
   const rawPreferred = preferredModel ? preferredModel.toLowerCase().trim() : DEFAULT_GEMINI_MODEL;
@@ -470,9 +478,13 @@ export async function getAvailableGeminiModels(
 
   // Filter out models that are rate-limited today (persisted), in short RPM cooldown,
   // or overloaded/pressured in this app session (in-memory only).
+  // Manual selection bypasses the session-only overload skip for `preferred` only.
+  const allowOverloadedPreferred = Boolean(options?.allowOverloadedPreferred);
   const now = Date.now();
   const available = candidateChain.filter((m) => {
-    if (sessionOverloadedModels.has(m)) return false;
+    if (sessionOverloadedModels.has(m) && !(allowOverloadedPreferred && m === preferred)) {
+      return false;
+    }
     const record = usage.models[m];
     if (!record) return true;
     if (record.isRateLimited) return false;
@@ -483,6 +495,45 @@ export async function getAvailableGeminiModels(
     return true;
   });
   return available;
+}
+
+/**
+ * Builds an honest user-facing error when no Gemini model candidates remain,
+ * distinguishing short RPM cooldowns and session-only overload skips from true
+ * daily RPD quota exhaustion.
+ */
+export async function buildUnavailableGeminiModelsMessage(
+  referenceDate?: Date,
+): Promise<string> {
+  const usage = await getDailyGeminiUsage(referenceDate);
+  const nowMs = Date.now();
+  let minCooldownSec = Infinity;
+  let dailyLockedCount = 0;
+  let overloadedCount = 0;
+
+  for (const model of GEMINI_MODEL_RANKING) {
+    const rec = usage.models[model];
+    if (rec?.isRateLimited) {
+      dailyLockedCount += 1;
+      continue;
+    }
+    const cooldownSec = getModelCooldownRemainingSeconds(rec, nowMs);
+    if (cooldownSec > 0) {
+      minCooldownSec = Math.min(minCooldownSec, cooldownSec);
+      continue;
+    }
+    if (sessionOverloadedModels.has(model)) {
+      overloadedCount += 1;
+    }
+  }
+
+  if (Number.isFinite(minCooldownSec)) {
+    return `All available Google Gemini models are in a short rate-limit cooldown. Wait about ${minCooldownSec}s and tap Retry.`;
+  }
+  if (dailyLockedCount < GEMINI_MODEL_RANKING.length && overloadedCount > 0) {
+    return "All available Google Gemini models are temporarily busy right now. Pick a model manually to retry, or try again shortly.";
+  }
+  return "All free Google Gemini models have reached their daily usage limit today. Limits reset tomorrow, or you can switch AI providers in Settings.";
 }
 
 /**

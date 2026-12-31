@@ -29,6 +29,7 @@ import {
 import {
   DEFAULT_GEMINI_MODEL,
   GEMINI_TTS_FALLBACK_MODELS,
+  buildUnavailableGeminiModelsMessage,
   getAvailableGeminiModels,
   markModelRateLimited,
   markModelOverloadedForSession,
@@ -373,9 +374,7 @@ async function callChatModel(
     }
 
     if (candidateModels.length === 0) {
-      throw new Error(
-        "All free Google Gemini models have reached their daily usage limit today. Limits automatically reset tomorrow, or you can switch AI providers in Settings."
-      );
+      throw new Error(await buildUnavailableGeminiModelsMessage());
     }
 
     const parts: any[] = [
@@ -1370,17 +1369,39 @@ async function callDirectGeminiConversation(
   }
 }
 
-function collectUniquePreparedImages(
+/**
+ * Fast synchronous 64-bit content hash (dual FNV-1a) over the ENTIRE base64
+ * string — works identically in Hermes and Node with zero async/native deps.
+ */
+function hashImageBase64Content(base64: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < base64.length; i += 1) {
+    const c = base64.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + ((i & 0xff) << 1);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+export function collectUniquePreparedImages(
   single?: PreparedImage,
   list?: PreparedImage[],
 ): PreparedImage[] {
   const out: PreparedImage[] = [];
-  const seen = new Set<string>();
+  const buckets = new Map<string, string[]>();
   const add = (img?: PreparedImage) => {
     if (!img || typeof img.base64 !== "string" || !img.base64) return;
-    const key = `${img.mimeType || "image/jpeg"}::${img.base64.slice(0, 64)}::${img.base64.length}`;
-    if (seen.has(key)) return;
-    seen.add(key);
+    const key = `${img.mimeType || "image/jpeg"}::${img.base64.length}::${hashImageBase64Content(img.base64)}`;
+    const bucket = buckets.get(key);
+    if (bucket) {
+      if (bucket.includes(img.base64)) return;
+      bucket.push(img.base64);
+    } else {
+      buckets.set(key, [img.base64]);
+    }
     out.push(img);
   };
   if (Array.isArray(list)) {
@@ -1415,9 +1436,7 @@ export async function generateConversationAIResponse(
     const preferredModel = config.model ? config.model.toLowerCase().trim() : DEFAULT_GEMINI_MODEL;
     const candidateModels = await getAvailableGeminiModels(preferredModel);
     if (candidateModels.length === 0) {
-      throw new Error(
-        "All free Google Gemini models have reached their daily usage limit today. Limits reset tomorrow, or you can switch AI providers in Settings.",
-      );
+      throw new Error(await buildUnavailableGeminiModelsMessage());
     }
 
     const geminiContents: Array<{ role: "user" | "model"; parts: Array<any> }> = [];
@@ -1793,11 +1812,13 @@ export async function streamConversationAIResponse(
     const preferredModel =
       requestedOverride ||
       (config.model ? config.model.toLowerCase().trim() : DEFAULT_GEMINI_MODEL);
-    const candidateModels = await getAvailableGeminiModels(preferredModel);
+    const candidateModels = await getAvailableGeminiModels(
+      preferredModel,
+      undefined,
+      { allowOverloadedPreferred: Boolean(requestedOverride) },
+    );
     if (candidateModels.length === 0) {
-      throw new Error(
-        "All free Google Gemini models have reached their daily usage limit today. Limits reset tomorrow, or you can switch AI providers in Settings.",
-      );
+      throw new Error(await buildUnavailableGeminiModelsMessage());
     }
 
     const geminiContents: Array<{ role: "user" | "model"; parts: Array<any> }> = [];
