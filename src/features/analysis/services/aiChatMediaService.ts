@@ -6,6 +6,8 @@ import type { PreparedImage } from "../../../infrastructure/ai/aiService";
 export const CHAT_IMAGES_DIR_NAME = "financy_chat_images";
 export const MAX_CHAT_IMAGE_DIMENSION = 1280;
 export const CHAT_IMAGE_JPEG_QUALITY = 0.78;
+/** Maximum number of images that can be attached to a single AI chat message. */
+export const MAX_CHAT_IMAGES_PER_MESSAGE = 4;
 /** Maximum allowed compressed image size (2 MB) before uploading to an AI provider. */
 export const MAX_CHAT_IMAGE_BYTES = 2 * 1024 * 1024;
 /** Reject absurd raw files early before decoding (20 MB). */
@@ -468,6 +470,58 @@ export async function loadChatImageForUpload(
     base64: cleaned.base64,
     mimeType: "image/jpeg",
   };
+}
+
+export function dedupeImageUris(
+  uris: Array<string | null | undefined>,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of uris) {
+    const uri = typeof raw === "string" ? raw.trim() : "";
+    if (!uri || seen.has(uri)) continue;
+    seen.add(uri);
+    out.push(uri);
+  }
+  return out;
+}
+
+/**
+ * Prepares & persists up to `maxCount` unique chat images, stripping EXIF/GPS
+ * metadata from every single photo and ensuring each source URI is processed once.
+ */
+export async function prepareAndPersistChatImages(
+  sourceUris: string[],
+  deps: PrepareChatImageDeps & { maxCount?: number } = {},
+): Promise<PersistedChatImage[]> {
+  const maxCount = Math.max(1, deps.maxCount ?? MAX_CHAT_IMAGES_PER_MESSAGE);
+  const uniqueUris = dedupeImageUris(sourceUris).slice(0, maxCount);
+  const results: PersistedChatImage[] = [];
+  for (const uri of uniqueUris) {
+    results.push(await prepareAndPersistChatImage(uri, deps));
+  }
+  return results;
+}
+
+/**
+ * Loads multiple previously persisted local chat images for upload (e.g., on
+ * Send, Retry, or Edit), deduplicating URIs so every photo is attached once.
+ */
+export async function loadChatImagesForUpload(
+  localUris: string[],
+  deps: {
+    readBase64File?: (uri: string) => Promise<string>;
+    maxBytes?: number;
+    maxCount?: number;
+  } = {},
+): Promise<PreparedImage[]> {
+  const maxCount = Math.max(1, deps.maxCount ?? MAX_CHAT_IMAGES_PER_MESSAGE);
+  const uniqueUris = dedupeImageUris(localUris).slice(0, maxCount);
+  const results: PreparedImage[] = [];
+  for (const uri of uniqueUris) {
+    results.push(await loadChatImageForUpload(uri, deps));
+  }
+  return results;
 }
 
 export async function deleteChatImageFiles(

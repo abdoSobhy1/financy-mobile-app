@@ -872,6 +872,412 @@ export function sanitizeReplyWithoutProposals(
   return cleaned;
 }
 
+export interface ContextualClaimMismatch {
+  metric: string;
+  clause: string;
+  statedRaw: string;
+  statedValue: number;
+  expectedValue: number;
+  expectedFormatted: string;
+}
+
+export interface ContextualClaimValidationResult {
+  valid: boolean;
+  mismatches: ContextualClaimMismatch[];
+}
+
+function valuesMatchWithTolerance(stated: number, expected: number): boolean {
+  if (!Number.isFinite(stated) || !Number.isFinite(expected)) return false;
+  if (Math.abs(stated - expected) <= 0.02) return true;
+  if (Number.isInteger(stated) && Math.abs(Math.round(expected) - stated) === 0) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Validates that real numbers from the snapshot are not reused under the WRONG
+ * metric label (e.g., citing totalLiquidBalance as today's expenses, or citing
+ * yesterday's spend as this month's net). Also checks markdown headings.
+ */
+export function validateContextualFinancialClaims(
+  text: string,
+  snapshot?: FinancialContextSnapshot,
+): ContextualClaimValidationResult {
+  if (!text || !text.trim() || !snapshot) {
+    return { valid: true, mismatches: [] };
+  }
+
+  const mismatches: ContextualClaimMismatch[] = [];
+  const normalized = normalizeLocalizedDigits(text);
+
+  // Split into lines and clause segments (keep headings by stripping only leading `#` markers)
+  const rawClauses = normalized
+    .split(/[\n\r]+|(?<=[.!؟،,;])\s+/)
+    .map((c) => c.replace(/^\s*#{1,6}\s*/, "").replace(/[*_`]/g, "").trim())
+    .filter(Boolean);
+
+  const totalRemainingBudgets = Array.isArray(snapshot.budgets)
+    ? sumMoney(snapshot.budgets, (b) => Math.max(0, normalizeMoney(b.remaining)))
+    : 0;
+  const individualBudgetRemaining = Array.isArray(snapshot.budgets)
+    ? snapshot.budgets.map((b) => Math.max(0, normalizeMoney(b.remaining)))
+    : [];
+  const individualWalletBalances = Array.isArray(snapshot.wallets?.items)
+    ? snapshot.wallets.items.map((w) => normalizeMoney(w.balance))
+    : [];
+
+  type MetricRule = {
+    metric: string;
+    labelPattern: RegExp;
+    expectedValues: number[];
+    primaryExpected: number;
+    allowAbsMatch?: boolean;
+  };
+
+  const rules: MetricRule[] = [];
+
+  if (snapshot.todaySummary) {
+    rules.push({
+      metric: "today_expenses",
+      labelPattern:
+        /(?:today(?:'s)?\s+(?:total\s+)?(?:expenses?|spend(?:ing)?)|spent\s+today|(?:إجمالي\s*)?(?:مصاريف|مصروفات)\s*النهار(?:دة|ده)|صرفت\s*النهار(?:دة|ده))/i,
+      expectedValues: [normalizeMoney(snapshot.todaySummary.expenseTotal)],
+      primaryExpected: normalizeMoney(snapshot.todaySummary.expenseTotal),
+    });
+    rules.push({
+      metric: "today_income",
+      labelPattern:
+        /(?:today(?:'s)?\s+(?:total\s+)?income|earned\s+today|(?:إجمالي\s*)?دخل\s*النهار(?:دة|ده))/i,
+      expectedValues: [normalizeMoney(snapshot.todaySummary.incomeTotal)],
+      primaryExpected: normalizeMoney(snapshot.todaySummary.incomeTotal),
+    });
+  }
+
+  if (snapshot.yesterdaySummary) {
+    rules.push({
+      metric: "yesterday_expenses",
+      labelPattern:
+        /(?:yesterday(?:'s)?\s+(?:total\s+)?(?:expenses?|spend(?:ing)?)|spent\s+yesterday|(?:إجمالي\s*)?(?:مصاريف|مصروفات)\s*(?:إمبارح|امبارح|أمس)|صرفت\s*(?:إمبارح|امبارح|أمس))/i,
+      expectedValues: [normalizeMoney(snapshot.yesterdaySummary.expenseTotal)],
+      primaryExpected: normalizeMoney(snapshot.yesterdaySummary.expenseTotal),
+    });
+    rules.push({
+      metric: "yesterday_income",
+      labelPattern:
+        /(?:yesterday(?:'s)?\s+(?:total\s+)?income|(?:إجمالي\s*)?دخل\s*(?:إمبارح|امبارح|أمس))/i,
+      expectedValues: [normalizeMoney(snapshot.yesterdaySummary.incomeTotal)],
+      primaryExpected: normalizeMoney(snapshot.yesterdaySummary.incomeTotal),
+    });
+  }
+
+  rules.push({
+    metric: "period_expenses",
+    labelPattern:
+      /(?:(?:this\s+month(?:'s)?|monthly|period|total)\s+(?:expenses?|spend(?:ing)?)|(?:إجمالي\s*)?(?:مصاريف|مصروفات)\s*(?:الشهر(?:\s*ده)?|الفترة))/i,
+    expectedValues: [normalizeMoney(snapshot.summary.totalExpenses)],
+    primaryExpected: normalizeMoney(snapshot.summary.totalExpenses),
+  });
+
+  rules.push({
+    metric: "period_income",
+    labelPattern:
+      /(?:(?:this\s+month(?:'s)?|monthly|period|total)\s+income|(?:إجمالي\s*)?دخل\s*(?:الشهر(?:\s*ده)?|الفترة))/i,
+    expectedValues: [normalizeMoney(snapshot.summary.totalIncome)],
+    primaryExpected: normalizeMoney(snapshot.summary.totalIncome),
+  });
+
+  rules.push({
+    metric: "period_net",
+    labelPattern:
+      /(?:(?:this\s+month(?:'s)?|monthly|period)?\s*net\s*(?:cash\s*flow|balance)?|(?:صافي|الصافي)\s*(?:الشهر(?:\s*ده)?|الفترة|التدفق))/i,
+    expectedValues: [normalizeMoney(snapshot.summary.netCashFlow)],
+    primaryExpected: normalizeMoney(snapshot.summary.netCashFlow),
+    allowAbsMatch: true,
+  });
+
+  rules.push({
+    metric: "total_liquid_balance",
+    labelPattern:
+      /(?:(?:total\s+)?(?:liquid\s+balance|current\s+liquidity|available\s+cash)|(?:إجمالي\s*السيولة|السيولة\s*الحالية|إجمالي\s*الرصيد\s*المتاح))/i,
+    expectedValues: [
+      normalizeMoney(snapshot.wallets.totalLiquidBalance),
+      ...individualWalletBalances,
+    ],
+    primaryExpected: normalizeMoney(snapshot.wallets.totalLiquidBalance),
+  });
+
+  if (Array.isArray(snapshot.budgets) && snapshot.budgets.length > 0) {
+    rules.push({
+      metric: "remaining_budgets",
+      labelPattern:
+        /(?:(?:total\s+)?remaining\s+budgets?|(?:إجمالي\s*)?(?:باقي|المتبقي\s*من)\s*الميزاني(?:ات|ة))/i,
+      expectedValues: [totalRemainingBudgets, ...individualBudgetRemaining],
+      primaryExpected: totalRemainingBudgets,
+    });
+  }
+
+  const hypotheticalClauseRx =
+    /\b(?:assumed|hypothetical|what\s+if|suppose|assuming|projected|would\s+be|next\s+month)\b|(?:افتراض|بافتراض|متوقع|هيبقى|لو\s+(?:جالي|صرفت|قبضت)|الشهر\s*الجاي)/i;
+
+  for (const clause of rawClauses) {
+    if (hypotheticalClauseRx.test(clause)) continue;
+
+    for (const rule of rules) {
+      const labelMatch = rule.labelPattern.exec(clause);
+      if (!labelMatch) continue;
+
+      const afterLabel = clause.slice(labelMatch.index + labelMatch[0].length);
+      // Skip if this is an arithmetic expression (handled by equation validator)
+      if (/^\s*[+*×÷/]/.test(afterLabel)) continue;
+
+      // Capture the first number immediately tied to the metric label (including dash/em-dash separators in headings)
+      const valueMatch = afterLabel.match(
+        /^\s*(?:\([^)]{1,16}\)\s*)?(?::|—|–|-\s+|is|was|are|equals?|=|≈|at|of|totall?ing|هو|هي|كان|كانت|وصلت?|بلغت?|يساوي|تساوي|بـ?|حوالي)?\s*(-?\d[\d,]*(?:\.\d+)?)\s*(?:%|جنيه|ج\.م|جم|egp|le|usd|eur|sar|aed|£|\$)?/i,
+      );
+      if (!valueMatch) continue;
+
+      const statedRaw = valueMatch[1];
+      const statedValue = parseFormattedNumberToken(statedRaw);
+      if (!Number.isFinite(statedValue)) continue;
+
+      // Ignore dates like "2026-12-31" if a date sits immediately after the label
+      if (/^\s*(?::|for|on)?\s*\d{4}-\d{1,2}-\d{1,2}/.test(afterLabel)) continue;
+      if (/^\s*(?::|for|on)?\s*\d{1,2}\/\d{1,2}/.test(afterLabel)) continue;
+
+      const matchesAnyExpected = rule.expectedValues.some(
+        (exp) =>
+          valuesMatchWithTolerance(statedValue, exp) ||
+          (rule.allowAbsMatch && valuesMatchWithTolerance(Math.abs(statedValue), Math.abs(exp))),
+      );
+
+      if (!matchesAnyExpected) {
+        mismatches.push({
+          metric: rule.metric,
+          clause,
+          statedRaw,
+          statedValue,
+          expectedValue: rule.primaryExpected,
+          expectedFormatted: formatMathResult(rule.primaryExpected),
+        });
+      }
+    }
+  }
+
+  return {
+    valid: mismatches.length === 0,
+    mismatches,
+  };
+}
+
+/**
+ * Determines whether a streamed draft chunk should be withheld from display & TTS
+ * until full pre-display verification completes.
+ * Withholds any draft containing numbers/digits, currency/percent tokens,
+ * markdown headings, or proposal/confirmation card claims so unvalidated figures
+ * or phantom card claims are NEVER shown or spoken.
+ */
+export function shouldWithholdStreamedChunk(
+  visibleText: string,
+  options?: { hasWrongUserClaim?: boolean },
+): boolean {
+  if (options?.hasWrongUserClaim) return true;
+  if (!visibleText) return false;
+  const normalized = normalizeLocalizedDigits(visibleText);
+  if (/\d/.test(normalized)) return true;
+  if (/(?:%|EGP|USD|EUR|GBP|SAR|AED|جنيه|ج\.م|£|\$)/i.test(normalized)) return true;
+  if (/^\s*#{1,6}\s/m.test(normalized)) return true;
+  if (detectPhantomCardClaim(normalized)) return true;
+  return false;
+}
+
+export interface HighlightsAndFollowUpsValidationResult {
+  valid: boolean;
+  validHighlights: Array<{ label: string; value: string }>;
+  validFollowUps: string[];
+  issues: string[];
+}
+
+/**
+ * Validates highlights (`label` + `value`) and `followUps` against equation math,
+ * grounded numbers, and contextual financial claims so no unverified or wrong
+ * figure leaks outside the main reply body.
+ */
+export function validateHighlightsAndFollowUps(
+  highlights: Array<{ label: string; value: string }> | undefined,
+  followUps: string[] | undefined,
+  sources: {
+    snapshot?: FinancialContextSnapshot;
+    toolOutputs?: unknown[];
+    userTexts?: string[];
+    calculatedValues?: number[];
+  },
+): HighlightsAndFollowUpsValidationResult {
+  const validHighlights: Array<{ label: string; value: string }> = [];
+  const validFollowUps: string[] = [];
+  const issues: string[] = [];
+
+  if (Array.isArray(highlights)) {
+    for (const item of highlights) {
+      const combined = `${item.label}: ${item.value}`;
+      const mathCheck = extractAndValidateEquations(combined);
+      const grounded = validateGroundedNumbers(combined, sources);
+      const contextual = validateContextualFinancialClaims(combined, sources.snapshot);
+
+      if (mathCheck.valid && grounded.valid && contextual.valid) {
+        validHighlights.push(item);
+      } else {
+        if (!mathCheck.valid) {
+          issues.push(`Highlight math mismatch in "${combined}"`);
+        }
+        if (!grounded.valid) {
+          issues.push(
+            `Ungrounded highlight number(s) in "${combined}": ${grounded.ungroundedNumbers
+              .map((u) => u.raw)
+              .join(", ")}`,
+          );
+        }
+        if (!contextual.valid) {
+          issues.push(
+            `Contextual highlight mismatch in "${combined}": ${contextual.mismatches
+              .map((m) => `${m.metric} stated ${m.statedRaw} (actual ${m.expectedFormatted})`)
+              .join("; ")}`,
+          );
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(followUps)) {
+    for (const prompt of followUps) {
+      const mathCheck = extractAndValidateEquations(prompt);
+      const grounded = validateGroundedNumbers(prompt, sources);
+      const contextual = validateContextualFinancialClaims(prompt, sources.snapshot);
+
+      if (mathCheck.valid && grounded.valid && contextual.valid) {
+        validFollowUps.push(prompt);
+      } else {
+        issues.push(`Invalid figure in follow-up "${prompt}"`);
+      }
+    }
+  }
+
+  return {
+    valid: issues.length === 0,
+    validHighlights,
+    validFollowUps,
+    issues,
+  };
+}
+
+export interface LiveAssistantTurnValidationResult {
+  valid: boolean;
+  correctedText: string;
+  issues: string[];
+  hadMathMismatch: boolean;
+  hadUngroundedNumbers: boolean;
+  hadContextualMismatch: boolean;
+  hadPhantomCardClaim: boolean;
+}
+
+/**
+ * Deterministic validation for Gemini Live voice assistant turns.
+ * Verifies equations, grounded numbers (against snapshot + tool outputs + calculator),
+ * contextual metric claims, and phantom confirmation-card claims.
+ */
+export function validateLiveAssistantTurn(
+  text: string,
+  options: {
+    snapshot?: FinancialContextSnapshot;
+    toolOutputs?: unknown[];
+    userTexts?: string[];
+    calculatedValues?: number[];
+    proposalsCreatedThisTurn: number;
+    language?: "ar" | "en";
+  },
+): LiveAssistantTurnValidationResult {
+  const raw = String(text || "").trim();
+  if (!raw) {
+    return {
+      valid: true,
+      correctedText: raw,
+      issues: [],
+      hadMathMismatch: false,
+      hadUngroundedNumbers: false,
+      hadContextualMismatch: false,
+      hadPhantomCardClaim: false,
+    };
+  }
+
+  const inferredLang: "ar" | "en" =
+    options.language ?? (/[\u0600-\u06FF]/.test(raw) ? "ar" : "en");
+
+  let corrected = raw;
+  const issues: string[] = [];
+
+  const mathCheck = extractAndValidateEquations(corrected);
+  const hadMathMismatch = !mathCheck.valid;
+  if (hadMathMismatch) {
+    corrected = repairEquationsInText(corrected, mathCheck.mismatches);
+    issues.push(
+      `Math corrected: ${mathCheck.mismatches
+        .map((m) => `${m.expression} = ${m.expectedFormatted} (not ${m.statedRaw})`)
+        .join("; ")}`,
+    );
+  }
+
+  const hadPhantomCardClaim =
+    options.proposalsCreatedThisTurn === 0 && detectPhantomCardClaim(corrected);
+  if (hadPhantomCardClaim) {
+    corrected = sanitizeReplyWithoutProposals(corrected, inferredLang, []);
+    issues.push("Removed phantom confirmation card claim (no proposal created this turn).");
+  }
+
+  const contextualCheck = validateContextualFinancialClaims(corrected, options.snapshot);
+  const hadContextualMismatch = !contextualCheck.valid;
+  if (hadContextualMismatch) {
+    for (const m of contextualCheck.mismatches) {
+      const escaped = m.statedRaw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const patchedClause = m.clause.replace(
+        new RegExp(`\\b${escaped}\\b`),
+        m.expectedFormatted,
+      );
+      if (patchedClause !== m.clause && corrected.includes(m.clause)) {
+        corrected = corrected.replace(m.clause, patchedClause);
+      }
+      issues.push(
+        `Contextual mismatch (${m.metric}): stated ${m.statedRaw}, actual ${m.expectedFormatted}`,
+      );
+    }
+  }
+
+  const groundedCheck = validateGroundedNumbers(corrected, {
+    snapshot: options.snapshot,
+    toolOutputs: options.toolOutputs,
+    userTexts: options.userTexts,
+    calculatedValues: options.calculatedValues,
+  });
+  const hadUngroundedNumbers = !groundedCheck.valid;
+  if (hadUngroundedNumbers) {
+    issues.push(
+      `Unverified figures: ${groundedCheck.ungroundedNumbers.map((u) => u.raw).join(", ")}`,
+    );
+    if (options.snapshot) {
+      corrected = buildGroundedFallbackReply(options.snapshot, inferredLang);
+    }
+  }
+
+  return {
+    valid: issues.length === 0,
+    correctedText: corrected,
+    issues,
+    hadMathMismatch,
+    hadUngroundedNumbers,
+    hadContextualMismatch,
+    hadPhantomCardClaim,
+  };
+}
+
 /**
  * Deterministic grounded fallback if the LLM still produces invented numbers after regeneration.
  */

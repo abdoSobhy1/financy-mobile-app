@@ -40,6 +40,20 @@ export async function claimNotificationResponseKey(responseKey: string): Promise
   }
 }
 
+export async function releaseNotificationResponseKey(responseKey: string): Promise<void> {
+  inFlightClaimKeys.delete(responseKey);
+  try {
+    const raw = await AsyncStorage.getItem(HANDLED_RESPONSES_KEY);
+    if (!raw) return;
+    const list: string[] = JSON.parse(raw);
+    if (!Array.isArray(list) || !list.includes(responseKey)) return;
+    const next = list.filter((k) => k !== responseKey);
+    await AsyncStorage.setItem(HANDLED_RESPONSES_KEY, JSON.stringify(next));
+  } catch {
+    // Non-fatal
+  }
+}
+
 /**
  * Defines the background notification response handler so Quick Log direct
  * replies, "No Spend Today" and "Snooze 2h" work even when the app process
@@ -92,12 +106,17 @@ if (typeof TaskManager.defineTask === "function") {
       // Lazy require: notificationService imports the registrar from this
       // module; a top-level import here would be circular headless.
       const NotificationService = require("./notificationService").default;
-      await NotificationService.getInstance().handleNudgeResponse(
-        actionId,
-        payload,
-        new Date(),
-        userText,
-      );
+      try {
+        await NotificationService.getInstance().handleNudgeResponse(
+          actionId,
+          payload,
+          new Date(),
+          userText,
+        );
+      } catch (err) {
+        await releaseNotificationResponseKey(responseKey);
+        throw err;
+      }
     });
   } catch {
     // Non-fatal in test/unsupported environments

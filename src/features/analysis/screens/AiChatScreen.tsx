@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   BackHandler,
@@ -7,6 +7,7 @@ import {
   Keyboard,
   KeyboardAvoidingView,
   Platform,
+  ScrollView,
   StatusBar,
   StyleSheet,
   Text,
@@ -38,6 +39,7 @@ import { AiChatBubble } from "../components/AiChatBubble";
 import { AiChatDrawer } from "../components/AiChatDrawer";
 import { AiMemoryModal } from "../components/AiMemoryModal";
 import {
+  AiImagePreviewModal,
   AiImageSourceModal,
   AiMessageMenuModal,
 } from "../components/AiMessageMenuModal";
@@ -123,7 +125,8 @@ export const AiChatScreen: React.FC = () => {
     sendMessage,
     handleRetryMessage,
     handleSwitchMessageVersion,
-    attachedImage,
+    attachedImages,
+    maxImagesPerMessage,
     isPreparingImage,
     showImageSourceModal,
     setShowImageSourceModal,
@@ -325,9 +328,14 @@ export const AiChatScreen: React.FC = () => {
     }
   }, [messages.length, lastMessageLen, isSending]);
 
+  const [imagePreview, setImagePreview] = useState<{
+    uris: string[];
+    index: number;
+  } | null>(null);
+
   const isArabicReply = language === "ar";
   const canSend =
-    (inputText.trim().length > 0 || Boolean(attachedImage)) &&
+    (inputText.trim().length > 0 || attachedImages.length > 0) &&
     !isSending &&
     !isRecording &&
     !isPreparingImage;
@@ -674,6 +682,9 @@ export const AiChatScreen: React.FC = () => {
                     onConfirmProposal={handleConfirmProposedActions}
                     onCancelProposal={handleCancelProposedActions}
                     onSelectFollowUp={(prompt) => sendMessage(prompt)}
+                    onPressImage={(uris, imgIdx) =>
+                      setImagePreview({ uris, index: imgIdx })
+                    }
                       />
                     </Animated.View>
                   );
@@ -901,8 +912,8 @@ export const AiChatScreen: React.FC = () => {
               </View>
             ) : null}
 
-            {/* Attached Image Preview Strip (1 photo per message) */}
-            {attachedImage || isPreparingImage ? (
+            {/* Attached Images Preview Strip (up to 4 photos, removable individually) */}
+            {attachedImages.length > 0 || isPreparingImage ? (
               <View
                 style={[
                   styles.imagePreviewStrip,
@@ -914,61 +925,116 @@ export const AiChatScreen: React.FC = () => {
                   },
                 ]}
               >
-                {isPreparingImage ? (
-                  <View style={styles.preparingImageRow}>
-                    <ActivityIndicator size="small" color={colors.primary} />
-                    <Text
+                <View style={styles.imagePreviewHeaderRow}>
+                  <Text
+                    style={[
+                      styles.attachedImageTitle,
+                      { color: colors.onSurface },
+                    ]}
+                  >
+                    {isPreparingImage
+                      ? "Preparing photos..."
+                      : `${attachedImages.length} / ${maxImagesPerMessage} photo${
+                          attachedImages.length === 1 ? "" : "s"
+                        } attached`}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.attachedImageHint,
+                      { color: colors.onSurfaceVariant },
+                    ]}
+                  >
+                    EXIF removed
+                  </Text>
+                </View>
+
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.attachedImagesScroll}
+                >
+                  {attachedImages.map((img, idx) => (
+                    <View
+                      key={`${img.localUri}_${idx}`}
+                      style={styles.composerThumbWrap}
+                    >
+                      <TouchableOpacity
+                        activeOpacity={0.85}
+                        onPress={() =>
+                          setImagePreview({
+                            uris: attachedImages.map((i) => i.localUri),
+                            index: idx,
+                          })
+                        }
+                        accessibilityRole="button"
+                        accessibilityLabel={`Preview attached photo ${idx + 1}`}
+                      >
+                        <Image
+                          source={{ uri: img.localUri }}
+                          style={[
+                            styles.composerThumb,
+                            { borderColor: colors.outlineVariant },
+                          ]}
+                          resizeMode="cover"
+                          accessibilityLabel={`Selected photo ${idx + 1}`}
+                        />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => handleRemoveAttachedImage(img.localUri)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove attached photo ${idx + 1}`}
+                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                        style={[
+                          styles.removeThumbBadge,
+                          {
+                            backgroundColor: colors.surface,
+                            borderColor: colors.outlineVariant,
+                          },
+                        ]}
+                      >
+                        <Ionicons
+                          name="close"
+                          size={13}
+                          color={colors.onSurface}
+                        />
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+
+                  {isPreparingImage ? (
+                    <View
                       style={[
-                        styles.preparingImageText,
-                        { color: colors.onSurfaceVariant },
+                        styles.composerThumbLoading,
+                        {
+                          backgroundColor: colors.surfaceVariant,
+                          borderColor: colors.outlineVariant,
+                        },
                       ]}
                     >
-                      Preparing image...
-                    </Text>
-                  </View>
-                ) : attachedImage ? (
-                  <View style={styles.attachedImageRow}>
-                    <Image
-                      source={{ uri: attachedImage.localUri }}
-                      style={styles.composerThumb}
-                      resizeMode="cover"
-                      accessibilityLabel="Selected photo preview"
-                    />
-                    <View style={styles.attachedImageMeta}>
-                      <Text
-                        style={[
-                          styles.attachedImageTitle,
-                          { color: colors.onSurface },
-                        ]}
-                      >
-                        Photo attached
-                      </Text>
-                      <Text
-                        style={[
-                          styles.attachedImageHint,
-                          { color: colors.onSurfaceVariant },
-                        ]}
-                      >
-                        One photo per message
-                      </Text>
+                      <ActivityIndicator size="small" color={colors.primary} />
                     </View>
+                  ) : attachedImages.length < maxImagesPerMessage ? (
                     <TouchableOpacity
-                      onPress={handleRemoveAttachedImage}
+                      onPress={handleOpenImagePicker}
+                      activeOpacity={0.8}
                       accessibilityRole="button"
-                      accessibilityLabel="Remove attached photo"
+                      accessibilityLabel="Add another photo"
                       style={[
-                        styles.removeImageBtn,
-                        { backgroundColor: colors.surfaceVariant },
+                        styles.composerThumbAdd,
+                        {
+                          backgroundColor: colors.surfaceVariant,
+                          borderColor: colors.outlineVariant,
+                        },
                       ]}
                     >
                       <Ionicons
-                        name="close"
-                        size={18}
-                        color={colors.onSurfaceVariant}
+                        name="add"
+                        size={22}
+                        color={colors.primary}
                       />
                     </TouchableOpacity>
-                  </View>
-                ) : null}
+                  ) : null}
+                </ScrollView>
               </View>
             ) : null}
 
@@ -1000,15 +1066,16 @@ export const AiChatScreen: React.FC = () => {
                   activeOpacity={0.8}
                   hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                   accessibilityRole="button"
-                  accessibilityLabel="Attach photo"
+                  accessibilityLabel="Attach photos"
                   style={[
                     styles.attachButton,
                     {
-                      backgroundColor: attachedImage
-                        ? colors.primaryContainer
-                        : isDark
-                          ? "rgba(255, 255, 255, 0.12)"
-                          : "rgba(15, 23, 42, 0.07)",
+                      backgroundColor:
+                        attachedImages.length > 0
+                          ? colors.primaryContainer
+                          : isDark
+                            ? "rgba(255, 255, 255, 0.12)"
+                            : "rgba(15, 23, 42, 0.07)",
                       opacity:
                         isSending || isRecording || isPreparingImage ? 0.5 : 1,
                     },
@@ -1018,7 +1085,7 @@ export const AiChatScreen: React.FC = () => {
                     name="image-outline"
                     size={19}
                     color={
-                      attachedImage
+                      attachedImages.length > 0
                         ? colors.onPrimaryContainer
                         : glow.accentVibrant
                     }
@@ -1060,7 +1127,7 @@ export const AiChatScreen: React.FC = () => {
                   }
                   onChangeText={setInputText}
                   placeholder={
-                    attachedImage
+                    attachedImages.length > 0
                       ? "Add an optional caption..."
                       : "Ask about your finances..."
                   }
@@ -1213,9 +1280,23 @@ export const AiChatScreen: React.FC = () => {
 
         <AiImageSourceModal
           visible={showImageSourceModal}
+          attachedCount={attachedImages.length}
+          maxImages={maxImagesPerMessage}
           onSelectCamera={() => handlePickChatImage("camera")}
           onSelectGallery={() => handlePickChatImage("gallery")}
           onClose={() => setShowImageSourceModal(false)}
+        />
+
+        <AiImagePreviewModal
+          visible={Boolean(imagePreview)}
+          uris={imagePreview?.uris ?? []}
+          activeIndex={imagePreview?.index ?? 0}
+          onChangeIndex={(nextIndex) =>
+            setImagePreview((prev) =>
+              prev ? { ...prev, index: nextIndex } : null,
+            )
+          }
+          onClose={() => setImagePreview(null)}
         />
       </View>
     </GestureDetector>
@@ -1524,47 +1605,68 @@ const styles = StyleSheet.create({
   },
   imagePreviewStrip: {
     paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingTop: 8,
+    paddingBottom: 10,
     borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 8,
   },
-  preparingImageRow: {
+  imagePreviewHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  attachedImagesScroll: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    minHeight: 48,
+    paddingTop: 4,
+    paddingRight: 4,
   },
-  preparingImageText: {
-    fontSize: 13,
-    fontWeight: "500",
-  },
-  attachedImageRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
+  composerThumbWrap: {
+    position: "relative",
   },
   composerThumb: {
-    width: 52,
-    height: 52,
-    borderRadius: RADIUS.sm,
+    width: 60,
+    height: 60,
+    borderRadius: RADIUS.md,
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
-  attachedImageMeta: {
-    flex: 1,
+  removeThumbBadge: {
+    position: "absolute",
+    top: -6,
+    right: -6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    elevation: 3,
+  },
+  composerThumbLoading: {
+    width: 60,
+    height: 60,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  composerThumbAdd: {
+    width: 60,
+    height: 60,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    borderStyle: "dashed",
+    alignItems: "center",
+    justifyContent: "center",
   },
   attachedImageTitle: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: "700",
   },
   attachedImageHint: {
-    fontSize: 12,
-    marginTop: 1,
-  },
-  removeImageBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    alignItems: "center",
-    justifyContent: "center",
+    fontSize: 11.5,
   },
   textInput: {
     flex: 1,

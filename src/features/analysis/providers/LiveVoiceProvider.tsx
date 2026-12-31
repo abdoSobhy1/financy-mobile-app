@@ -57,7 +57,11 @@ import {
 } from "../services/aiChatService";
 import {
   AiLiveVoiceController,
+  clearLiveVoiceRecoveryState,
   isLiveVoiceSupported,
+  recoverInterruptedLiveSessionIntoChat,
+  saveLiveVoiceRecoveryState,
+  type LiveContextRefreshReason,
   type LiveTranscriptTurn,
   type LiveVoiceStatus,
 } from "../services/aiLiveVoiceService";
@@ -282,6 +286,81 @@ function useLiveVoiceControllerState() {
       controllerRef.current.updateDataset(liveDataset);
     }
   }, [isActive, liveDataset]);
+
+  // Persist live call transcript + unconfirmed proposals incrementally so OS
+  // process death mid-call never silently loses conversation or pending cards.
+  useEffect(() => {
+    if (!isActive) return;
+    if (transcriptTurns.length === 0 && pendingProposals.length === 0) return;
+    const params = lastParamsRef.current;
+    saveLiveVoiceRecoveryState({
+      chatSessionId: params?.chatSessionId || activeChatSessionId || null,
+      periodFilter: params?.periodFilter || "This Month",
+      language: params?.language || "ar",
+      modelName: modelNameRef.current || "gemini-live",
+      turns: transcriptTurns,
+      pendingProposals,
+      updatedAt: Date.now(),
+    }).catch(() => {});
+  }, [isActive, transcriptTurns, pendingProposals, activeChatSessionId]);
+
+  // Recover any previously interrupted live session if the OS killed the app mid-call.
+  useEffect(() => {
+    recoverInterruptedLiveSessionIntoChat()
+      .then((res) => {
+        if (res.recovered && res.notice) {
+          showSuccess(
+            res.recoveredProposalCount > 0
+              ? `Recovered interrupted live call and ${res.recoveredProposalCount} unconfirmed card${res.recoveredProposalCount === 1 ? "" : "s"} in AI Chat.`
+              : "Recovered interrupted live voice transcript in AI Chat.",
+          );
+        }
+      })
+      .catch(() => {});
+  }, [showSuccess]);
+
+  const refreshLiveSessionContext = useCallback(
+    async (reason: LiveContextRefreshReason) => {
+      if (!isActiveRef.current || !controllerRef.current) return;
+      const params = lastParamsRef.current;
+      try {
+        const fresh = await loadFreshAiDataset(liveDataset);
+        setTransactions(fresh.transactions);
+        setWallets(fresh.wallets);
+        controllerRef.current?.updateDataset(fresh);
+
+        const now = new Date();
+        const periodFilter = params?.periodFilter || "This Month";
+        const range = getBillingCycleRangeForFilter(
+          periodFilter,
+          fresh.billingPeriodStartDay,
+          now,
+        );
+        const freshSnapshot = buildFinancialContext({
+          periodLabel: periodFilter,
+          startDate: range.startDate,
+          endDate: range.endDate,
+          transactions: fresh.transactions,
+          categories: fresh.categories,
+          budgets: fresh.budgets,
+          debts: fresh.debts,
+          debtPayments: fresh.debtPayments,
+          wallets: fresh.wallets,
+          currency: fresh.currency,
+          billingPeriodStartDay: fresh.billingPeriodStartDay,
+          includeSecretVaults: fresh.includeSecretVaults,
+          referenceDate: now,
+        });
+        controllerRef.current?.sendContextRefresh(freshSnapshot, reason);
+      } catch {
+        walletService
+          .getWallets({ includeArchived: true, includeDeleted: true })
+          .then(setWallets)
+          .catch(() => {});
+      }
+    },
+    [liveDataset],
+  );
 
   const connectSession = useCallback(
     async (params: StartLiveSessionParams, previousTurns: LiveTranscriptTurn[] = []) => {
@@ -737,17 +816,10 @@ function useLiveVoiceControllerState() {
         );
 
         setPendingProposals((prev) => prev.filter((p) => p.id !== proposalId));
-        // Immediately refresh the live controller's dataset from SQLite so in-session
+        // Immediately refresh the live controller's dataset AND push a silent
+        // context snapshot refresh into the active live session so in-session
         // confirmed edits are visible on the very next voice turn.
-        loadFreshAiDataset(liveDataset)
-          .then((fresh) => {
-            setTransactions(fresh.transactions);
-            setWallets(fresh.wallets);
-            controllerRef.current?.updateDataset(fresh);
-          })
-          .catch(() => {
-            walletService.getWallets({ includeArchived: true, includeDeleted: true }).then(setWallets).catch(() => {});
-          });
+        void refreshLiveSessionContext("proposal_confirmed");
       } catch (err: any) {
         showError(err?.message || "Could not apply change.");
       } finally {
@@ -759,6 +831,7 @@ function useLiveVoiceControllerState() {
       confirmingProposalId,
       dispatch,
       pendingProposals,
+      refreshLiveSessionContext,
       showError,
       showSuccess,
       touchActivity,
@@ -799,6 +872,7 @@ function useLiveVoiceControllerState() {
 
     const controllerTurns = controller ? await controller.stop(false) : [];
     const turns = controllerTurns.length > 0 ? controllerTurns : cachedTurns;
+    await clearLiveVoiceRecoveryState();
 
     if (Platform.OS === "android") {
       LiveOverlayModule?.stopForegroundSession?.();
@@ -860,13 +934,18 @@ function useLiveVoiceControllerState() {
   }, [isActive, overlayThemePayload]);
 
   // Background / Foreground handoff for outside-app native Material You floating orb
+  // AND live context refresh whenever the user returns to foreground mid-call.
   useEffect(() => {
     const sub = AppState.addEventListener("change", (nextState) => {
+      const prevState = appStateRef.current;
       appStateRef.current = nextState;
       if (nextState === "active") {
         refreshOverlayPermission();
         if (Platform.OS === "android") {
           LiveOverlayModule?.hideFloatingOverlay?.();
+        }
+        if (isActiveRef.current && prevState !== "active") {
+          void refreshLiveSessionContext("foreground_return");
         }
       } else if (isActiveRef.current && Platform.OS === "android") {
         LiveOverlayModule?.showFloatingOverlay?.(
@@ -879,7 +958,7 @@ function useLiveVoiceControllerState() {
       }
     });
     return () => sub.remove();
-  }, [refreshOverlayPermission]);
+  }, [refreshOverlayPermission, refreshLiveSessionContext]);
 
   // Native outside-app overlay button actions
   useEffect(() => {

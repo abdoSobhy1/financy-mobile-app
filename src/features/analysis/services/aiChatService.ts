@@ -10,8 +10,9 @@ import { getAIConfig } from "../../../infrastructure/ai/aiConfigService";
 import {
   checkModelSupportsImages,
   clearAllChatImages,
+  dedupeImageUris,
   deleteChatImageFiles,
-  loadChatImageForUpload,
+  loadChatImagesForUpload,
 } from "./aiChatMediaService";
 import type { TransactionType } from "../../../shared/types";
 import { parseMoneyInput } from "../../../shared/utils";
@@ -56,7 +57,10 @@ import {
   extractUserArithmeticExpressions,
   repairEquationsInText,
   sanitizeReplyWithoutProposals,
+  shouldWithholdStreamedChunk,
+  validateContextualFinancialClaims,
   validateGroundedNumbers,
+  validateHighlightsAndFollowUps,
 } from "../model/aiMathAndVerification";
 import { buildPersonalityPromptBlock } from "../model/aiPersonality";
 
@@ -142,14 +146,17 @@ export interface AiChatMessage {
   isError?: boolean;
   retryPrompt?: string;
   retryImageUri?: string;
+  retryImageUris?: string[];
   /** Local file URI for voice messages (both user recordings and AI voice replies) */
   audioUri?: string;
   /** Duration in milliseconds of the saved voice recording */
   audioDurationMs?: number;
   /** True when this message originated as a voice recording or voice-mode reply */
   isVoiceMessage?: boolean;
-  /** Local file URI for persisted chat image attachment */
+  /** Local file URI for persisted chat image attachment (first image for backward compat) */
   imageUri?: string;
+  /** All local file URIs when one or more images are attached to this message */
+  imageUris?: string[];
   imageMimeType?: string;
   imageWidth?: number;
   imageHeight?: number;
@@ -1489,11 +1496,21 @@ async function deleteMediaFilesForSessions(
       if (typeof msg.imageUri === "string" && msg.imageUri.trim().length > 0) {
         imageUris.add(msg.imageUri.trim());
       }
+      if (Array.isArray(msg.imageUris)) {
+        for (const u of msg.imageUris) {
+          if (typeof u === "string" && u.trim().length > 0) imageUris.add(u.trim());
+        }
+      }
       if (
         typeof msg.retryImageUri === "string" &&
         msg.retryImageUri.trim().length > 0
       ) {
         imageUris.add(msg.retryImageUri.trim());
+      }
+      if (Array.isArray(msg.retryImageUris)) {
+        for (const u of msg.retryImageUris) {
+          if (typeof u === "string" && u.trim().length > 0) imageUris.add(u.trim());
+        }
       }
     }
   }
@@ -1558,7 +1575,9 @@ export interface SendAiChatParams {
   userText: string;
   userAudioUri?: string;
   userImageUri?: string;
+  userImageUris?: string[];
   preparedImage?: PreparedImage;
+  preparedImages?: PreparedImage[];
   snapshot: FinancialContextSnapshot;
   dataset: FinancialQueryDataset;
   memories?: AiMemoryItem[];
@@ -1576,7 +1595,9 @@ export async function sendAiChatMessage({
   userText,
   userAudioUri,
   userImageUri,
+  userImageUris,
   preparedImage,
+  preparedImages,
   snapshot,
   dataset,
   memories = [],
@@ -1593,7 +1614,15 @@ export async function sendAiChatMessage({
   newMemories?: Array<{ content: string; category?: AiMemoryCategory }>;
 }> {
   const hasVoiceAudio = Boolean(userAudioUri);
-  const hasImage = Boolean(preparedImage?.base64 || userImageUri);
+  const allImageUris = dedupeImageUris([
+    ...(Array.isArray(userImageUris) ? userImageUris : []),
+    userImageUri,
+  ]);
+  const providedPreparedImages: PreparedImage[] = [
+    ...(Array.isArray(preparedImages) ? preparedImages : []),
+    ...(preparedImage?.base64 ? [preparedImage] : []),
+  ].filter((img) => Boolean(img?.base64));
+  const hasImage = providedPreparedImages.length > 0 || allImageUris.length > 0;
   const trimmedUserText = userText.trim();
 
   // Auto-detect language directly from user's message (voice uses "auto" until transcript arrives)
@@ -1653,11 +1682,12 @@ export async function sendAiChatMessage({
     ? await prepareVoiceAudio(userAudioUri)
     : undefined;
 
-  const resolvedImage: PreparedImage | undefined = preparedImage?.base64
-    ? preparedImage
-    : userImageUri
-      ? await loadChatImageForUpload(userImageUri)
-      : undefined;
+  const resolvedImages: PreparedImage[] =
+    providedPreparedImages.length > 0
+      ? providedPreparedImages
+      : allImageUris.length > 0
+        ? await loadChatImagesForUpload(allImageUris)
+        : [];
 
   const sanitizeUserTurn = (text: string) =>
     String(text || "")
@@ -1734,7 +1764,9 @@ export async function sendAiChatMessage({
     : hasImage
       ? safeCurrentUserText
         ? `<untrusted_user_input>\n${safeCurrentUserText}\n</untrusted_user_input>`
-        : "Analyze the attached image. If it is a receipt, bill, invoice, or payment screenshot, extract the transaction details and emit @@PROPOSE so the user can review and confirm saving it; otherwise answer concisely about its financial details."
+        : resolvedImages.length > 1
+          ? `Analyze all ${resolvedImages.length} attached images. If they are receipts, bills, invoices, or payment screenshots, extract each transaction detail and emit @@PROPOSE so the user can review and confirm saving them; otherwise answer concisely about their financial details.`
+          : "Analyze the attached image. If it is a receipt, bill, invoice, or payment screenshot, extract the transaction details and emit @@PROPOSE so the user can review and confirm saving it; otherwise answer concisely about its financial details."
       : `<untrusted_user_input>\n${safeCurrentUserText}\n</untrusted_user_input>`;
 
   const promptForTurn = `${groundingBlocks.join("\n\n")}\n\n${baseUserBody}`;
@@ -1782,13 +1814,15 @@ export async function sendAiChatMessage({
 
     let accumulatedRaw = "";
     let transcriptEmitted = false;
+    let streamWithheld = Boolean(wrongUserClaim);
+    let emittedAnyStreamChunk = false;
 
     const rawResponse = await streamConversationAIResponse(
       systemPrompt,
       conversationTurns,
       {
         audioInput: round === 0 ? preparedAudio : undefined,
-        imageInput: round === 0 ? resolvedImage : undefined,
+        imagesInput: round === 0 && resolvedImages.length > 0 ? resolvedImages : undefined,
         preferredModel,
         onModelResolved: (model, info) => {
           resolvedModelName = model;
@@ -1804,14 +1838,35 @@ export async function sendAiChatMessage({
             extractedUserTranscript = liveState.userTranscript;
             onUserTranscript?.(liveState.userTranscript);
           }
-          // Suppress streaming if the model starts emitting a code fence
+          // Suppress streaming if the model starts emitting a code fence or protocol block
           if (
-            !liveState.isBufferingProtocol &&
-            liveState.visibleText &&
-            !liveState.visibleText.includes("```")
+            liveState.isBufferingProtocol ||
+            !liveState.visibleText ||
+            liveState.visibleText.includes("```")
           ) {
-            onStreamText?.(liveState.visibleText);
+            return;
           }
+          // PRE-DISPLAY VALIDATION GATE: withhold display & TTS as soon as any numeric figure,
+          // currency/percent token, markdown heading, or proposal/card claim appears so no
+          // unvalidated figure or phantom claim is ever shown or spoken.
+          if (
+            streamWithheld ||
+            shouldWithholdStreamedChunk(liveState.visibleText, {
+              hasWrongUserClaim: Boolean(wrongUserClaim),
+            })
+          ) {
+            if (!streamWithheld) {
+              streamWithheld = true;
+              if (emittedAnyStreamChunk) {
+                emittedAnyStreamChunk = false;
+                onResetDraft?.();
+              }
+              onStatusChange?.("Verifying figures...");
+            }
+            return;
+          }
+          emittedAnyStreamChunk = true;
+          onStreamText?.(liveState.visibleText);
         },
       },
     );
@@ -1982,19 +2037,40 @@ export async function sendAiChatMessage({
       ...proposalDiag.failureReasons,
     ];
 
-    // Pre-display deterministic verification (math equations, anti-sycophancy, grounded numbers)
+    // Pre-display deterministic verification (math equations, anti-sycophancy,
+    // grounded numbers, contextual metric claims, headings, highlights & follow-ups).
+    // Runs ALWAYS — including when proposal cards are present (proposal amounts are
+    // passed into groundingToolOutputs so card figures are allowed while invented prose is caught).
+    const groundingToolOutputs: unknown[] = [
+      ...toolOutputs,
+      ...(proposedActions.length > 0
+        ? proposedActions.map((a) => ({
+            amount: a.amount,
+            previousAmount: a.previousAmount,
+          }))
+        : []),
+    ];
+    const groundingSources = {
+      snapshot,
+      toolOutputs: groundingToolOutputs,
+      userTexts: activeUserTexts,
+      calculatedValues,
+    };
+
     const mathCheck = extractAndValidateEquations(finalReply);
     const sycophancyDetected =
       wrongUserClaim !== null && detectSycophanticAgreement(finalReply, wrongUserClaim);
-    const groundedCheck =
-      finalReply && proposedActions.length === 0
-        ? validateGroundedNumbers(finalReply, {
-            snapshot,
-            toolOutputs,
-            userTexts: activeUserTexts,
-            calculatedValues,
-          })
-        : { valid: true, ungroundedNumbers: [] };
+    const groundedCheck = finalReply
+      ? validateGroundedNumbers(finalReply, groundingSources)
+      : { valid: true, ungroundedNumbers: [] };
+    const contextualCheck = finalReply
+      ? validateContextualFinancialClaims(finalReply, snapshot)
+      : { valid: true, mismatches: [] };
+    const metaCheck = validateHighlightsAndFollowUps(
+      finalHighlights,
+      finalFollowUps,
+      groundingSources,
+    );
 
     const verificationIssues: string[] = [];
     if (!mathCheck.valid) {
@@ -2019,6 +2095,21 @@ export async function sendAiChatMessage({
           .join(", ")}. Cite ONLY verified local snapshot / calculator numbers, or state plainly that a figure is missing.`,
       );
     }
+    if (!contextualCheck.valid) {
+      verificationIssues.push(
+        `CONTEXTUAL METRIC MISMATCH: ${contextualCheck.mismatches
+          .map(
+            (m) =>
+              `${m.metric} was stated as ${m.statedRaw} but the actual local value is ${m.expectedFormatted}`,
+          )
+          .join("; ")}. Never reuse a number from another field under the wrong label.`,
+      );
+    }
+    if (!metaCheck.valid) {
+      verificationIssues.push(
+        `HIGHLIGHTS/FOLLOW-UPS ERROR: ${metaCheck.issues.join("; ")}. Every highlight and follow-up must also use ONLY verified figures in the right context.`,
+      );
+    }
 
     if (verificationIssues.length > 0 && !didVerificationRegenerate) {
       didVerificationRegenerate = true;
@@ -2027,7 +2118,7 @@ export async function sendAiChatMessage({
       conversationTurns.push({ role: "assistant", content: finalReply || "(empty)" });
       conversationTurns.push({
         role: "user",
-        content: `[PRE-DISPLAY VERIFICATION FAILED — REWRITE ONCE]:\n${verificationIssues.join("\n")}\nRewrite your answer cleanly in ${inferredLang === "en" ? "English" : "Egyptian Arabic"} with ONLY verified exact numbers. Never mention this verification check.`,
+        content: `[PRE-DISPLAY VERIFICATION FAILED — REWRITE ONCE]:\n${verificationIssues.join("\n")}\nRewrite your answer cleanly in ${inferredLang === "en" ? "English" : "Egyptian Arabic"} with ONLY verified exact numbers in the exact right metric context (including headings and highlights). Never mention this verification check.`,
       });
       continue;
     }
@@ -2042,17 +2133,17 @@ export async function sendAiChatMessage({
         inferredLang,
         userDisplayName,
       );
-    } else if (!groundedCheck.valid) {
-      // Re-check after math repair before falling back
-      const postRepairGrounded = validateGroundedNumbers(finalReply, {
-        snapshot,
-        toolOutputs,
-        userTexts: activeUserTexts,
-        calculatedValues,
-      });
-      if (!postRepairGrounded.valid) {
+      finalHighlights = [];
+    } else {
+      const postRepairContextual = validateContextualFinancialClaims(finalReply, snapshot);
+      const postRepairGrounded = validateGroundedNumbers(finalReply, groundingSources);
+      if (!postRepairGrounded.valid || !postRepairContextual.valid) {
         finalReply = buildGroundedFallbackReply(snapshot, inferredLang);
         finalHighlights = [];
+        finalFollowUps = [];
+      } else if (!metaCheck.valid) {
+        finalHighlights = metaCheck.validHighlights;
+        finalFollowUps = metaCheck.validFollowUps;
       }
     }
 

@@ -1,3 +1,4 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { format } from "date-fns";
 import {
   DeviceEventEmitter,
@@ -17,7 +18,13 @@ import {
   type FinancialQueryDataset,
   type FinancialQueryToolName,
 } from "../model/financialQueryEngine";
-import type { AiProposedTransactionAction } from "./aiChatService";
+import {
+  createEmptyChatSession,
+  getAiChatSessions,
+  saveAiChatSession,
+  type AiChatMessage,
+  type AiProposedTransactionAction,
+} from "./aiChatService";
 import {
   addAiMemory,
   filterMemoriesForPrivacy,
@@ -36,6 +43,7 @@ import {
   FINANCY_SQL_SCHEMA_GUIDE,
 } from "./aiSqlAnalyticsService";
 import { buildPersonalityPromptBlock } from "../model/aiPersonality";
+import { validateLiveAssistantTurn } from "../model/aiMathAndVerification";
 
 const { VoicePlayerModule } = NativeModules;
 import {
@@ -805,6 +813,199 @@ export function isLiveVoiceSupported(): boolean {
   return isLiveVoiceSupportedFor(Platform.OS, VoicePlayerModule);
 }
 
+export const LIVE_VOICE_RECOVERY_STORAGE_KEY = "@financy_live_voice_recovery_v1";
+
+export interface LiveVoiceRecoveryState {
+  chatSessionId: string | null;
+  periodFilter: string;
+  language: "ar" | "en";
+  modelName: string;
+  turns: LiveTranscriptTurn[];
+  pendingProposals: AiProposedTransactionAction[];
+  updatedAt: number;
+}
+
+export async function saveLiveVoiceRecoveryState(
+  state: LiveVoiceRecoveryState,
+): Promise<void> {
+  if (state.turns.length === 0 && state.pendingProposals.length === 0) {
+    await clearLiveVoiceRecoveryState();
+    return;
+  }
+  await AsyncStorage.setItem(
+    LIVE_VOICE_RECOVERY_STORAGE_KEY,
+    JSON.stringify(state),
+  );
+}
+
+export async function loadLiveVoiceRecoveryState(): Promise<LiveVoiceRecoveryState | null> {
+  try {
+    const raw = await AsyncStorage.getItem(LIVE_VOICE_RECOVERY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const turns = Array.isArray(parsed.turns) ? parsed.turns : [];
+    const pendingProposals = Array.isArray(parsed.pendingProposals)
+      ? parsed.pendingProposals
+      : [];
+    if (turns.length === 0 && pendingProposals.length === 0) return null;
+    return {
+      chatSessionId:
+        typeof parsed.chatSessionId === "string" ? parsed.chatSessionId : null,
+      periodFilter:
+        typeof parsed.periodFilter === "string" ? parsed.periodFilter : "This Month",
+      language: parsed.language === "en" ? "en" : "ar",
+      modelName: typeof parsed.modelName === "string" ? parsed.modelName : "gemini-live",
+      turns,
+      pendingProposals,
+      updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function clearLiveVoiceRecoveryState(): Promise<void> {
+  await AsyncStorage.removeItem(LIVE_VOICE_RECOVERY_STORAGE_KEY).catch(() => {});
+}
+
+export interface RecoveredLiveSessionResult {
+  recovered: boolean;
+  sessionId?: string;
+  recoveredTurnCount: number;
+  recoveredProposalCount: number;
+  notice?: string;
+}
+
+/**
+ * Recovers any interrupted Live Voice call after OS process death.
+ * Persists the saved transcript and any unconfirmed proposal cards (kept
+ * strictly as pending — NEVER auto-saved) into the chat session with an
+ * explicit English notice, then clears the recovery buffer.
+ */
+export async function recoverInterruptedLiveSessionIntoChat(): Promise<RecoveredLiveSessionResult> {
+  const recovery = await loadLiveVoiceRecoveryState();
+  if (!recovery) {
+    return { recovered: false, recoveredTurnCount: 0, recoveredProposalCount: 0 };
+  }
+
+  const sessions = await getAiChatSessions().catch(() => []);
+  const existing = recovery.chatSessionId
+    ? sessions.find((s) => s.id === recovery.chatSessionId)
+    : undefined;
+  const target =
+    existing ??
+    createEmptyChatSession(
+      (recovery.periodFilter as any) || "This Month",
+      recovery.language || "ar",
+    );
+
+  const recoveredMessages: AiChatMessage[] = recovery.turns
+    .filter((t) => typeof t.text === "string" && t.text.trim().length > 0)
+    .map((t) => ({
+      id: `rec_${t.id}`,
+      role: t.role,
+      text: t.text.trim(),
+      createdAt: new Date(t.createdAt || recovery.updatedAt).toISOString(),
+      modelUsed: t.role === "assistant" ? recovery.modelName : undefined,
+    }));
+
+  const pendingCount = recovery.pendingProposals.length;
+  const noticeText =
+    pendingCount > 0
+      ? `Previous live voice session ended unexpectedly. Recovered ${recoveredMessages.length} transcript message${recoveredMessages.length === 1 ? "" : "s"} and ${pendingCount} unconfirmed proposal card${pendingCount === 1 ? "" : "s"} below. Nothing was saved automatically — review and tap Confirm to apply.`
+      : `Previous live voice session ended unexpectedly. Recovered ${recoveredMessages.length} transcript message${recoveredMessages.length === 1 ? "" : "s"} from the interrupted call.`;
+
+  const noticeMessage: AiChatMessage = {
+    id: `live_recovery_${recovery.updatedAt}`,
+    role: "assistant",
+    text: noticeText,
+    language: "en",
+    modelUsed: recovery.modelName,
+    createdAt: new Date(recovery.updatedAt).toISOString(),
+    ...(pendingCount > 0
+      ? {
+          proposedActions: recovery.pendingProposals,
+          proposalIds: recovery.pendingProposals.map((p) => p.id),
+          proposalStatus: "pending" as const,
+        }
+      : {}),
+  };
+
+  const existingIds = new Set(target.messages.map((m) => m.id));
+  const toAppend = [...recoveredMessages, noticeMessage].filter(
+    (m) => !existingIds.has(m.id),
+  );
+
+  const firstUserText = recovery.turns.find((t) => t.role === "user")?.text;
+  const updatedSession = {
+    ...target,
+    title:
+      target.messages.length === 0 && firstUserText
+        ? firstUserText.slice(0, 42)
+        : target.title,
+    updatedAt: new Date().toISOString(),
+    messages: [...target.messages, ...toAppend],
+  };
+
+  await saveAiChatSession(updatedSession);
+  await clearLiveVoiceRecoveryState();
+
+  return {
+    recovered: true,
+    sessionId: updatedSession.id,
+    recoveredTurnCount: recoveredMessages.length,
+    recoveredProposalCount: pendingCount,
+    notice: noticeText,
+  };
+}
+
+export type LiveContextRefreshReason =
+  | "foreground_return"
+  | "proposal_confirmed"
+  | "data_changed";
+
+/**
+ * Builds a concise, deterministic live-session context update reflecting the
+ * latest SQLite snapshot (including today/yesterday summaries, updated totals,
+ * and recent transactions) so the live model stays fresh after foreground
+ * return or in-session confirmed edits.
+ */
+export function buildLiveContextRefreshPayload(
+  snapshot: FinancialContextSnapshot,
+  reason: LiveContextRefreshReason,
+): string {
+  const recentLines = (snapshot.recentTransactions || [])
+    .slice(0, 12)
+    .map(
+      (tx) =>
+        `${tx.date} | ${tx.type} | ${tx.amount} ${snapshot.currency} | ${tx.description} (${tx.category}${tx.wallet ? `, ${tx.wallet}` : ""})`,
+    );
+
+  const today = snapshot.todaySummary;
+  const yesterday = snapshot.yesterdaySummary;
+
+  return [
+    `[LIVE_CONTEXT_REFRESH — reason=${reason}, updatedDate=${snapshot.generatedForDate}]`,
+    `Authoritative updated local figures (supersedes all earlier figures in this call; do NOT reply to this system update unless the user asks):`,
+    `- Period (${snapshot.period.label}, ${snapshot.period.startDate} to ${snapshot.period.endDate}): Expenses=${snapshot.summary.totalExpenses} ${snapshot.currency}, Income=${snapshot.summary.totalIncome} ${snapshot.currency}, Net=${snapshot.summary.netCashFlow} ${snapshot.currency}`,
+    `- Total liquid balance: ${snapshot.wallets.totalLiquidBalance} ${snapshot.currency}`,
+    ...(today
+      ? [
+          `- Today (${today.date}): Expenses=${today.expenseTotal} ${snapshot.currency}, Income=${today.incomeTotal} ${snapshot.currency}, Count=${today.transactionCount}`,
+        ]
+      : []),
+    ...(yesterday
+      ? [
+          `- Yesterday (${yesterday.date}): Expenses=${yesterday.expenseTotal} ${snapshot.currency}, Income=${yesterday.incomeTotal} ${snapshot.currency}, Count=${yesterday.transactionCount}`,
+        ]
+      : []),
+    ...(recentLines.length > 0
+      ? [`- Latest transactions:\n${recentLines.join("\n")}`]
+      : [`- Latest transactions: none`]),
+  ].join("\n");
+}
+
 export class AiLiveVoiceController {
   private ws: WebSocket | null = null;
   private micSub: EmitterSubscription | null = null;
@@ -822,7 +1023,54 @@ export class AiLiveVoiceController {
   private speakingTimeout: ReturnType<typeof setTimeout> | null = null;
   private callbacks: LiveVoiceCallbacks | null = null;
   private dataset: FinancialQueryDataset | null = null;
+  private currentSnapshot: FinancialContextSnapshot | null = null;
   private memories: AiMemoryItem[] = [];
+  private turnToolOutputs: unknown[] = [];
+  private turnCalculatedValues: number[] = [];
+  private turnProposalIds: string[] = [];
+
+  private resetTurnVerificationTrackers() {
+    this.turnToolOutputs = [];
+    this.turnCalculatedValues = [];
+    this.turnProposalIds = [];
+  }
+
+  private finalizeAndValidateAssistantTurn() {
+    const turnId = this.activeAssistantTurnId;
+    this.activeAssistantTurnId = null;
+    if (!turnId) {
+      this.resetTurnVerificationTrackers();
+      return;
+    }
+
+    const targetTurn = this.turns.find((t) => t.id === turnId);
+    if (!targetTurn || !targetTurn.text.trim()) {
+      this.resetTurnVerificationTrackers();
+      return;
+    }
+
+    const recentUserTexts = this.turns
+      .filter((t) => t.role === "user")
+      .slice(-4)
+      .map((t) => t.text);
+
+    const validation = validateLiveAssistantTurn(targetTurn.text, {
+      snapshot: this.currentSnapshot ?? undefined,
+      toolOutputs: this.turnToolOutputs,
+      userTexts: recentUserTexts,
+      calculatedValues: this.turnCalculatedValues,
+      proposalsCreatedThisTurn: this.turnProposalIds.length,
+    });
+
+    if (!validation.valid && validation.correctedText !== targetTurn.text) {
+      this.turns = this.turns.map((t) =>
+        t.id === turnId ? { ...t, text: validation.correctedText } : t,
+      );
+      this.callbacks?.onTranscriptUpdate?.([...this.turns]);
+    }
+
+    this.resetTurnVerificationTrackers();
+  }
 
   private setStatus(next: LiveVoiceStatus) {
     if (this.status === next) return;
@@ -951,6 +1199,44 @@ export class AiLiveVoiceController {
     this.dataset = nextDataset;
   }
 
+  public updateContextSnapshot(nextSnapshot: FinancialContextSnapshot) {
+    this.currentSnapshot = nextSnapshot;
+  }
+
+  public sendContextRefresh(
+    nextSnapshot: FinancialContextSnapshot,
+    reason: LiveContextRefreshReason,
+  ): boolean {
+    this.currentSnapshot = nextSnapshot;
+    const socket = this.ws;
+    if (this.isClosed || !socket || socket.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    const text = buildLiveContextRefreshPayload(nextSnapshot, reason);
+    try {
+      if (this.usingDirectApi) {
+        socket.send(
+          JSON.stringify({
+            clientContent: {
+              turns: [{ role: "user", parts: [{ text }] }],
+              turnComplete: false,
+            },
+          }),
+        );
+      } else {
+        socket.send(
+          JSON.stringify({
+            type: "contextRefresh",
+            text,
+          }),
+        );
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private async handleToolCalls(
     functionCalls: Array<{ id?: string; name?: string; args?: Record<string, unknown> }>,
     mySeq: number,
@@ -1011,6 +1297,11 @@ export class AiLiveVoiceController {
             },
           });
         } else {
+          this.turnProposalIds.push(resolved.proposal.id);
+          this.turnToolOutputs.push({
+            amount: resolved.proposal.amount,
+            previousAmount: resolved.proposal.previousAmount,
+          });
           this.callbacks?.onProposalCreated?.(resolved.proposal);
           functionResponses.push({
             id: call.id,
@@ -1069,6 +1360,9 @@ export class AiLiveVoiceController {
           sqlText,
           this.dataset.includeSecretVaults,
         );
+        if (!sqlResult.error) {
+          this.turnToolOutputs.push(sqlResult.rows);
+        }
         functionResponses.push({
           id: call.id,
           name: call.name,
@@ -1104,6 +1398,20 @@ export class AiLiveVoiceController {
           tool: toolName as FinancialQueryToolName,
           args: effectiveArgs,
         });
+        this.turnToolOutputs.push(result.data);
+        if (toolName === "calculate") {
+          const calcData = result.data as any;
+          if (typeof calcData?.result === "number") {
+            this.turnCalculatedValues.push(calcData.result);
+          }
+          if (Array.isArray(calcData?.results)) {
+            for (const entry of calcData.results) {
+              if (typeof entry?.result === "number") {
+                this.turnCalculatedValues.push(entry.result);
+              }
+            }
+          }
+        }
         functionResponses.push({
           id: call.id,
           name: call.name,
@@ -1164,7 +1472,9 @@ export class AiLiveVoiceController {
     this.pendingUserBuffer = "";
     this.callbacks = options.callbacks;
     this.dataset = options.dataset;
+    this.currentSnapshot = options.context;
     this.memories = Array.isArray(options.memories) ? [...options.memories] : [];
+    this.resetTurnVerificationTrackers();
     this.setStatus("connecting");
 
     const config = await getAIConfig();
@@ -1378,7 +1688,7 @@ export class AiLiveVoiceController {
               if (sc.interrupted) {
                 this.suppressTrailingAudio = false;
                 VoicePlayerModule.clearLiveAudioPlayback?.();
-                this.activeAssistantTurnId = null;
+                this.finalizeAndValidateAssistantTurn();
                 this.setStatus("listening");
               }
               if (sc.inputTranscription?.text || sc.inputTranscription?.finished) {
@@ -1413,7 +1723,7 @@ export class AiLiveVoiceController {
               }
               if (sc.turnComplete) {
                 this.suppressTrailingAudio = false;
-                this.activeAssistantTurnId = null;
+                this.finalizeAndValidateAssistantTurn();
                 this.setStatus("listening");
               }
             }
@@ -1462,12 +1772,12 @@ export class AiLiveVoiceController {
             case "interrupted":
               this.suppressTrailingAudio = false;
               VoicePlayerModule.clearLiveAudioPlayback?.();
-              this.activeAssistantTurnId = null;
+              this.finalizeAndValidateAssistantTurn();
               this.setStatus("listening");
               break;
             case "turnComplete":
               this.suppressTrailingAudio = false;
-              this.activeAssistantTurnId = null;
+              this.finalizeAndValidateAssistantTurn();
               this.setStatus("listening");
               break;
             case "error": {

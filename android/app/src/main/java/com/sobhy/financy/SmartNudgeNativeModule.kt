@@ -13,11 +13,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
-import com.facebook.react.HeadlessJsTaskService
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactInstanceEventListener
 import com.facebook.react.ReactPackage
@@ -35,6 +35,7 @@ import com.facebook.react.jstasks.HeadlessJsTaskEventListener
 import com.facebook.react.uimanager.ViewManager
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Native Android Smart Nudge store, alarm scheduler, notification poster,
@@ -79,7 +80,12 @@ object SmartNudgeStore {
   const val JS_ACTION_DISMISS = "expo.modules.notifications.actions.DISMISS"
 
   private const val HEADLESS_TASK_NAME = "NudgeActionHeadlessTask"
-  private const val HEADLESS_TIMEOUT_MS = 25_000L
+  // Strictly inside Android's 10-second BroadcastReceiver.goAsync() budget so
+  // pendingResult.finish() is guaranteed to run before any ANR threshold.
+  private const val HEADLESS_GO_ASYNC_BUDGET_MS = 8_500L
+  private const val HEADLESS_TASK_TIMEOUT_MS = 8_500L
+  private const val HEADLESS_WAKE_LOCK_TIMEOUT_MS = 9_500L
+  private const val HEADLESS_WAKE_LOCK_TAG = "Financy:SmartNudgeHeadless"
 
   fun prefs(context: Context): SharedPreferences =
     context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -99,7 +105,7 @@ object SmartNudgeStore {
   }
 
   private fun saveScheduledMap(context: Context, map: JSONObject) {
-    prefs(context).edit().putString(KEY_SCHEDULED_NUDGES, map.toString()).apply()
+    prefs(context).edit().putString(KEY_SCHEDULED_NUDGES, map.toString()).commit()
   }
 
   fun ensureChannel(context: Context, isMinimal: Boolean) {
@@ -430,7 +436,23 @@ object SmartNudgeStore {
   }
 
   @Synchronized
-  fun claimNativeResponseKey(context: Context, responseKey: String): Boolean {
+  fun isResponseHandled(context: Context, responseKey: String): Boolean {
+    if (responseKey.isBlank()) return false
+    val raw = prefs(context).getString(KEY_CLAIMED_KEYS, null)
+    val list = try {
+      if (raw.isNullOrBlank()) JSONArray() else JSONArray(raw)
+    } catch (_: Exception) {
+      JSONArray()
+    }
+    for (i in 0 until list.length()) {
+      if (list.optString(i) == responseKey) return true
+    }
+    return false
+  }
+
+  @Synchronized
+  fun markResponseHandled(context: Context, responseKey: String): Boolean {
+    if (responseKey.isBlank()) return false
     val raw = prefs(context).getString(KEY_CLAIMED_KEYS, null)
     val list = try {
       if (raw.isNullOrBlank()) JSONArray() else JSONArray(raw)
@@ -446,13 +468,40 @@ object SmartNudgeStore {
       next.put(list.optString(i))
     }
     next.put(responseKey)
-    prefs(context).edit().putString(KEY_CLAIMED_KEYS, next.toString()).apply()
+    prefs(context).edit().putString(KEY_CLAIMED_KEYS, next.toString()).commit()
     return true
   }
 
   @Synchronized
-  fun enqueuePendingAction(context: Context, actionJson: JSONObject) {
+  fun releaseNativeResponseKey(context: Context, responseKey: String) {
+    if (responseKey.isBlank()) return
+    val raw = prefs(context).getString(KEY_CLAIMED_KEYS, null) ?: return
+    val list = try {
+      JSONArray(raw)
+    } catch (_: Exception) {
+      return
+    }
+    val next = JSONArray()
+    for (i in 0 until list.length()) {
+      val item = list.optString(i)
+      if (item != responseKey) {
+        next.put(item)
+      }
+    }
+    prefs(context).edit().putString(KEY_CLAIMED_KEYS, next.toString()).commit()
+  }
+
+  /**
+   * Durably enqueues a pending Smart Nudge action using synchronous commit().
+   * Returns false if the action was already handled/acknowledged OR is already
+   * queued pending execution, without permanently claiming before JS succeeds.
+   */
+  @Synchronized
+  fun enqueuePendingAction(context: Context, actionJson: JSONObject): Boolean {
     val responseKey = actionJson.optString("responseKey", "")
+    if (responseKey.isNotBlank() && isResponseHandled(context, responseKey)) {
+      return false
+    }
     val raw = prefs(context).getString(KEY_PENDING_ACTIONS, null)
     val list = try {
       if (raw.isNullOrBlank()) JSONArray() else JSONArray(raw)
@@ -461,7 +510,7 @@ object SmartNudgeStore {
     }
     for (i in 0 until list.length()) {
       if (list.optJSONObject(i)?.optString("responseKey") == responseKey) {
-        return
+        return false
       }
     }
     val next = JSONArray()
@@ -470,35 +519,68 @@ object SmartNudgeStore {
       next.put(list.get(i))
     }
     next.put(actionJson)
-    prefs(context).edit().putString(KEY_PENDING_ACTIONS, next.toString()).apply()
+    prefs(context).edit().putString(KEY_PENDING_ACTIONS, next.toString()).commit()
+    return true
   }
 
   @Synchronized
   fun getPendingActionsJson(context: Context): String =
     prefs(context).getString(KEY_PENDING_ACTIONS, "[]") ?: "[]"
 
+  /**
+   * Atomically removes the action from pending queue AND marks its responseKey
+   * permanently handled only AFTER JS has finished handling it. Uses synchronous
+   * commit() so ack state survives immediate process death.
+   */
   @Synchronized
   fun acknowledgePendingAction(context: Context, responseKey: String) {
-    val raw = prefs(context).getString(KEY_PENDING_ACTIONS, null) ?: return
-    val list = try {
-      JSONArray(raw)
-    } catch (_: Exception) {
-      return
+    val sp = prefs(context)
+    val rawPending = sp.getString(KEY_PENDING_ACTIONS, null)
+    val nextPending = JSONArray()
+    if (!rawPending.isNullOrBlank()) {
+      try {
+        val list = JSONArray(rawPending)
+        for (i in 0 until list.length()) {
+          val item = list.optJSONObject(i) ?: continue
+          if (item.optString("responseKey") != responseKey) {
+            nextPending.put(item)
+          }
+        }
+      } catch (_: Exception) {}
     }
-    val next = JSONArray()
-    for (i in 0 until list.length()) {
-      val item = list.optJSONObject(i) ?: continue
-      if (item.optString("responseKey") != responseKey) {
-        next.put(item)
+
+    val rawHandled = sp.getString(KEY_CLAIMED_KEYS, null)
+    val handledList = try {
+      if (rawHandled.isNullOrBlank()) JSONArray() else JSONArray(rawHandled)
+    } catch (_: Exception) {
+      JSONArray()
+    }
+    var alreadyHandled = false
+    for (i in 0 until handledList.length()) {
+      if (handledList.optString(i) == responseKey) {
+        alreadyHandled = true
+        break
       }
     }
-    prefs(context).edit().putString(KEY_PENDING_ACTIONS, next.toString()).apply()
+    val nextHandled = JSONArray()
+    val start = maxOf(0, handledList.length() - 119)
+    for (i in start until handledList.length()) {
+      nextHandled.put(handledList.optString(i))
+    }
+    if (!alreadyHandled && responseKey.isNotBlank()) {
+      nextHandled.put(responseKey)
+    }
+
+    sp.edit()
+      .putString(KEY_PENDING_ACTIONS, nextPending.toString())
+      .putString(KEY_CLAIMED_KEYS, nextHandled.toString())
+      .commit()
   }
 
   @Synchronized
   fun clearAllState(context: Context) {
     cancelScheduledNudges(context, true)
-    prefs(context).edit().clear().apply()
+    prefs(context).edit().clear().commit()
   }
 
   fun dispatchActionHeadlessTask(
@@ -507,32 +589,122 @@ object SmartNudgeStore {
     pendingResult: BroadcastReceiver.PendingResult?,
   ) {
     val appCtx = context.applicationContext
-    try {
-      HeadlessJsTaskService.acquireWakeLockNow(appCtx)
-    } catch (_: Exception) {}
+    val finished = AtomicBoolean(false)
+    val mainHandler = Handler(Looper.getMainLooper())
+
+    // Timed partial wake lock released explicitly on ALL exit paths (and capped
+    // by timeout even if the process dies unexpectedly).
+    val wakeLock: PowerManager.WakeLock? = try {
+      val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+      pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, HEADLESS_WAKE_LOCK_TAG)?.apply {
+        setReferenceCounted(false)
+        acquire(HEADLESS_WAKE_LOCK_TIMEOUT_MS)
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "Could not acquire timed wake lock: ${e.message}")
+      null
+    }
+
+    var activeReactHost: com.facebook.react.ReactHost? = null
+    var activeInstanceListener: ReactInstanceEventListener? = null
+    var activeTaskContext: HeadlessJsTaskContext? = null
+    var activeTaskListener: HeadlessJsTaskEventListener? = null
+    var timeoutRunnable: Runnable? = null
+
+    fun finishOnce(reason: String) {
+      if (!finished.compareAndSet(false, true)) return
+      timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+      timeoutRunnable = null
+
+      val host = activeReactHost
+      val instListener = activeInstanceListener
+      activeInstanceListener = null
+      if (host != null && instListener != null) {
+        try {
+          host.removeReactInstanceEventListener(instListener)
+        } catch (_: Exception) {}
+      }
+
+      val taskCtx = activeTaskContext
+      val tListener = activeTaskListener
+      activeTaskListener = null
+      if (taskCtx != null && tListener != null) {
+        try {
+          taskCtx.removeTaskEventListener(tListener)
+        } catch (_: Exception) {}
+      }
+
+      try {
+        if (wakeLock?.isHeld == true) {
+          wakeLock.release()
+        }
+      } catch (_: Exception) {}
+
+      try {
+        pendingResult?.finish()
+      } catch (_: Exception) {}
+
+      if (reason != "completed") {
+        Log.w(TAG, "Headless Smart Nudge dispatch exited ($reason); pending action remains queued if unacknowledged.")
+      }
+    }
 
     val app = appCtx as? ReactApplication
     val reactHost = app?.reactHost
     if (reactHost == null) {
-      try {
-        pendingResult?.finish()
-      } catch (_: Exception) {}
+      finishOnce("no_react_host")
       return
     }
+    activeReactHost = reactHost
+
+    // Failsafe timeout strictly within Android's 10s goAsync() budget so neither
+    // pendingResult nor the wake lock can ever leak if React init hangs or fails.
+    val failsafe = Runnable {
+      finishOnce("go_async_timeout")
+    }
+    timeoutRunnable = failsafe
+    mainHandler.postDelayed(failsafe, HEADLESS_GO_ASYNC_BUDGET_MS)
 
     UiThreadUtil.runOnUiThread {
-      val currentContext = reactHost.currentReactContext
-      if (currentContext != null) {
-        startTaskOnContext(currentContext, bundle, pendingResult)
-      } else {
-        val listener = object : ReactInstanceEventListener {
-          override fun onReactContextInitialized(reactContext: ReactContext) {
-            reactHost.removeReactInstanceEventListener(this)
-            startTaskOnContext(reactContext, bundle, pendingResult)
+      if (finished.get()) return@runOnUiThread
+      try {
+        val currentContext = reactHost.currentReactContext
+        if (currentContext != null) {
+          startTaskOnContext(
+            reactContext = currentContext,
+            bundle = bundle,
+            onTaskRegistered = { ctx, listener ->
+              activeTaskContext = ctx
+              activeTaskListener = listener
+            },
+            finishOnce = ::finishOnce,
+          )
+        } else {
+          val listener = object : ReactInstanceEventListener {
+            override fun onReactContextInitialized(reactContext: ReactContext) {
+              if (finished.get()) return
+              try {
+                reactHost.removeReactInstanceEventListener(this)
+              } catch (_: Exception) {}
+              activeInstanceListener = null
+              startTaskOnContext(
+                reactContext = reactContext,
+                bundle = bundle,
+                onTaskRegistered = { ctx, taskListener ->
+                  activeTaskContext = ctx
+                  activeTaskListener = taskListener
+                },
+                finishOnce = ::finishOnce,
+              )
+            }
           }
+          activeInstanceListener = listener
+          reactHost.addReactInstanceEventListener(listener)
+          reactHost.start()
         }
-        reactHost.addReactInstanceEventListener(listener)
-        reactHost.start()
+      } catch (e: Exception) {
+        Log.e(TAG, "Failed to initialize ReactHost for $HEADLESS_TASK_NAME", e)
+        finishOnce("react_init_failed")
       }
     }
   }
@@ -540,13 +712,14 @@ object SmartNudgeStore {
   private fun startTaskOnContext(
     reactContext: ReactContext,
     bundle: Bundle,
-    pendingResult: BroadcastReceiver.PendingResult?,
+    onTaskRegistered: (HeadlessJsTaskContext, HeadlessJsTaskEventListener) -> Unit,
+    finishOnce: (String) -> Unit,
   ) {
     try {
       val taskConfig = HeadlessJsTaskConfig(
         HEADLESS_TASK_NAME,
         Arguments.fromBundle(bundle),
-        HEADLESS_TIMEOUT_MS,
+        HEADLESS_TASK_TIMEOUT_MS,
         true,
       )
       val headlessJsTaskContext = HeadlessJsTaskContext.getInstance(reactContext)
@@ -555,30 +728,23 @@ object SmartNudgeStore {
         override fun onHeadlessJsTaskStart(taskId: Int) {}
         override fun onHeadlessJsTaskFinish(taskId: Int) {
           if (taskId == targetTaskId) {
-            headlessJsTaskContext.removeTaskEventListener(this)
-            try {
-              pendingResult?.finish()
-            } catch (_: Exception) {}
+            finishOnce("completed")
           }
         }
       }
+      onTaskRegistered(headlessJsTaskContext, taskListener)
       headlessJsTaskContext.addTaskEventListener(taskListener)
       UiThreadUtil.runOnUiThread {
         try {
           targetTaskId = headlessJsTaskContext.startTask(taskConfig)
         } catch (e: Exception) {
           Log.e(TAG, "Failed to start $HEADLESS_TASK_NAME", e)
-          headlessJsTaskContext.removeTaskEventListener(taskListener)
-          try {
-            pendingResult?.finish()
-          } catch (_: Exception) {}
+          finishOnce("start_task_failed")
         }
       }
     } catch (e: Exception) {
       Log.e(TAG, "Error starting $HEADLESS_TASK_NAME", e)
-      try {
-        pendingResult?.finish()
-      } catch (_: Exception) {}
+      finishOnce("task_setup_failed")
     }
   }
 }
@@ -673,7 +839,7 @@ class FinancyNudgeActionReceiver : BroadcastReceiver() {
     }
 
     val responseKey = "$identifier::$jsActionId"
-    if (!SmartNudgeStore.claimNativeResponseKey(context, responseKey)) {
+    if (SmartNudgeStore.isResponseHandled(context, responseKey)) {
       return
     }
 
@@ -696,7 +862,12 @@ class FinancyNudgeActionReceiver : BroadcastReceiver() {
       put("scheduledAtMs", scheduledAtMs)
       put("receivedAtMs", receivedAtMs)
     }
-    SmartNudgeStore.enqueuePendingAction(context, actionJson)
+    // Enqueue durably with commit() BEFORE headless dispatch; permanent claim is
+    // recorded only on acknowledgePendingAction() after JS succeeds so failures
+    // never silently drop the action.
+    if (!SmartNudgeStore.enqueuePendingAction(context, actionJson)) {
+      return
+    }
 
     val bundle = Bundle().apply {
       putString("responseKey", responseKey)

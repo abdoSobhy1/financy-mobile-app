@@ -16,6 +16,7 @@ import { formatCurrency } from "../../../shared/utils";
 import type { AiChatMessage } from "../services/aiChatService";
 import {
   formatModelDisplayLabel,
+  getMessageImageUris,
   getMessageVersionMeta,
 } from "../model/chatMessageActions";
 import { FormattedAiText } from "./FormattedAiText";
@@ -55,6 +56,7 @@ interface AiChatBubbleProps {
   onConfirmProposal?: (messageId: string, selectedActionIds: string[]) => void;
   onCancelProposal?: (messageId: string) => void;
   onSelectFollowUp: (prompt: string) => void;
+  onPressImage?: (uris: string[], index: number) => void;
 }
 
 function containsArabic(text: string): boolean {
@@ -85,6 +87,7 @@ export function AiChatBubble({
   onConfirmProposal,
   onCancelProposal,
   onSelectFollowUp,
+  onPressImage,
 }: AiChatBubbleProps) {
   const { colors, isDark, categoryPalette } = useAppTheme();
   const isUser = message.role === "user";
@@ -264,9 +267,14 @@ export function AiChatBubble({
       );
     }
 
+    const attachedImageUris = getMessageImageUris(message);
+    const hasAttachedImages = attachedImageUris.length > 0;
+    const isDefaultPhotoPlaceholder =
+      hasAttachedImages &&
+      (message.text.trim() === "Photo attachment" ||
+        /^\d+ photo attachments$/i.test(message.text.trim()));
     const hasCaption =
-      Boolean(message.text?.trim()) &&
-      !(message.imageUri && message.text.trim() === "Photo attachment");
+      Boolean(message.text?.trim()) && !isDefaultPhotoPlaceholder;
 
     return (
       <View style={styles.userRow}>
@@ -276,23 +284,50 @@ export function AiChatBubble({
           delayLongPress={260}
           style={[
             styles.userBubble,
-            message.imageUri ? styles.userImageBubble : null,
+            hasAttachedImages ? styles.userImageBubble : null,
             { backgroundColor: colors.primary },
           ]}
         >
-          {message.imageUri ? (
-            <Image
-              source={{ uri: message.imageUri }}
-              style={styles.userImagePreview}
-              resizeMode="cover"
-              accessibilityLabel="Attached photo"
-            />
+          {attachedImageUris.length === 1 ? (
+            <TouchableOpacity
+              activeOpacity={0.9}
+              onPress={() => onPressImage?.(attachedImageUris, 0)}
+              onLongPress={handleBubbleLongPress}
+              delayLongPress={260}
+            >
+              <Image
+                source={{ uri: attachedImageUris[0] }}
+                style={styles.userImagePreview}
+                resizeMode="cover"
+                accessibilityLabel="Attached photo"
+              />
+            </TouchableOpacity>
+          ) : attachedImageUris.length > 1 ? (
+            <View style={styles.userMultiImageGrid}>
+              {attachedImageUris.map((uri, imgIdx) => (
+                <TouchableOpacity
+                  key={`${uri}_${imgIdx}`}
+                  activeOpacity={0.9}
+                  onPress={() => onPressImage?.(attachedImageUris, imgIdx)}
+                  onLongPress={handleBubbleLongPress}
+                  delayLongPress={260}
+                  style={styles.userMultiImageCell}
+                >
+                  <Image
+                    source={{ uri }}
+                    style={styles.userMultiImageThumb}
+                    resizeMode="cover"
+                    accessibilityLabel={`Attached photo ${imgIdx + 1} of ${attachedImageUris.length}`}
+                  />
+                </TouchableOpacity>
+              ))}
+            </View>
           ) : null}
           {hasCaption ? (
             <Text
               style={[
                 styles.userText,
-                message.imageUri ? styles.userImageCaption : null,
+                hasAttachedImages ? styles.userImageCaption : null,
                 {
                   color: colors.onPrimary,
                   textAlign,
@@ -1151,6 +1186,22 @@ const styles = StyleSheet.create({
     width: "82%",
     paddingHorizontal: 14,
     paddingVertical: 12,
+  },
+  userMultiImageGrid: {
+    width: 224,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 4,
+  },
+  userMultiImageCell: {
+    width: 110,
+    height: 110,
+    borderRadius: concentricRadius(BUBBLE_RADIUS, 6),
+    overflow: "hidden",
+  },
+  userMultiImageThumb: {
+    width: "100%",
+    height: "100%",
   },
   userText: {
     fontSize: 15,

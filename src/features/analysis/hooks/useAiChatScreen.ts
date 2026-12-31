@@ -92,10 +92,15 @@ import {
 } from "../services/aiMemoryService";
 import { db } from "../../../infrastructure/database/repositories";
 import { useLiveVoice } from "../providers/DeferredLiveVoiceProvider";
-import type { LiveTranscriptTurn } from "../services/aiLiveVoiceService";
+import {
+  recoverInterruptedLiveSessionIntoChat,
+  type LiveTranscriptTurn,
+} from "../services/aiLiveVoiceService";
 import { loadFreshAiDataset } from "../services/freshAiDataset";
 import {
+  MAX_CHAT_IMAGES_PER_MESSAGE,
   checkModelSupportsImages,
+  dedupeImageUris,
   deleteChatImageFiles,
   prepareAndPersistChatImage,
   type PersistedChatImage,
@@ -103,6 +108,7 @@ import {
 import {
   executeGuardedEditSubmission,
   formatMessageForCopy,
+  getMessageImageUris,
   hasFollowingAiReplies,
   mergeRegeneratedAssistantReply,
   resolveMessageRetryPlan,
@@ -367,12 +373,9 @@ export function useAiChatScreen() {
   );
   const [historyLoaded, setHistoryLoaded] = useState(false);
 
-  // Image attachment, edit mode, and long-press message menu state
-  const [attachedImage, setAttachedImage] = useState<PersistedChatImage | null>(
-    null,
-  );
-  const [attachedImageIsExistingRef, setAttachedImageIsExistingRef] =
-    useState(false);
+  // Multi-image attachment, edit mode, and long-press message menu state
+  const [attachedImages, setAttachedImages] = useState<PersistedChatImage[]>([]);
+  const existingImageUrisRef = useRef<Set<string>>(new Set());
   const [isPreparingImage, setIsPreparingImage] = useState(false);
   const [showImageSourceModal, setShowImageSourceModal] = useState(false);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
@@ -491,16 +494,20 @@ export function useAiChatScreen() {
       })
       .catch(() => {});
 
-    Promise.all([
-      getAiAnalysisPreferences(),
-      getAiChatSessions(),
-      getVoiceReplyPreference(),
-      getSelectedVoiceName(),
-      getSelectedChatModel(),
-      getCachedVoiceOptions(),
-      getCachedVoiceSampleKeys(),
-      getAiMemories(),
-    ])
+    recoverInterruptedLiveSessionIntoChat()
+      .catch(() => null)
+      .then(() =>
+        Promise.all([
+          getAiAnalysisPreferences(),
+          getAiChatSessions(),
+          getVoiceReplyPreference(),
+          getSelectedVoiceName(),
+          getSelectedChatModel(),
+          getCachedVoiceOptions(),
+          getCachedVoiceSampleKeys(),
+          getAiMemories(),
+        ]),
+      )
       .then(
         ([
           prefs,
@@ -1059,7 +1066,9 @@ export function useAiChatScreen() {
         userAudioUri?: string;
         userAudioDurationMs?: number;
         userImageUri?: string;
+        userImageUris?: string[];
         preparedImage?: { base64: string; mimeType: string };
+        preparedImages?: Array<{ base64: string; mimeType: string }>;
         imageWidth?: number;
         imageHeight?: number;
         replaceErrorMessageId?: string;
@@ -1073,8 +1082,17 @@ export function useAiChatScreen() {
       },
     ): Promise<boolean> => {
       const hasAudio = Boolean(options?.userAudioUri);
-      const effectiveImageUri = options?.userImageUri;
-      const hasImage = Boolean(effectiveImageUri || options?.preparedImage?.base64);
+      const effectiveImageUris = dedupeImageUris([
+        ...(Array.isArray(options?.userImageUris) ? options.userImageUris : []),
+        options?.userImageUri,
+      ]);
+      const effectiveImageUri = effectiveImageUris[0];
+      const effectivePreparedImages = [
+        ...(Array.isArray(options?.preparedImages) ? options.preparedImages : []),
+        ...(options?.preparedImage?.base64 ? [options.preparedImage] : []),
+      ].filter((img) => Boolean(img?.base64));
+      const hasImage =
+        effectiveImageUris.length > 0 || effectivePreparedImages.length > 0;
       const textToSend = (rawText ?? inputText).trim();
       if (!textToSend && !hasAudio && !hasImage) return false;
 
@@ -1161,7 +1179,11 @@ export function useAiChatScreen() {
               role: "user",
               text:
                 textToSend ||
-                (hasAudio ? "Voice message" : "Photo attachment"),
+                (hasAudio
+                  ? "Voice message"
+                  : effectiveImageUris.length > 1
+                    ? `${effectiveImageUris.length} photo attachments`
+                    : "Photo attachment"),
               createdAt: new Date().toISOString(),
               audioUri: options?.userAudioUri,
               audioDurationMs: options?.userAudioDurationMs,
@@ -1169,7 +1191,9 @@ export function useAiChatScreen() {
               ...(effectiveImageUri
                 ? {
                     imageUri: effectiveImageUri,
-                    imageMimeType: options?.preparedImage?.mimeType || "image/jpeg",
+                    imageUris: effectiveImageUris,
+                    imageMimeType:
+                      effectivePreparedImages[0]?.mimeType || "image/jpeg",
                     imageWidth: options?.imageWidth,
                     imageHeight: options?.imageHeight,
                   }
@@ -1305,7 +1329,11 @@ export function useAiChatScreen() {
             userText: textToSend,
             userAudioUri: options?.userAudioUri,
             userImageUri: effectiveImageUri,
-            preparedImage: options?.preparedImage,
+            userImageUris: effectiveImageUris,
+            preparedImages:
+              effectivePreparedImages.length > 0
+                ? effectivePreparedImages
+                : undefined,
             snapshot: freshSnapshot,
             dataset: freshDataset,
             memories: freshMemories,
@@ -1314,6 +1342,16 @@ export function useAiChatScreen() {
             userDisplayName: authDisplayName,
             onStatusChange: setStatusText,
             onResetDraft: () => {
+              // Cancel any started TTS streamer if an unvalidated draft was reset
+              if (liveVoiceStreamer) {
+                liveVoiceStreamer.cancel();
+                activeVoiceStreamerRef.current = null;
+                liveVoiceStreamer = null;
+                if (speechTokenRef.current === myVoiceToken) {
+                  setStreamingVoiceMessageId(null);
+                  setLoadingSpeechMessageId(null);
+                }
+              }
               if (draftInserted && activeSessionRef.current.id === currentSession.id) {
                 draftInserted = false;
                 setStreamingMessageId(null);
@@ -1476,7 +1514,45 @@ export function useAiChatScreen() {
             .then((updatedList) => setSessions(updatedList))
             .catch(() => {});
 
-          if (liveVoiceStreamer && finalAssistant.text) {
+          if (wantVoiceReply && finalAssistant.text) {
+            if (!liveVoiceStreamer) {
+              const recreated = createLiveVoiceStreamer(
+                finalAssistant.language || detectedTurnLang,
+                `ai_${draftAssistantId}.wav`,
+                {
+                  voiceName: selectedVoiceNameRef.current,
+                  onChunkStarted: () => {
+                    if (speechTokenRef.current === myVoiceToken) {
+                      setLoadingSpeechMessageId(null);
+                      setStreamingVoiceMessageId(draftAssistantId);
+                    }
+                  },
+                  onAudioSaved: (saved) => {
+                    if (turnFailedOrCancelled) return;
+                    savedAudioBox.current = saved;
+                    updateSessionMessage(
+                      currentSession.id,
+                      draftAssistantId,
+                      (m) => ({
+                        ...m,
+                        audioUri: saved.uri,
+                        audioDurationMs: saved.durationMs,
+                        isVoiceMessage: true,
+                      }),
+                      true,
+                    );
+                  },
+                  onPlaybackDone: () => {
+                    if (speechTokenRef.current === myVoiceToken) {
+                      setStreamingVoiceMessageId(null);
+                      setLoadingSpeechMessageId(null);
+                    }
+                  },
+                },
+              );
+              liveVoiceStreamer = recreated;
+              activeVoiceStreamerRef.current = recreated;
+            }
             liveVoiceStreamer.finish(finalAssistant.text).catch(() => {});
           }
           return true;
@@ -1510,7 +1586,12 @@ export function useAiChatScreen() {
             createdAt: new Date().toISOString(),
             isError: true,
             retryPrompt: textToSend || latestUserTranscript,
-            ...(effectiveImageUri ? { retryImageUri: effectiveImageUri } : {}),
+            ...(effectiveImageUri
+              ? {
+                  retryImageUri: effectiveImageUri,
+                  retryImageUris: effectiveImageUris,
+                }
+              : {}),
           };
 
           const baseMessagesForError =
@@ -1584,17 +1665,23 @@ export function useAiChatScreen() {
       targetMessageId: string,
       mode: EditApplyMode,
       textToSend: string,
-      draftImage: PersistedChatImage | null,
+      draftImages: PersistedChatImage[],
     ) => {
       if (isSendingRef.current || isSending || confirmingProposalRef.current) return;
-      const hasImage = Boolean(draftImage?.localUri || draftImage?.base64);
+      const draftImageUris = draftImages
+        .map((img) => img.localUri)
+        .filter(Boolean);
+      const draftPrepared = draftImages
+        .filter((img) => Boolean(img.base64))
+        .map((img) => ({ base64: img.base64, mimeType: img.mimeType }));
+      const hasImage = draftImageUris.length > 0 || draftPrepared.length > 0;
       if (!textToSend && !hasImage) return;
 
       // Close double-submit window synchronously before any async validation await
       isSendingRef.current = true;
       setIsSending(true);
       const originalSessionSnapshot = activeSessionRef.current;
-      const wasExistingImageRef = attachedImageIsExistingRef;
+      const savedExistingUriSet = new Set(existingImageUrisRef.current);
 
       try {
         const outcome = await executeGuardedEditSubmission({
@@ -1602,7 +1689,8 @@ export function useAiChatScreen() {
           targetMessageId,
           mode,
           textToSend,
-          retainedImageUri: draftImage?.localUri ?? null,
+          retainedImageUri: draftImageUris[0] ?? null,
+          retainedImageUris: draftImageUris,
           validateBeforeSend: async () => {
             if (!hasImage) return { ok: true };
             const aiConfig = await getAIConfig();
@@ -1628,27 +1716,26 @@ export function useAiChatScreen() {
           },
           onClearDraft: () => {
             setEditingMessageId(null);
-            setAttachedImage(null);
-            setAttachedImageIsExistingRef(false);
+            setAttachedImages([]);
+            existingImageUrisRef.current = new Set();
             setInputText("");
           },
           onRestoreDraft:
             mode === "replace"
               ? () => {
                   setEditingMessageId(targetMessageId);
-                  setAttachedImage(draftImage);
-                  setAttachedImageIsExistingRef(wasExistingImageRef);
+                  setAttachedImages(draftImages);
+                  existingImageUrisRef.current = savedExistingUriSet;
                   setInputText(textToSend);
                 }
               : undefined,
           onSend: (baseMessages) =>
             executeSendTurn(textToSend, {
-              userImageUri: draftImage?.localUri,
-              preparedImage: draftImage?.base64
-                ? { base64: draftImage.base64, mimeType: draftImage.mimeType }
-                : undefined,
-              imageWidth: draftImage?.width,
-              imageHeight: draftImage?.height,
+              userImageUri: draftImageUris[0],
+              userImageUris: draftImageUris,
+              preparedImages: draftPrepared.length > 0 ? draftPrepared : undefined,
+              imageWidth: draftImages[0]?.width,
+              imageHeight: draftImages[0]?.height,
               overrideBaseMessages: baseMessages,
               overrideHistoryBeforeSend: baseMessages,
               alreadyLockedSending: true,
@@ -1678,7 +1765,7 @@ export function useAiChatScreen() {
         setIsSending(false);
       }
     },
-    [isSending, attachedImageIsExistingRef, executeSendTurn, showError],
+    [isSending, executeSendTurn, showError],
   );
 
   const sendMessage = useCallback(
@@ -1688,6 +1775,7 @@ export function useAiChatScreen() {
         userAudioUri?: string;
         userAudioDurationMs?: number;
         userImageUri?: string;
+        userImageUris?: string[];
         replaceErrorMessageId?: string;
         reuseExistingUserMessage?: boolean;
       },
@@ -1702,11 +1790,19 @@ export function useAiChatScreen() {
       }
 
       const isDirectComposerSend = rawText === undefined && !options?.userAudioUri;
-      const draftImage = isDirectComposerSend ? attachedImage : null;
+      const draftImages = isDirectComposerSend ? attachedImages : [];
       const textToSend = (rawText ?? inputText).trim();
-      const effectiveImageUri = options?.userImageUri ?? draftImage?.localUri;
+      const effectiveImageUris = dedupeImageUris([
+        ...(Array.isArray(options?.userImageUris) ? options.userImageUris : []),
+        options?.userImageUri,
+        ...draftImages.map((img) => img.localUri),
+      ]);
+      const effectiveImageUri = effectiveImageUris[0];
+      const draftPrepared = draftImages
+        .filter((img) => Boolean(img.base64))
+        .map((img) => ({ base64: img.base64, mimeType: img.mimeType }));
 
-      if (!textToSend && !options?.userAudioUri && !effectiveImageUri) return;
+      if (!textToSend && !options?.userAudioUri && effectiveImageUris.length === 0) return;
 
       // Handle sending an edited owner message cleanly
       if (isDirectComposerSend && editingMessageId) {
@@ -1724,7 +1820,7 @@ export function useAiChatScreen() {
               {
                 text: "Send as new",
                 onPress: () => {
-                  commitEditSubmission(targetId, "append", textToSend, draftImage).catch(
+                  commitEditSubmission(targetId, "append", textToSend, draftImages).catch(
                     () => {},
                   );
                 },
@@ -1733,7 +1829,7 @@ export function useAiChatScreen() {
                 text: "Replace from here",
                 style: "destructive",
                 onPress: () => {
-                  commitEditSubmission(targetId, "replace", textToSend, draftImage).catch(
+                  commitEditSubmission(targetId, "replace", textToSend, draftImages).catch(
                     () => {},
                   );
                 },
@@ -1742,16 +1838,16 @@ export function useAiChatScreen() {
           );
           return;
         }
-        await commitEditSubmission(targetId, "replace", textToSend, draftImage);
+        await commitEditSubmission(targetId, "replace", textToSend, draftImages);
         return;
       }
 
-      if (isDirectComposerSend && draftImage) {
+      if (isDirectComposerSend && draftImages.length > 0) {
         // Lock sending synchronously BEFORE awaiting vision validation so rapid taps cannot double-submit
         isSendingRef.current = true;
         setIsSending(true);
         try {
-          // Verify model vision support BEFORE clearing the composer preview so user doesn't lose their photo
+          // Verify model vision support BEFORE clearing the composer preview so user doesn't lose their photos
           try {
             const aiConfig = await getAIConfig();
             const effectiveModel =
@@ -1773,18 +1869,17 @@ export function useAiChatScreen() {
             }
           } catch {}
 
-          setAttachedImage(null);
-          setAttachedImageIsExistingRef(false);
+          setAttachedImages([]);
+          existingImageUrisRef.current = new Set();
           setInputText("");
 
           await executeSendTurn(rawText, {
             ...options,
             userImageUri: effectiveImageUri,
-            preparedImage: draftImage?.base64
-              ? { base64: draftImage.base64, mimeType: draftImage.mimeType }
-              : undefined,
-            imageWidth: draftImage?.width,
-            imageHeight: draftImage?.height,
+            userImageUris: effectiveImageUris,
+            preparedImages: draftPrepared.length > 0 ? draftPrepared : undefined,
+            imageWidth: draftImages[0]?.width,
+            imageHeight: draftImages[0]?.height,
             alreadyLockedSending: true,
           });
         } finally {
@@ -1797,17 +1892,16 @@ export function useAiChatScreen() {
       await executeSendTurn(rawText, {
         ...options,
         userImageUri: effectiveImageUri,
-        preparedImage: draftImage?.base64
-          ? { base64: draftImage.base64, mimeType: draftImage.mimeType }
-          : undefined,
-        imageWidth: draftImage?.width,
-        imageHeight: draftImage?.height,
+        userImageUris: effectiveImageUris,
+        preparedImages: draftPrepared.length > 0 ? draftPrepared : undefined,
+        imageWidth: draftImages[0]?.width,
+        imageHeight: draftImages[0]?.height,
       });
     },
     [
       isSending,
       isPreparingImage,
-      attachedImage,
+      attachedImages,
       inputText,
       editingMessageId,
       commitEditSubmission,
@@ -1818,6 +1912,12 @@ export function useAiChatScreen() {
 
   const handleOpenImagePicker = useCallback(async () => {
     if (isSending || isRecording || isPreparingImage) return;
+    if (attachedImages.length >= MAX_CHAT_IMAGES_PER_MESSAGE) {
+      showError(
+        `You can attach up to ${MAX_CHAT_IMAGES_PER_MESSAGE} photos per message.`,
+      );
+      return;
+    }
     try {
       const aiConfig = await getAIConfig();
       const effectiveModel =
@@ -1839,12 +1939,29 @@ export function useAiChatScreen() {
       }
     } catch {}
     setShowImageSourceModal(true);
-  }, [isSending, isRecording, isPreparingImage, showError]);
+  }, [
+    isSending,
+    isRecording,
+    isPreparingImage,
+    attachedImages.length,
+    showError,
+  ]);
 
   const handlePickChatImage = useCallback(
     async (source: "camera" | "gallery") => {
       setShowImageSourceModal(false);
       if (isSending || isPreparingImage) return;
+
+      const remainingSlots = Math.max(
+        0,
+        MAX_CHAT_IMAGES_PER_MESSAGE - attachedImages.length,
+      );
+      if (remainingSlots === 0) {
+        showError(
+          `You can attach up to ${MAX_CHAT_IMAGES_PER_MESSAGE} photos per message.`,
+        );
+        return;
+      }
 
       const permissionCheck =
         source === "camera"
@@ -1875,7 +1992,7 @@ export function useAiChatScreen() {
           showError(
             source === "camera"
               ? "Camera permission was denied. Enable camera access in device settings to take a photo."
-              : "Photo library permission was denied. Enable photo access in device settings to attach an image.",
+              : "Photo library permission was denied. Enable photo access in device settings to attach images.",
           );
           return;
         }
@@ -1891,59 +2008,85 @@ export function useAiChatScreen() {
             : await ImagePicker.launchImageLibraryAsync({
                 mediaTypes: ["images"],
                 quality: 0.9,
-                allowsMultipleSelection: false,
+                allowsMultipleSelection: true,
+                selectionLimit: remainingSlots,
               });
 
-        if (pickerResult.canceled || !pickerResult.assets?.[0]?.uri) {
+        if (pickerResult.canceled || !pickerResult.assets?.length) {
           return;
         }
 
-        setIsPreparingImage(true);
-        const prepared = await prepareAndPersistChatImage(
-          pickerResult.assets[0].uri,
-        );
+        const selectedUris = dedupeImageUris(
+          pickerResult.assets.map((a) => a?.uri),
+        ).slice(0, remainingSlots);
+        if (selectedUris.length === 0) return;
 
-        // Clean up any previous unsent attached photo to avoid orphan files
-        if (attachedImage?.localUri && !attachedImageIsExistingRef) {
-          deleteChatImageFiles([attachedImage.localUri]).catch(() => {});
+        setIsPreparingImage(true);
+        const preparedList: PersistedChatImage[] = [];
+        for (const uri of selectedUris) {
+          const prepared = await prepareAndPersistChatImage(uri);
+          preparedList.push(prepared);
         }
-        setAttachedImage(prepared);
-        setAttachedImageIsExistingRef(false);
+
+        setAttachedImages((prev) => {
+          const existingKeys = new Set(prev.map((item) => item.localUri));
+          const merged = [...prev];
+          for (const item of preparedList) {
+            if (
+              !existingKeys.has(item.localUri) &&
+              merged.length < MAX_CHAT_IMAGES_PER_MESSAGE
+            ) {
+              existingKeys.add(item.localUri);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
       } catch (err: any) {
         showError(
           err?.message ||
-            "Could not prepare the selected photo. Please try a different image.",
+            "Could not prepare the selected photos. Please try different images.",
         );
       } finally {
         setIsPreparingImage(false);
       }
     },
-    [
-      isSending,
-      isPreparingImage,
-      attachedImage,
-      attachedImageIsExistingRef,
-      showError,
-    ],
+    [isSending, isPreparingImage, attachedImages.length, showError],
   );
 
-  const handleRemoveAttachedImage = useCallback(() => {
-    if (attachedImage?.localUri && !attachedImageIsExistingRef) {
-      deleteChatImageFiles([attachedImage.localUri]).catch(() => {});
-    }
-    setAttachedImage(null);
-    setAttachedImageIsExistingRef(false);
-  }, [attachedImage, attachedImageIsExistingRef]);
+  const handleRemoveAttachedImage = useCallback((targetUri?: string) => {
+    setAttachedImages((prev) => {
+      if (prev.length === 0) return prev;
+      const toRemove = targetUri
+        ? prev.filter((item) => item.localUri === targetUri)
+        : [prev[0]];
+      const deletable = toRemove
+        .map((item) => item.localUri)
+        .filter((uri) => uri && !existingImageUrisRef.current.has(uri));
+      if (deletable.length > 0) {
+        deleteChatImageFiles(deletable).catch(() => {});
+      }
+      if (!targetUri) {
+        return prev.slice(1);
+      }
+      return prev.filter((item) => item.localUri !== targetUri);
+    });
+  }, []);
 
   const handleCancelEditMessage = useCallback(() => {
     setEditingMessageId(null);
     setInputText("");
-    if (attachedImage?.localUri && !attachedImageIsExistingRef) {
-      deleteChatImageFiles([attachedImage.localUri]).catch(() => {});
-    }
-    setAttachedImage(null);
-    setAttachedImageIsExistingRef(false);
-  }, [attachedImage, attachedImageIsExistingRef]);
+    setAttachedImages((prev) => {
+      const deletable = prev
+        .map((item) => item.localUri)
+        .filter((uri) => uri && !existingImageUrisRef.current.has(uri));
+      if (deletable.length > 0) {
+        deleteChatImageFiles(deletable).catch(() => {});
+      }
+      return [];
+    });
+    existingImageUrisRef.current = new Set();
+  }, []);
 
   const handleRetryMessage = useCallback(
     (targetMessage: AiChatMessage) => {
@@ -1959,18 +2102,20 @@ export function useAiChatScreen() {
           userAudioUri: plan.userAudioUri,
           userAudioDurationMs: plan.userAudioDurationMs,
           userImageUri: plan.userImageUri,
+          userImageUris: plan.userImageUris,
           replaceAssistantMessageId: plan.replaceAssistantMessageId,
           overrideHistoryBeforeSend: plan.historyBeforeTurn,
         }).catch(() => {});
         return;
       }
 
-      // Owner message retry: resend exact payload (including image/audio)
+      // Owner message retry: resend exact payload (including image(s)/audio)
       // with history prior to this turn so the question is sent once, not twice.
       executeSendTurn(plan.promptText, {
         userAudioUri: plan.userAudioUri,
         userAudioDurationMs: plan.userAudioDurationMs,
         userImageUri: plan.userImageUri,
+        userImageUris: plan.userImageUris,
         overrideHistoryBeforeSend: plan.historyBeforeTurn,
       }).catch(() => {});
     },
@@ -2020,29 +2165,31 @@ export function useAiChatScreen() {
 
       if (actionId === "edit" && target.role === "user") {
         if (isSending) return;
-        const editableText =
-          target.imageUri && target.text.trim() === "Photo attachment"
-            ? ""
-            : target.text;
+        const targetImageUris = getMessageImageUris(target);
+        const isDefaultPlaceholder =
+          targetImageUris.length > 0 &&
+          (target.text.trim() === "Photo attachment" ||
+            /^\d+ photo attachments$/i.test(target.text.trim()));
+        const editableText = isDefaultPlaceholder ? "" : target.text;
         setEditingMessageId(target.id);
         setInputText(editableText);
-        if (attachedImage?.localUri && !attachedImageIsExistingRef) {
-          deleteChatImageFiles([attachedImage.localUri]).catch(() => {});
-        }
-        if (target.imageUri) {
-          setAttachedImage({
-            localUri: target.imageUri,
-            mimeType: "image/jpeg",
-            width: target.imageWidth || 0,
-            height: target.imageHeight || 0,
+        setAttachedImages((prev) => {
+          const deletable = prev
+            .map((item) => item.localUri)
+            .filter((uri) => uri && !existingImageUrisRef.current.has(uri));
+          if (deletable.length > 0) {
+            deleteChatImageFiles(deletable).catch(() => {});
+          }
+          return targetImageUris.map((uri, idx) => ({
+            localUri: uri,
+            mimeType: "image/jpeg" as const,
+            width: idx === 0 ? target.imageWidth || 0 : 0,
+            height: idx === 0 ? target.imageHeight || 0 : 0,
             sizeBytes: 0,
             base64: "",
-          });
-          setAttachedImageIsExistingRef(true);
-        } else {
-          setAttachedImage(null);
-          setAttachedImageIsExistingRef(false);
-        }
+          }));
+        });
+        existingImageUrisRef.current = new Set(targetImageUris);
         return;
       }
 
@@ -2050,14 +2197,7 @@ export function useAiChatScreen() {
         handleRetryMessage(target);
       }
     },
-    [
-      messageMenuTarget,
-      isSending,
-      attachedImage,
-      attachedImageIsExistingRef,
-      handleRetryMessage,
-      showSuccess,
-    ],
+    [messageMenuTarget, isSending, handleRetryMessage, showSuccess],
   );
 
   // Native AAC Voice Recording (sends the REAL recording directly to Gemini!)
@@ -2122,12 +2262,17 @@ export function useAiChatScreen() {
     setMessageMenuTarget(null);
     setShowImageSourceModal(false);
     setInputText("");
-    if (attachedImage?.localUri && !attachedImageIsExistingRef) {
-      deleteChatImageFiles([attachedImage.localUri]).catch(() => {});
-    }
-    setAttachedImage(null);
-    setAttachedImageIsExistingRef(false);
-  }, [attachedImage, attachedImageIsExistingRef]);
+    setAttachedImages((prev) => {
+      const deletable = prev
+        .map((item) => item.localUri)
+        .filter((uri) => uri && !existingImageUrisRef.current.has(uri));
+      if (deletable.length > 0) {
+        deleteChatImageFiles(deletable).catch(() => {});
+      }
+      return [];
+    });
+    existingImageUrisRef.current = new Set();
+  }, []);
 
   // Multi-session actions
   const handleNewChat = useCallback(() => {
@@ -2791,7 +2936,9 @@ export function useAiChatScreen() {
     sendMessage,
     handleRetryMessage,
     handleSwitchMessageVersion,
-    attachedImage,
+    attachedImage: attachedImages[0] ?? null,
+    attachedImages,
+    maxImagesPerMessage: MAX_CHAT_IMAGES_PER_MESSAGE,
     isPreparingImage,
     showImageSourceModal,
     setShowImageSourceModal,

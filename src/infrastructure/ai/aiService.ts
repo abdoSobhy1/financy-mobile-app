@@ -1349,10 +1349,30 @@ async function callDirectGeminiConversation(
   }
 }
 
+function collectUniquePreparedImages(
+  single?: PreparedImage,
+  list?: PreparedImage[],
+): PreparedImage[] {
+  const out: PreparedImage[] = [];
+  const seen = new Set<string>();
+  const add = (img?: PreparedImage) => {
+    if (!img || typeof img.base64 !== "string" || !img.base64) return;
+    const key = `${img.mimeType || "image/jpeg"}::${img.base64.slice(0, 64)}::${img.base64.length}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(img);
+  };
+  if (Array.isArray(list)) {
+    for (const item of list) add(item);
+  }
+  add(single);
+  return out;
+}
+
 export async function generateConversationAIResponse(
   systemPrompt: string,
   turns: AIChatTurn[],
-  options?: { imageInput?: PreparedImage; plainText?: boolean },
+  options?: { imageInput?: PreparedImage; imagesInput?: PreparedImage[]; plainText?: boolean },
 ): Promise<string> {
   const online = await isOnline();
   if (!online) {
@@ -1403,15 +1423,21 @@ export async function generateConversationAIResponse(
       });
     }
 
-    if (options?.imageInput?.base64) {
+    const attachedImages = collectUniquePreparedImages(
+      options?.imageInput,
+      options?.imagesInput,
+    );
+    if (attachedImages.length > 0) {
       const lastTurn = geminiContents[geminiContents.length - 1];
       if (lastTurn && lastTurn.role === "user") {
-        lastTurn.parts.push({
-          inlineData: {
-            mimeType: options.imageInput.mimeType,
-            data: options.imageInput.base64,
-          },
-        });
+        for (const img of attachedImages) {
+          lastTurn.parts.push({
+            inlineData: {
+              mimeType: img.mimeType,
+              data: img.base64,
+            },
+          });
+        }
       }
     }
 
@@ -1513,9 +1539,13 @@ export async function generateConversationAIResponse(
       config.model ||
       (config.provider === "groq" ? "llama-3.3-70b-versatile" : "gpt-4o-mini");
 
+    const attachedImages = collectUniquePreparedImages(
+      options?.imageInput,
+      options?.imagesInput,
+    );
     const formattedMessages = trimmedTurns.map((t, idx) => {
       if (
-        options?.imageInput?.base64 &&
+        attachedImages.length > 0 &&
         t.role === "user" &&
         idx === trimmedTurns.length - 1
       ) {
@@ -1523,12 +1553,12 @@ export async function generateConversationAIResponse(
           role: t.role,
           content: [
             { type: "text", text: t.content },
-            {
+            ...attachedImages.map((img) => ({
               type: "image_url",
               image_url: {
-                url: `data:${options.imageInput.mimeType};base64,${options.imageInput.base64}`,
+                url: `data:${img.mimeType};base64,${img.base64}`,
               },
-            },
+            })),
           ],
         };
       }
@@ -1707,6 +1737,7 @@ export async function streamConversationAIResponse(
     onChunk: (delta: string) => void;
     audioInput?: PreparedAudio;
     imageInput?: PreparedImage;
+    imagesInput?: PreparedImage[];
     preferredModel?: string;
     onModelResolved?: (
       model: string,
@@ -1782,16 +1813,22 @@ export async function streamConversationAIResponse(
       }
     }
 
-    // Attach compressed EXIF-stripped user image directly to the latest user turn!
-    if (options.imageInput?.base64) {
+    // Attach compressed EXIF-stripped user image(s) directly to the latest user turn — each attached strictly once!
+    const attachedImages = collectUniquePreparedImages(
+      options.imageInput,
+      options.imagesInput,
+    );
+    if (attachedImages.length > 0) {
       const lastTurn = geminiContents[geminiContents.length - 1];
       if (lastTurn && lastTurn.role === "user") {
-        lastTurn.parts.push({
-          inlineData: {
-            mimeType: options.imageInput.mimeType,
-            data: options.imageInput.base64,
-          },
-        });
+        for (const img of attachedImages) {
+          lastTurn.parts.push({
+            inlineData: {
+              mimeType: img.mimeType,
+              data: img.base64,
+            },
+          });
+        }
       }
     }
 
@@ -1906,6 +1943,7 @@ export async function streamConversationAIResponse(
   }
   const text = await generateConversationAIResponse(systemPrompt, trimmedTurns, {
     imageInput: options.imageInput,
+    imagesInput: options.imagesInput,
     plainText: true,
   });
   options.onChunk(text);

@@ -16,6 +16,35 @@ export interface ChatMessageMenuAction {
 export type EditApplyMode = "replace" | "append";
 
 /**
+ * Returns the deduplicated list of local image URIs attached to a chat message
+ * (supports both multi-image `imageUris` and legacy single `imageUri`).
+ */
+export function getMessageImageUris(
+  message: Pick<AiChatMessage, "imageUri" | "imageUris"> | null | undefined,
+): string[] {
+  if (!message) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  if (Array.isArray(message.imageUris)) {
+    for (const raw of message.imageUris) {
+      const uri = typeof raw === "string" ? raw.trim() : "";
+      if (uri && !seen.has(uri)) {
+        seen.add(uri);
+        out.push(uri);
+      }
+    }
+  }
+  if (typeof message.imageUri === "string") {
+    const uri = message.imageUri.trim();
+    if (uri && !seen.has(uri)) {
+      seen.add(uri);
+      out.push(uri);
+    }
+  }
+  return out;
+}
+
+/**
  * Strips Markdown presentation markers into clean plain text for Copy,
  * while preserving all numbers, currency amounts, dates, newlines, and Arabic/English prose.
  */
@@ -135,6 +164,7 @@ export function prepareConversationForEdit(
   editingMessageId: string,
   mode: EditApplyMode,
   retainedImageUri?: string | null,
+  retainedImageUris?: string[],
 ): {
   baseMessages: AiChatMessage[];
   removedImageUris: string[];
@@ -151,19 +181,24 @@ export function prepareConversationForEdit(
 
   const kept = messages.slice(0, idx);
   const dropped = messages.slice(idx);
-  const keptImageSet = new Set(
-    kept.map((m) => m.imageUri).filter((u): u is string => Boolean(u)),
-  );
+  const keptImageSet = new Set<string>();
+  for (const m of kept) {
+    for (const u of getMessageImageUris(m)) keptImageSet.add(u);
+  }
   if (retainedImageUri) keptImageSet.add(retainedImageUri);
+  if (Array.isArray(retainedImageUris)) {
+    for (const u of retainedImageUris) {
+      if (u) keptImageSet.add(u);
+    }
+  }
 
-  const removedImageUris = Array.from(
-    new Set(
-      dropped
-        .map((m) => m.imageUri)
-        .filter((u): u is string => typeof u === "string" && u.length > 0)
-        .filter((u) => !keptImageSet.has(u)),
-    ),
-  );
+  const droppedImageList: string[] = [];
+  for (const m of dropped) {
+    for (const u of getMessageImageUris(m)) {
+      if (!keptImageSet.has(u)) droppedImageList.push(u);
+    }
+  }
+  const removedImageUris = Array.from(new Set(droppedImageList));
   const removedAudioUris = Array.from(
     new Set(
       dropped
@@ -183,6 +218,7 @@ export function prepareConversationForEdit(
 export interface ResolvedRetryPlan {
   promptText: string;
   userImageUri?: string;
+  userImageUris?: string[];
   userAudioUri?: string;
   userAudioDurationMs?: number;
   /**
@@ -202,16 +238,21 @@ function normalizeRetryPromptText(
   hasImage: boolean,
 ): string {
   const trimmed = (rawText || "").trim();
-  if (hasImage && trimmed === "Photo attachment") return "";
+  if (
+    hasImage &&
+    (trimmed === "Photo attachment" || /^\d+ photo attachments$/i.test(trimmed))
+  ) {
+    return "";
+  }
   return trimmed;
 }
 
 /**
  * Resolves the exact payload & history for Retry on any message:
  * - Assistant (normal or error): regenerates that AI reply IN PLACE using the
- *   preceding user turn (including text, image, and audio) and the history prior
+ *   preceding user turn (including text, image(s), and audio) and the history prior
  *   to that user turn.
- * - Owner message: resends the exact same payload (text, image, and audio) with
+ * - Owner message: resends the exact same payload (text, image(s), and audio) with
  *   history prior to that turn so the question is sent once, not twice.
  */
 export function resolveMessageRetryPlan(
@@ -228,15 +269,21 @@ export function resolveMessageRetryPlan(
       userIdx -= 1;
     }
     const prevUser = userIdx >= 0 ? messages[userIdx] : null;
-    const userImageUri = targetMessage.retryImageUri || prevUser?.imageUri;
+    const retryUris = getMessageImageUris({
+      imageUri: targetMessage.retryImageUri,
+      imageUris: targetMessage.retryImageUris,
+    });
+    const prevUris = getMessageImageUris(prevUser);
+    const userImageUris = retryUris.length > 0 ? retryUris : prevUris;
+    const userImageUri = userImageUris[0];
     const userAudioUri = prevUser?.audioUri;
     const rawPrompt =
       (targetMessage.isError ? targetMessage.retryPrompt?.trim() : "") ||
       prevUser?.text?.trim() ||
       "";
-    const promptText = normalizeRetryPromptText(rawPrompt, Boolean(userImageUri));
+    const promptText = normalizeRetryPromptText(rawPrompt, userImageUris.length > 0);
 
-    if (!promptText && !userImageUri && !userAudioUri) return null;
+    if (!promptText && userImageUris.length === 0 && !userAudioUri) return null;
 
     return {
       kind: "regenerate_in_place",
@@ -244,24 +291,27 @@ export function resolveMessageRetryPlan(
       replaceAssistantMessageId: targetMessage.id,
       promptText,
       userImageUri,
+      ...(userImageUris.length > 0 ? { userImageUris } : {}),
       userAudioUri,
       userAudioDurationMs: prevUser?.audioDurationMs,
       historyBeforeTurn: userIdx >= 0 ? messages.slice(0, userIdx) : messages.slice(0, idx),
     };
   }
 
-  // Owner message: resend the exact same payload (including image/audio)
+  // Owner message: resend the exact same payload (including image(s)/audio)
   // with history prior to this turn so the question is never duplicated.
-  const userImageUri = targetMessage.imageUri;
+  const userImageUris = getMessageImageUris(targetMessage);
+  const userImageUri = userImageUris[0];
   const userAudioUri = targetMessage.audioUri;
-  const promptText = normalizeRetryPromptText(targetMessage.text, Boolean(userImageUri));
-  if (!promptText && !userImageUri && !userAudioUri) return null;
+  const promptText = normalizeRetryPromptText(targetMessage.text, userImageUris.length > 0);
+  if (!promptText && userImageUris.length === 0 && !userAudioUri) return null;
 
   return {
     kind: "resend_user_turn",
     targetMessageId: targetMessage.id,
     promptText,
     userImageUri,
+    ...(userImageUris.length > 0 ? { userImageUris } : {}),
     userAudioUri,
     userAudioDurationMs: targetMessage.audioDurationMs,
     historyBeforeTurn: messages.slice(0, idx),
@@ -303,6 +353,7 @@ export async function executeGuardedEditSubmission(params: {
   mode: EditApplyMode;
   textToSend: string;
   retainedImageUri: string | null;
+  retainedImageUris?: string[];
   validateBeforeSend: () => Promise<{ ok: boolean; error?: string }>;
   onClearDraft: () => void;
   onRestoreDraft?: () => void;
@@ -319,6 +370,7 @@ export async function executeGuardedEditSubmission(params: {
     params.targetMessageId,
     params.mode,
     params.retainedImageUri,
+    params.retainedImageUris,
   );
 
   params.onClearDraft();

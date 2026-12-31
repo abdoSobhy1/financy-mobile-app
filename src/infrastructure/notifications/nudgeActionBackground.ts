@@ -1,5 +1,8 @@
 import { NativeModules, Platform } from "react-native";
-import { claimNotificationResponseKey } from "./nudgeBackgroundTask";
+import {
+  claimNotificationResponseKey,
+  releaseNotificationResponseKey,
+} from "./nudgeBackgroundTask";
 
 export interface NativeNudgeActionPayload {
   responseKey?: string;
@@ -82,12 +85,20 @@ export async function processNativeNudgeAction(
 
   const userText = typeof taskData.userText === "string" ? taskData.userText : undefined;
 
-  const result = await NotificationService.getInstance().handleNudgeResponse(
-    actionIdentifier,
-    data,
-    now,
-    userText,
-  );
+  let result: any;
+  try {
+    result = await NotificationService.getInstance().handleNudgeResponse(
+      actionIdentifier,
+      data,
+      now,
+      userText,
+    );
+  } catch (err) {
+    // Release claim on failure so the durable native pending queue retries
+    // instead of silently dropping the user's Quick Log or nudge action.
+    await releaseNotificationResponseKey(responseKey);
+    throw err;
+  }
 
   await bridge?.acknowledgePendingAction?.(responseKey).catch(() => {});
 
