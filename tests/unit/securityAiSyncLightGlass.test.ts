@@ -40,14 +40,23 @@ import {
   AI_CHAT_TOMBSTONES_KEY,
   AI_MEMORIES_COLLECTION,
   AI_MEMORY_TOMBSTONES_KEY,
+  SECRET_REDACTION_PLACEHOLDER,
+  adoptLocalAiDataForUser,
   buildSessionCloudDocs,
   deleteAiChatSessionFromCloud,
   deleteAiMemoryFromCloud,
+  getPendingAiUploadRetries,
+  getQuarantinedAiData,
+  hasPendingUnstampedAiAdoption,
   loadLocalTombstones,
+  loadSecretWalletRedactionContext,
   mergeAiChatSessions,
   mergeAiMemories,
   reassembleCloudSessions,
+  reportDirectAiUploadFailure,
+  retryPendingAiUploads,
   sanitizeSessionForCloud,
+  subscribeAiCloudSyncError,
   syncAiStateWithCloud,
   type SecretWalletRedactionContext,
 } from "../../src/features/analysis/services/aiCloudSyncService";
@@ -56,11 +65,13 @@ import {
   CHAT_SESSIONS_KEY,
   getAiChatSessions,
   MAX_STORED_SESSIONS,
+  saveAiChatSession,
   type AiChatSession,
 } from "../../src/features/analysis/services/aiChatService";
 import {
   AI_MEMORIES_OWNER_KEY,
   AI_MEMORY_STORAGE_KEY,
+  addAiMemory,
   getAiMemories,
   type AiMemoryItem,
 } from "../../src/features/analysis/services/aiMemoryService";
@@ -383,35 +394,97 @@ export async function runSecurityAiSyncLightGlassTests(): Promise<void> {
       }
     }
 
-    // ── TEST 4: Client cannot self-grant owner (Firestore rules + Worker check) ──
+    // ── TEST 4: Unconditional Firestore rules & client security test (zero worker dependency) ──
     {
       const rulesSrc = fs.readFileSync(path.join(repoRoot, "firestore-rules.txt"), "utf8");
+
+      // 4a. entitlements/{userId} MUST deny ALL client writes unconditionally (no UID allowlist!)
       const entMatch = rulesSrc.match(/match\s+\/entitlements\/\{userId\}\s*\{([\s\S]*?)\}/);
-      assert.ok(entMatch, "entitlements/{userId} rule must exist");
+      assert.ok(entMatch, "entitlements/{userId} rule must exist in firestore-rules.txt");
+      assert.ok(
+        /allow\s+read\s*:\s*if\s+isOwner\(userId\)\s*;/.test(entMatch[1]),
+        "entitlements/{userId} must allow read only for own userId",
+      );
       assert.ok(
         /allow\s+write\s*:\s*if\s+false\s*;/.test(entMatch[1]),
-        "entitlements/{userId} MUST strictly set `allow write: if false;` (no client or old leaked account UID allowed)",
+        "entitlements/{userId} MUST strictly set `allow write: if false;`",
       );
       assert.ok(
-        !entMatch[1].includes("C8hK8G3O6JNzGzeTz0NwXqXnEMW2"),
-        "Old potentially-leaked ledger UID must NOT be granted client write access in Firestore rules",
+        !/allow\s+(?:create|update|delete)\s*:/i.test(entMatch[1]),
+        "entitlements/{userId} must not contain any create/update/delete allowance",
+      );
+      assert.ok(
+        !rulesSrc.includes("C8hK8G3O6JNzGzeTz0NwXqXnEMW2"),
+        "Removed fixed admin/ledger UID must NOT appear anywhere in firestore-rules.txt",
       );
 
-      const workerPath = path.join(repoRoot, "workers", "gemini", "src", "index.js");
-      if (fs.existsSync(workerPath)) {
-        const workerSrc = fs.readFileSync(workerPath, "utf8");
-        const isOwnerMatch = workerSrc.match(/async function isOwnerUser\([\s\S]*?\n\}/);
-        assert.ok(isOwnerMatch, "Worker must define isOwnerUser");
+      // 4b. users/{userId} MUST block client create/update of ALL 7 privileged fields & block delete
+      const usersMatch = rulesSrc.match(/match\s+\/users\/\{userId\}\s*\{([\s\S]*?)\}/);
+      assert.ok(usersMatch, "users/{userId} rule must exist");
+      assert.ok(
+        /allow\s+create\s*:\s*if\s+isOwner\(userId\)\s*&&\s*hasNoPrivilegedFields\(request\.resource\.data\)\s*;/.test(
+          usersMatch[1],
+        ),
+        "users/{userId} create must enforce hasNoPrivilegedFields",
+      );
+      assert.ok(
+        /allow\s+update\s*:\s*if\s+isOwner\(userId\)\s*&&\s*doesNotTouchPrivilegedFields\(\)\s*;/.test(
+          usersMatch[1],
+        ),
+        "users/{userId} update must enforce doesNotTouchPrivilegedFields",
+      );
+      assert.ok(
+        /allow\s+delete\s*:\s*if\s+false\s*;/.test(usersMatch[1]),
+        "users/{userId} must deny delete to prevent delete+recreate privilege bypass",
+      );
+      assert.ok(
+        !usersMatch[1].includes("match /{document=**}"),
+        "users/{userId} must NOT contain a nested recursive wildcard (rules v2 zero-segment bypass)",
+      );
+
+      for (const privField of [
+        "role",
+        "tier",
+        "unlimitedOcr",
+        "isUnlimited",
+        "entitlements",
+        "quota",
+        "dailyLimit",
+      ]) {
         assert.ok(
-          !isOwnerMatch[0].includes("`users/${encodeURIComponent(user.uid)}`"),
-          "Worker isOwnerUser must NEVER trust client-owned users/{uid} fields",
-        );
-        assert.ok(
-          workerSrc.includes("FIREBASE_SERVICE_ACCOUNT_JSON") &&
-            workerSrc.includes("getFirebaseAdminAccessToken"),
-          "Worker entitlement backfill must use server-only Admin Service Account, not client password rules",
+          rulesSrc.includes(`'${privField}'`),
+          `firestore-rules.txt must explicitly protect privileged field '${privField}'`,
         );
       }
+
+      // 4c. Subcollection allowlist is strictly 2 segments below users/{userId} and excludes entitlements
+      const subcolMatch = rulesSrc.match(
+        /match\s+\/users\/\{userId\}\/\{collectionName\}\/\{docId\}\s*\{([\s\S]*?)\}/,
+      );
+      assert.ok(subcolMatch, "Explicit 2-segment subcollection rule must exist");
+      assert.ok(
+        !subcolMatch[1].includes("'entitlements'"),
+        "Subcollection allowlist must NOT include 'entitlements'",
+      );
+
+      // 4d. Default catch-all denies read & write
+      const catchAllMatch = rulesSrc.match(/match\s+\/\{document=\*\*\}\s*\{([\s\S]*?)\}/);
+      assert.ok(catchAllMatch, "Default catch-all deny rule must exist");
+      assert.ok(
+        /allow\s+read,\s*write\s*:\s*if\s+false\s*;/.test(catchAllMatch[1]),
+        "Default catch-all must deny all unmatched reads and writes",
+      );
+
+      // 4e. Client entitlement service NEVER attempts to write Firestore entitlements/{uid} directly
+      const ocrEntitlementSrc = fs.readFileSync(
+        path.join(repoRoot, "src", "features", "receipts", "services", "ocrRateLimitService.ts"),
+        "utf8",
+      );
+      assert.ok(
+        !/setDoc\([^)]*entitlements/i.test(ocrEntitlementSrc) &&
+          !/updateDoc\([^)]*entitlements/i.test(ocrEntitlementSrc),
+        "Client ocrRateLimitService must NEVER directly write Firestore entitlements/{uid}",
+      );
     }
 
     // ── TEST 5: Offline delete persists durable tombstone until cloud ack & never resurrects ──
@@ -779,6 +852,729 @@ export async function runSecurityAiSyncLightGlassTests(): Promise<void> {
         drawerSrc.includes('!colors.surfaceVariant.startsWith("rgba(")'),
         "AiChatDrawer must enforce an opaque background in Light Mode so background never bleeds through text",
       );
+    }
+
+    // ── TEST 11: Unstamped wallet (with balance), category, and modified settings + login upload NOTHING ──
+    {
+      const cases: Array<{ label: string; seedSql: string; checkSql: string }> = [
+        {
+          label: "wallet with balance",
+          seedSql:
+            "INSERT INTO wallets (id, name, type, icon, color, initial_balance, sync_status) VALUES ('w_old', 'Old Savings', 'bank', 'wallet', '#000', 15000, 'pending');",
+          checkSql: "SELECT COUNT(*) AS c FROM wallets WHERE id='w_old'",
+        },
+        {
+          label: "custom category",
+          seedSql:
+            "INSERT INTO categories (id, name, type, color, icon, sync_status) VALUES ('cat_old', 'Old Cat', 'expense', '#111', 'tag', 'pending');",
+          checkSql: "SELECT COUNT(*) AS c FROM categories WHERE id='cat_old'",
+        },
+        {
+          label: "modified settings",
+          seedSql:
+            "UPDATE settings SET currency = 'EGP', billing_period_start_day = 25, sync_updated_at = 1700000000000, sync_status = 'pending' WHERE id = 'default';",
+          checkSql:
+            "SELECT COUNT(*) AS c FROM settings WHERE id='default' AND currency='EGP'",
+        },
+      ];
+
+      for (const tc of cases) {
+        await AsyncStorage.clear();
+        await dbManager.resetDatabase();
+        rawDb.exec("DELETE FROM app_meta;");
+        rawDb.exec(tc.seedSql);
+
+        const inspect = await dbManager.inspectUnstampedLocalData();
+        assert.equal(inspect.ready, true, `${tc.label}: DB should be ready`);
+        assert.equal(inspect.hasData, true, `${tc.label}: inspectUnstampedLocalData must detect unstamped row`);
+
+        setActiveMockUser("user_first_login", false, false);
+        await seedStoredUser("user_first_login", false);
+
+        const uploaded: any[] = [];
+        const origSyncLocal = (syncService as any).syncLocalChanges;
+        const origGetAllDocs = (syncService as any).getAllDocumentsFromCollection;
+        const origInitSync = (syncService as any).initializeSync;
+        (syncService as any).syncLocalChanges = async (...args: any[]) => {
+          uploaded.push(args);
+        };
+        (syncService as any).getAllDocumentsFromCollection = async () => [];
+        (syncService as any).initializeSync = async () => {};
+
+        try {
+          await (authService as any).saveSession({
+            uid: "user_first_login",
+            email: "user_first_login@financy.app",
+            displayName: "First Login",
+            emailVerified: true,
+            isGuest: false,
+          });
+          await offlineFirstSync.syncWithFirebase(true);
+        } finally {
+          (syncService as any).syncLocalChanges = origSyncLocal;
+          (syncService as any).getAllDocumentsFromCollection = origGetAllDocs;
+          (syncService as any).initializeSync = origInitSync;
+        }
+
+        assert.equal(
+          uploaded.length,
+          0,
+          `Unstamped ${tc.label} + login must upload ZERO rows without explicit adoption`,
+        );
+        assert.equal(
+          (rawDb.prepare(tc.checkSql).get() as any).c,
+          0,
+          `Unstamped ${tc.label} must not survive into the newly signed-in account DB`,
+        );
+      }
+    }
+
+    // ── TEST 12: DB-not-ready & query error check FAILS CLOSED and stamps NOTHING ──
+    {
+      await AsyncStorage.clear();
+      await dbManager.resetDatabase();
+      rawDb.exec("DELETE FROM app_meta;");
+      rawDb.exec(
+        "INSERT INTO wallets (id, name, type, icon, color, initial_balance, sync_status) VALUES ('w_unready', 'Keep Safe', 'cash', 'wallet', '#000', 8000, 'pending');",
+      );
+
+      // Simulate DB not ready during login saveSession
+      dbManager.isInitialized = false;
+      try {
+        const inspectNotReady = await dbManager.inspectUnstampedLocalData();
+        assert.equal(inspectNotReady.ready, false, "DB-not-ready inspection must report ready=false");
+        assert.equal(inspectNotReady.hasData, true, "DB-not-ready inspection must fail closed (hasData=true)");
+
+        setActiveMockUser("user_not_ready", false, false);
+        await (authService as any).saveSession({
+          uid: "user_not_ready",
+          email: "user_not_ready@financy.app",
+          displayName: "Not Ready",
+          emailVerified: true,
+          isGuest: false,
+        });
+
+        // Re-enable handle to check app_meta: owner_uid MUST STILL BE NULL!
+        dbManager.isInitialized = true;
+        assert.equal(
+          await dbManager.getLocalOwnerUid(),
+          null,
+          "DB-not-ready login MUST NOT stamp owner_uid!",
+        );
+        assert.equal(
+          (rawDb.prepare("SELECT COUNT(*) AS c FROM wallets WHERE id='w_unready'").get() as any).c,
+          1,
+          "Unready fail-closed path must neither stamp nor corrupt existing rows before DB is ready",
+        );
+
+        // Also test reconcileLocalOwnerForUser fails closed when DB is not ready
+        dbManager.isInitialized = false;
+        const origEnsureInit = dbManager.ensureInitialized;
+        dbManager.ensureInitialized = async () => {};
+        try {
+          await assert.rejects(
+            () => offlineFirstSync.reconcileLocalOwnerForUser("user_not_ready"),
+            /not ready|not initialized|failed closed/i,
+            "reconcileLocalOwnerForUser must fail closed when DB is not ready",
+          );
+        } finally {
+          dbManager.ensureInitialized = origEnsureInit;
+          dbManager.isInitialized = true;
+        }
+      } finally {
+        dbManager.isInitialized = true;
+      }
+
+      // Query error fail-closed test
+      const origGetFirst = adapter.getFirstAsync;
+      adapter.getFirstAsync = async () => {
+        throw new Error("SQLITE_BUSY_ERROR");
+      };
+      try {
+        const errInspect = await dbManager.inspectUnstampedLocalData();
+        assert.equal(errInspect.ready, false, "Query failure must fail closed (ready=false)");
+        assert.equal(errInspect.hasData, true, "Query failure must fail closed (hasData=true)");
+      } finally {
+        adapter.getFirstAsync = origGetFirst;
+      }
+    }
+
+    // ── TEST 13: Continuing legacy unstamped chat uploads NOTHING pre-adoption; non-empty cloud preserves in quarantine; explicit adoption works ──
+    {
+      await AsyncStorage.clear();
+      setActiveMockUser("user_adopt_ai", false, false);
+      await seedStoredUser("user_adopt_ai", false);
+
+      const legacyChat: AiChatSession = {
+        id: "chat_legacy_1",
+        title: "Old Pre-Login Chat",
+        periodFilter: "This Month",
+        language: "en",
+        createdAt: "2026-12-10T10:00:00.000Z",
+        updatedAt: "2026-12-10T10:00:00.000Z",
+        messages: [
+          { id: "lm1", role: "user", text: "Old question", createdAt: "2026-12-10T10:00:00.000Z" },
+        ],
+      };
+      const legacyMem: AiMemoryItem = {
+        id: "mem_legacy_1",
+        content: "Old local rule before login",
+        category: "preference",
+        source: "user",
+        createdAt: "2026-12-10T10:00:00.000Z",
+        updatedAt: "2026-12-10T10:00:00.000Z",
+      };
+      // Store WITHOUT owner keys (unstamped legacy AI data)
+      await AsyncStorage.setItem(CHAT_SESSIONS_KEY, JSON.stringify([legacyChat]));
+      await AsyncStorage.setItem(AI_MEMORY_STORAGE_KEY, JSON.stringify([legacyMem]));
+
+      // Continuing the old conversation via saveAiChatSession MUST NOT stamp owner or push to cloud!
+      const continuedChat: AiChatSession = {
+        ...legacyChat,
+        messages: [
+          ...legacyChat.messages,
+          { id: "lm2", role: "user", text: "Follow up message", createdAt: "2026-12-30T10:00:00.000Z" },
+        ],
+      };
+      await saveAiChatSession(continuedChat);
+      assert.equal(
+        await AsyncStorage.getItem(AI_CHAT_OWNER_KEY),
+        null,
+        "Continuing a legacy unstamped chat MUST NOT implicitly stamp AI_CHAT_OWNER_KEY",
+      );
+
+      // Adding a memory while unstamped legacy memories exist MUST NOT stamp AI_MEMORIES_OWNER_KEY!
+      await addAiMemory("Another local note before adoption", "preference", "user");
+      assert.equal(
+        await AsyncStorage.getItem(AI_MEMORIES_OWNER_KEY),
+        null,
+        "Adding memory onto unstamped legacy memories MUST NOT implicitly stamp AI_MEMORIES_OWNER_KEY",
+      );
+
+      // Now sync with a NON-EMPTY cloud account: unstamped data MUST NOT upload AND MUST be preserved in quarantine (never lost)!
+      const preAdoptCloudWrites: any[] = [];
+      const cloudChat: AiChatSession = {
+        id: "chat_cloud_existing",
+        title: "Account Cloud Chat",
+        periodFilter: "This Month",
+        language: "en",
+        createdAt: "2026-12-25T10:00:00.000Z",
+        updatedAt: "2026-12-25T10:00:00.000Z",
+        messages: [{ id: "cm1", role: "user", text: "From cloud", createdAt: "2026-12-25T10:00:00.000Z" }],
+      };
+      const cloudMem: AiMemoryItem = {
+        id: "mem_cloud_existing",
+        content: "Cloud account memory",
+        category: "preference",
+        source: "user",
+        createdAt: "2026-12-25T10:00:00.000Z",
+        updatedAt: "2026-12-25T10:00:00.000Z",
+      };
+      await syncAiStateWithCloud({
+        deps: {
+          readCollection: async (_uid, col) =>
+            col === AI_MEMORIES_COLLECTION
+              ? [{ ...cloudMem, updatedAtMs: Date.parse(cloudMem.updatedAt), deleted: false }]
+              : [{ ...cloudChat, updatedAtMs: Date.parse(cloudChat.updatedAt), deleted: false }],
+          writeDoc: async (_uid, col, docId, data) => {
+            preAdoptCloudWrites.push({ col, docId, data });
+          },
+          getSecretContext: async () => ({
+            secretWalletIds: new Set(),
+            secretWalletNames: [],
+            secretSnippets: [],
+            secretAmounts: [],
+          }),
+        },
+      });
+
+      assert.equal(preAdoptCloudWrites.length, 0, "Unstamped legacy AI data MUST upload ZERO docs pre-adoption");
+      const quarantined = await getQuarantinedAiData();
+      assert.equal(quarantined.sessions.length, 1, "Unstamped legacy chat MUST be preserved in quarantine when cloud is non-empty");
+      assert.equal(quarantined.sessions[0].messages.length, 2, "Continued legacy messages preserved intact in quarantine");
+      assert.ok(quarantined.memories.length >= 2, "Unstamped legacy memories MUST be preserved in quarantine");
+
+      const pendingAdopt = await hasPendingUnstampedAiAdoption("user_adopt_ai");
+      assert.equal(pendingAdopt.hasPending, true, "hasPendingUnstampedAiAdoption must detect quarantined legacy AI data");
+
+      // Explicit adoption merges quarantined + cloud and uploads cleanly!
+      const adoptedWrites: string[] = [];
+      await adoptLocalAiDataForUser("user_adopt_ai", {
+        readCollection: async (_uid, col) =>
+          col === AI_MEMORIES_COLLECTION
+            ? [{ ...cloudMem, updatedAtMs: Date.parse(cloudMem.updatedAt), deleted: false }]
+            : [{ ...cloudChat, updatedAtMs: Date.parse(cloudChat.updatedAt), deleted: false }],
+        writeDoc: async (_uid, _col, docId) => {
+          adoptedWrites.push(docId);
+        },
+        getSecretContext: async () => ({
+          secretWalletIds: new Set(),
+          secretWalletNames: [],
+          secretSnippets: [],
+          secretAmounts: [],
+        }),
+      });
+      assert.ok(adoptedWrites.includes("chat_legacy_1"), "Explicit adoption uploads adopted legacy chat");
+      assert.ok(adoptedWrites.includes("mem_legacy_1"), "Explicit adoption uploads adopted legacy memory");
+      assert.equal((await hasPendingUnstampedAiAdoption("user_adopt_ai")).hasPending, false);
+
+      // Verify UI wires explicit adoption dialog directly to adoptLocalAiDataForUser (no unreachable adoption)
+      const aiHookSrc = fs.readFileSync(
+        path.join(repoRoot, "src", "features", "analysis", "hooks", "useAiChatScreen.ts"),
+        "utf8",
+      );
+      assert.ok(
+        aiHookSrc.includes("hasPendingUnstampedAiAdoption") &&
+          aiHookSrc.includes("adoptLocalAiDataForUser") &&
+          aiHookSrc.includes("Keep local AI data?"),
+        "useAiChatScreen must wire explicit adoption confirm dialog to adoptLocalAiDataForUser",
+      );
+    }
+
+    // ── TEST 14: Restore for Account A finishing after switch to Account B writes & deletes NOTHING ──
+    {
+      await AsyncStorage.clear();
+      await dbManager.resetDatabase();
+      await dbManager.setLocalOwnerUid("user_A");
+      setActiveMockUser("user_A", false, false);
+      await seedStoredUser("user_A", false);
+
+      // Seed a pending local delete for Account A to also test remoteDeletes guard!
+      rawDb.exec(
+        "INSERT INTO sync_log (table_name, record_id, operation, payload, created_at, is_processed, retry_count, owner_uid) VALUES ('transactions', 'tx_A_deleted', 'delete', '{}', 1700000000000, 0, 0, 'user_A');",
+      );
+
+      let resolveCloudFetch!: (docs: any[]) => void;
+      const remoteDeleteCalls: Array<{ col: string; op: string; id: string; expectedUid?: string }> = [];
+      const origGetAllDocs = (syncService as any).getAllDocumentsFromCollection;
+      const origSyncLocal = (syncService as any).syncLocalChanges;
+      const origClearFailed = (syncService as any).clearFailedInserts;
+      const origGetFailed = (syncService as any).getFailedInserts;
+
+      (syncService as any).clearFailedInserts = () => {};
+      (syncService as any).getFailedInserts = () => [];
+      (syncService as any).syncLocalChanges = async (
+        col: string,
+        op: string,
+        id: string,
+        _data: any,
+        expectedUid?: string,
+      ) => {
+        remoteDeleteCalls.push({ col, op, id, expectedUid });
+      };
+      (syncService as any).getAllDocumentsFromCollection = (col: string) => {
+        if (col === "categories") {
+          return new Promise<any[]>((resolve) => {
+            resolveCloudFetch = resolve;
+          });
+        }
+        return Promise.resolve([]);
+      };
+
+      try {
+        // Start Account A restore (pauses mid-flight waiting on cloud fetch)
+        const restoreAPromise = offlineFirstSync.performComprehensiveCloudRestore();
+
+        // Wait a tick so performComprehensiveCloudRestore enters getAllDocumentsFromCollection
+        await new Promise((r) => setTimeout(r, 10));
+
+        // Account switches from A -> B + wipe + cancelActiveSync WHILE A's restore is in-flight!
+        offlineFirstSync.cancelActiveSync();
+        await dbManager.resetDatabase();
+        await dbManager.setLocalOwnerUid("user_B");
+        setActiveMockUser("user_B", false, false);
+        await seedStoredUser("user_B", false);
+        (authService as any).authGeneration += 1;
+
+        // Now Account A's stale cloud fetch finally resolves with Account A's rows + deleted row!
+        resolveCloudFetch([
+          {
+            id: "cat_from_A",
+            updatedAt: Date.now(),
+            data: { id: "cat_from_A", name: "Account A Secret Cat", type: "expense", color: "#f00", icon: "tag" },
+          },
+          {
+            id: "cat_A_tomb",
+            deleted: true,
+            updatedAt: Date.now(),
+          },
+        ]);
+
+        const restoreRes = await restoreAPromise;
+        assert.ok(
+          restoreRes.errors.length > 0 && /cancelled|changed|transition/i.test(restoreRes.errors[0]),
+          `Stale restore for Account A must cancel cleanly, got ${JSON.stringify(restoreRes)}`,
+        );
+
+        // Account B's SQLite MUST have ZERO rows from Account A!
+        assert.equal(
+          (rawDb.prepare("SELECT COUNT(*) AS c FROM categories WHERE id='cat_from_A'").get() as any).c,
+          0,
+          "Restore A finishing after switch to B MUST write ZERO rows into B's local DB",
+        );
+        assert.equal(
+          remoteDeleteCalls.length,
+          0,
+          "Restore A finishing after switch to B MUST execute ZERO remote deletes against B with A's IDs",
+        );
+      } finally {
+        (syncService as any).getAllDocumentsFromCollection = origGetAllDocs;
+        (syncService as any).syncLocalChanges = origSyncLocal;
+        (syncService as any).clearFailedInserts = origClearFailed;
+        (syncService as any).getFailedInserts = origGetFailed;
+      }
+    }
+
+    // ── TEST 15: Offline delete + sign-out + login stays deleted incl. chunks + concurrent delete during sync ──
+    {
+      await AsyncStorage.clear();
+      setActiveMockUser("user_chunk_del", false, false);
+      await seedStoredUser("user_chunk_del", false);
+
+      const chunkedSession: AiChatSession = {
+        id: "sess_chunked_del",
+        title: "Chunked chat to delete",
+        periodFilter: "This Month",
+        language: "en",
+        createdAt: "2026-12-20T10:00:00.000Z",
+        updatedAt: "2026-12-20T10:00:00.000Z",
+        messages: Array.from({ length: 12 }, (_, i) => ({
+          id: `cm_${i}`,
+          role: (i % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+          text: `Chunk message ${i}: ${"X".repeat(2500)}`,
+          createdAt: new Date(Date.parse("2026-12-20T10:00:00.000Z") + i * 1000).toISOString(),
+        })),
+      };
+      const cloudDocs = buildSessionCloudDocs(sanitizeSessionForCloud(chunkedSession), 18_000);
+      assert.ok(cloudDocs.length >= 3, `Expected >=2 chunks + parent, got ${cloudDocs.length}`);
+
+      // Simulate cloud state containing parent + all chunks
+      const cloudStore = new Map<string, Record<string, any>>(
+        cloudDocs.map((d) => [d.docId, { ...d.data }]),
+      );
+
+      // Delete offline (writeDoc fails)
+      await deleteAiChatSessionFromCloud("sess_chunked_del", {
+        readCollection: async () => Array.from(cloudStore.values()),
+        writeDoc: async () => {
+          throw new Error("OFFLINE");
+        },
+      });
+
+      // Sign out! Tombstones MUST survive sign-out until cloud ack!
+      await (authService as any).wipeUserScopedLocalState();
+      const tombAfterSignOut = await loadLocalTombstones(AI_CHAT_TOMBSTONES_KEY);
+      assert.ok(
+        tombAfterSignOut["sess_chunked_del"],
+        "Offline delete tombstone MUST survive sign-out until cloud ack",
+      );
+
+      // Log back in as same user and sync -> parent AND ALL chunks MUST be tombstoned in cloud!
+      setActiveMockUser("user_chunk_del", false, false);
+      await seedStoredUser("user_chunk_del", false);
+      await syncAiStateWithCloud({
+        deps: {
+          readCollection: async () => Array.from(cloudStore.values()),
+          writeDoc: async (_uid, _col, docId, data) => {
+            cloudStore.set(docId, data);
+          },
+          getSecretContext: async () => ({
+            secretWalletIds: new Set(),
+            secretWalletNames: [],
+            secretSnippets: [],
+            secretAmounts: [],
+          }),
+        },
+      });
+
+      assert.equal((await getAiChatSessions()).length, 0, "Deleted chunked chat must stay deleted after sign-out + login");
+      for (const [docId, docVal] of cloudStore.entries()) {
+        assert.equal(
+          docVal.deleted,
+          true,
+          `Cloud doc ${docId} (parent or chunk) MUST be tombstoned deleted=true`,
+        );
+      }
+
+      // Even if a stale/orphaned chunk somehow remained undeleted, reassembleCloudSessions must NEVER resurrect it!
+      const staleChunkAttempt = reassembleCloudSessions([
+        ...Array.from(cloudStore.values()),
+        {
+          id: "sess_chunked_del__chunk_99",
+          isChunk: true,
+          parentSessionId: "sess_chunked_del",
+          chunkIndex: 99,
+          messages: [{ id: "zombie", role: "user", text: "Zombie msg", createdAt: "2026-12-20T10:00:00.000Z" }],
+          deleted: false,
+        },
+      ]);
+      const parentAfter = staleChunkAttempt.find((s) => s.id === "sess_chunked_del");
+      assert.equal(parentAfter?.messages?.length || 0, 0, "Old/stale chunks must NEVER resurrect deleted chat messages");
+
+      // Delete during running sync cannot be overwritten by that running sync!
+      await AsyncStorage.clear();
+      setActiveMockUser("user_conc_del", false, false);
+      await seedStoredUser("user_conc_del", false);
+      const liveSess: AiChatSession = {
+        id: "sess_deleted_mid_sync",
+        title: "Deleted mid sync",
+        periodFilter: "This Month",
+        language: "en",
+        createdAt: "2026-12-28T10:00:00.000Z",
+        updatedAt: "2026-12-28T10:00:00.000Z",
+        messages: [{ id: "u1", role: "user", text: "Hi", createdAt: "2026-12-28T10:00:00.000Z" }],
+      };
+      await AsyncStorage.setItem(CHAT_SESSIONS_KEY, JSON.stringify([liveSess]));
+      await AsyncStorage.setItem(AI_CHAT_OWNER_KEY, "user_conc_del");
+
+      const midSyncCloud = new Map<string, any>();
+      await syncAiStateWithCloud({
+        deps: {
+          readCollection: async (_uid, col) => {
+            if (col === AI_CHAT_SESSIONS_COLLECTION) {
+              // User deletes the chat WHILE sync is waiting for cloud read!
+              await deleteAiChatSessionFromCloud("sess_deleted_mid_sync", {
+                writeDoc: async () => {
+                  throw new Error("OFFLINE_DURING_SYNC");
+                },
+              });
+              await AsyncStorage.setItem(CHAT_SESSIONS_KEY, "[]");
+            }
+            return [];
+          },
+          writeDoc: async (_uid, _col, docId, data) => {
+            midSyncCloud.set(docId, data);
+          },
+          getSecretContext: async () => ({
+            secretWalletIds: new Set(),
+            secretWalletNames: [],
+            secretSnippets: [],
+            secretAmounts: [],
+          }),
+        },
+      });
+      assert.equal(
+        (await getAiChatSessions()).length,
+        0,
+        "Concurrent delete during running sync must NOT be resurrected locally",
+      );
+      const cloudEntry = midSyncCloud.get("sess_deleted_mid_sync");
+      assert.ok(
+        !cloudEntry || cloudEntry.deleted === true,
+        "Concurrent delete during running sync must NEVER be overwritten by a live upload",
+      );
+    }
+
+    // ── TEST 16: Secret redaction query failure FAILS CLOSED = ZERO upload ──
+    {
+      await AsyncStorage.clear();
+      setActiveMockUser("user_redact_fail", false, false);
+      await seedStoredUser("user_redact_fail", false);
+
+      const mem: AiMemoryItem = {
+        id: "mem_fail_closed",
+        content: "Private note",
+        category: "preference",
+        source: "user",
+        createdAt: "2026-12-30T10:00:00.000Z",
+        updatedAt: "2026-12-30T10:00:00.000Z",
+      };
+      const chat: AiChatSession = {
+        id: "chat_fail_closed",
+        title: "Private chat",
+        periodFilter: "This Month",
+        language: "en",
+        createdAt: "2026-12-30T10:00:00.000Z",
+        updatedAt: "2026-12-30T10:00:00.000Z",
+        messages: [{ id: "m1", role: "user", text: "Hello", createdAt: "2026-12-30T10:00:00.000Z" }],
+      };
+      await AsyncStorage.setItem(AI_MEMORY_STORAGE_KEY, JSON.stringify([mem]));
+      await AsyncStorage.setItem(AI_MEMORIES_OWNER_KEY, "user_redact_fail");
+      await AsyncStorage.setItem(CHAT_SESSIONS_KEY, JSON.stringify([chat]));
+      await AsyncStorage.setItem(AI_CHAT_OWNER_KEY, "user_redact_fail");
+
+      // 16a. Real loadSecretWalletRedactionContext throws when DB is not ready
+      dbManager.isInitialized = false;
+      const origEnsure = dbManager.ensureInitialized;
+      dbManager.ensureInitialized = async () => {};
+      try {
+        await assert.rejects(
+          () => loadSecretWalletRedactionContext(),
+          /failed closed|not ready/i,
+          "loadSecretWalletRedactionContext MUST throw (fail closed) when DB is not ready",
+        );
+      } finally {
+        dbManager.ensureInitialized = origEnsure;
+        dbManager.isInitialized = true;
+      }
+
+      // 16b. syncAiStateWithCloud uploads ZERO memories & ZERO chats when secret check throws!
+      const leakedWrites: any[] = [];
+      const failClosedRes = await syncAiStateWithCloud({
+        deps: {
+          readCollection: async () => [],
+          writeDoc: async (_uid, col, docId) => {
+            leakedWrites.push({ col, docId });
+          },
+          getSecretContext: async () => {
+            throw new Error("SQLITE_SECRET_QUERY_FAILED");
+          },
+        },
+      });
+      assert.equal(leakedWrites.length, 0, "Redaction query failure MUST upload ZERO chat/memory docs");
+      assert.ok(
+        failClosedRes && failClosedRes.errors.some((e) => e.includes("SQLITE_SECRET_QUERY_FAILED")),
+        "Redaction query failure MUST surface an explicit sync error",
+      );
+    }
+
+    // ── TEST 17: Secret amounts, retryPrompt, memoriesSaved absent from cloud; local originals intact even after merge ──
+    {
+      await AsyncStorage.clear();
+      await dbManager.resetDatabase();
+      rawDb.exec(
+        "INSERT INTO wallets (id, name, type, icon, color, initial_balance, is_secret) VALUES ('w_sec_amt', 'Hidden Stash', 'cash', 'lock', '#000', 75000, 1);",
+      );
+      rawDb.exec(
+        "INSERT INTO transactions (id, amount, type, account_id, description, note, date) VALUES ('tx_sec_1', 12500, 'income', 'w_sec_amt', 'Secret bonus payout', 'Wire ref 9944', '2026-12-28T10:00:00.000Z');",
+      );
+
+      // Computed secret balance = 75000 + 12500 = 87500!
+      const loadedSecretCtx = await loadSecretWalletRedactionContext();
+      assert.ok(loadedSecretCtx.secretWalletNames.includes("Hidden Stash"));
+      assert.ok(loadedSecretCtx.secretAmounts?.includes("75,000"), "Initial secret balance extracted");
+      assert.ok(loadedSecretCtx.secretAmounts?.includes("87,500"), "Computed net secret balance extracted");
+      assert.ok(loadedSecretCtx.secretAmounts?.includes("12,500"), "Secret tx amount extracted");
+
+      const localOriginalChat: AiChatSession = {
+        id: "sess_secret_all_fields",
+        title: "Hidden Stash 87,500 EGP",
+        periodFilter: "This Month",
+        language: "en",
+        createdAt: "2026-12-30T10:00:00.000Z",
+        updatedAt: "2026-12-30T10:05:00.000Z",
+        messages: [
+          {
+            id: "smsg_1",
+            role: "assistant",
+            text: "Your Hidden Stash has 87,500 EGP after 12,500 EGP Secret bonus payout.",
+            retryPrompt: "Check Hidden Stash balance 87,500 EGP again",
+            memoriesSaved: [
+              "Always check Hidden Stash 75000 balance",
+              "User prefers Egyptian Arabic summaries",
+            ],
+            highlights: [{ label: "Balance", value: "87,500 EGP" }],
+            followUps: ["Compare 12,500 EGP Secret bonus payout"],
+            versions: [
+              {
+                text: "Version 1: Hidden Stash is 87,500 EGP",
+                memoriesSaved: ["Hidden Stash holds 75,000"],
+                createdAt: "2026-12-30T10:04:00.000Z",
+              },
+            ],
+            createdAt: "2026-12-30T10:05:00.000Z",
+          },
+        ],
+      };
+
+      const sanitized = sanitizeSessionForCloud(localOriginalChat, loadedSecretCtx);
+      const serializedCloud = JSON.stringify(sanitized);
+      for (const secretVal of [
+        "Hidden Stash",
+        "87,500",
+        "75,000",
+        "75000",
+        "12,500",
+        "Secret bonus payout",
+      ]) {
+        assert.ok(
+          !serializedCloud.includes(secretVal),
+          `Secret value "${secretVal}" MUST NOT appear anywhere in cloud payload: ${serializedCloud}`,
+        );
+      }
+      assert.ok(
+        serializedCloud.includes("User prefers Egyptian Arabic summaries"),
+        "Non-secret memoriesSaved entry must still be preserved",
+      );
+
+      // Merging a newer cloud redacted copy back MUST NEVER overwrite local unredacted originals!
+      const newerRedactedRemote = {
+        ...sanitized,
+        updatedAt: "2026-12-30T10:10:00.000Z",
+        updatedAtMs: Date.parse("2026-12-30T10:10:00.000Z"),
+      };
+      const mergedBack = mergeAiChatSessions([localOriginalChat], [newerRedactedRemote]);
+      assert.equal(mergedBack.merged.length, 1);
+      assert.equal(
+        mergedBack.merged[0].title,
+        "Hidden Stash 87,500 EGP",
+        "Redacted cloud title MUST NEVER overwrite local original title",
+      );
+      assert.equal(
+        mergedBack.merged[0].messages[0].text,
+        localOriginalChat.messages[0].text,
+        "Redacted cloud message MUST NEVER overwrite local original message",
+      );
+      assert.equal(
+        mergedBack.merged[0].messages[0].retryPrompt,
+        localOriginalChat.messages[0].retryPrompt,
+        "Redacted cloud retryPrompt MUST NEVER overwrite local original retryPrompt",
+      );
+      assert.ok(
+        !mergedBack.merged[0].messages[0].text.includes(SECRET_REDACTION_PLACEHOLDER),
+        "Local original must remain completely unredacted",
+      );
+    }
+
+    // ── TEST 18: Direct conversation upload failure surfaces error + durable retry succeeds ──
+    {
+      await AsyncStorage.clear();
+      setActiveMockUser("user_retry_test", false, false);
+      await seedStoredUser("user_retry_test", false);
+
+      const surfacedErrors: string[] = [];
+      const unsub = subscribeAiCloudSyncError((msg) => surfacedErrors.push(msg));
+      try {
+        const sess: AiChatSession = {
+          id: "sess_direct_fail",
+          title: "Direct fail chat",
+          periodFilter: "This Month",
+          language: "en",
+          createdAt: "2026-12-30T10:00:00.000Z",
+          updatedAt: "2026-12-30T10:00:00.000Z",
+          messages: [{ id: "df1", role: "user", text: "Retry me", createdAt: "2026-12-30T10:00:00.000Z" }],
+        };
+        await AsyncStorage.setItem(CHAT_SESSIONS_KEY, JSON.stringify([sess]));
+        await AsyncStorage.setItem(AI_CHAT_OWNER_KEY, "user_retry_test");
+
+        await reportDirectAiUploadFailure("chat", "sess_direct_fail", new Error("NETWORK_DROP"));
+        assert.equal(surfacedErrors.length, 1, "Direct upload failure must notify UI subscribers");
+        assert.ok(surfacedErrors[0].includes("NETWORK_DROP"));
+
+        const pendingBefore = await getPendingAiUploadRetries();
+        assert.equal(pendingBefore.length, 1, "Failed direct upload must persist in durable retry queue");
+        assert.equal(pendingBefore[0].id, "sess_direct_fail");
+
+        // Retry succeeds and clears retry queue
+        const retriedWrites: string[] = [];
+        const retryRes = await retryPendingAiUploads({
+          writeDoc: async (_uid, _col, docId) => {
+            retriedWrites.push(docId);
+          },
+          getSecretContext: async () => ({
+            secretWalletIds: new Set(),
+            secretWalletNames: [],
+            secretSnippets: [],
+            secretAmounts: [],
+          }),
+        });
+        assert.equal(retryRes.succeeded, 1);
+        assert.equal(retryRes.failed, 0);
+        assert.ok(retriedWrites.includes("sess_direct_fail"));
+        assert.equal((await getPendingAiUploadRetries()).length, 0, "Retry queue cleared after success");
+      } finally {
+        unsub();
+      }
     }
 
     console.log("PASS: Security/sync holes, AI chat/memory cloud sync, and Light Liquid Glass tests passed");

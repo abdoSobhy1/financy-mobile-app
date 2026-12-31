@@ -1395,18 +1395,37 @@ async function writeSessions(sessions: AiChatSession[]): Promise<void> {
   await AsyncStorage.setItem(CHAT_SESSIONS_KEY, JSON.stringify(sorted));
 }
 
-async function stampLocalChatsOwnerIfEmpty(): Promise<void> {
+async function resolveChatOwnerForWrite(hadExistingSessions: boolean): Promise<{
+  canPushToCloud: boolean;
+}> {
   try {
     const existingOwner = await AsyncStorage.getItem(AI_CHAT_OWNER_KEY);
-    if (existingOwner) return;
     const { authService } = require("../../auth/services/authService");
     const user = await authService.getCurrentAuthenticatedUser?.().catch(() => null);
-    if (user) {
-      const owner = user.isGuest || user.uid === "guest" ? "guest" : user.uid;
-      await AsyncStorage.setItem(AI_CHAT_OWNER_KEY, owner);
+    const currentOwner = user
+      ? user.isGuest || user.uid === "guest"
+        ? "guest"
+        : user.uid
+      : null;
+
+    if (!existingOwner) {
+      // NEVER implicitly stamp ownership when unstamped legacy chats already exist!
+      // Only stamp a brand-new empty chat store; pre-existing unstamped chats stay
+      // local-only until explicit user adoption.
+      if (!hadExistingSessions && currentOwner) {
+        await AsyncStorage.setItem(AI_CHAT_OWNER_KEY, currentOwner);
+        return { canPushToCloud: currentOwner !== "guest" };
+      }
+      return { canPushToCloud: false };
     }
+
+    return {
+      canPushToCloud: Boolean(
+        currentOwner && currentOwner !== "guest" && existingOwner === currentOwner,
+      ),
+    };
   } catch {
-    // Non-fatal
+    return { canPushToCloud: false };
   }
 }
 
@@ -1497,11 +1516,18 @@ export async function saveAiChatSession(
       ...existing.filter((s) => s.id !== updatedSession.id),
     ];
     await writeSessions(merged);
-    await stampLocalChatsOwnerIfEmpty();
-    try {
-      const { pushAiChatSessionToCloud } = require("./aiCloudSyncService");
-      void pushAiChatSessionToCloud(updatedSession).catch(() => {});
-    } catch {}
+    const { canPushToCloud } = await resolveChatOwnerForWrite(existing.length > 0);
+    if (canPushToCloud) {
+      try {
+        const {
+          pushAiChatSessionToCloud,
+          reportDirectAiUploadFailure,
+        } = require("./aiCloudSyncService");
+        void pushAiChatSessionToCloud(updatedSession).catch((err: unknown) => {
+          void reportDirectAiUploadFailure("chat", updatedSession.id, err);
+        });
+      } catch {}
+    }
     return getAiChatSessions();
   } catch (error) {
     console.warn("[AiChatService] Failed to save chat session:", error);

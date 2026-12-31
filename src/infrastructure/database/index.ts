@@ -737,6 +737,78 @@ export class DatabaseManager {
     );
   }
 
+  /**
+   * Checks whether an unstamped local SQLite DB contains ANY user data across ALL
+   * uploaded collections (wallets, categories, settings, transactions, budgets,
+   * debts, debt_payments, sms_settings) or unprocessed sync_log entries.
+   *
+   * FAILS CLOSED: if the DB handle is not ready or ANY query throws, returns
+   * `{ ready: false, hasData: true }` so callers NEVER stamp or upload blindly.
+   */
+  public async inspectUnstampedLocalData(): Promise<{
+    ready: boolean;
+    hasData: boolean;
+    error?: string;
+  }> {
+    if (!this.isInitialized || !this.db) {
+      return { ready: false, hasData: true, error: "database_not_ready" };
+    }
+    try {
+      const database = this.db;
+      const [
+        txRow,
+        walletRow,
+        catRow,
+        budRow,
+        debtRow,
+        debtPayRow,
+        smsRow,
+        settingsRow,
+        logRow,
+      ] = await Promise.all([
+        database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM transactions"),
+        database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM wallets"),
+        database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM categories"),
+        database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM budgets"),
+        database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM debts"),
+        database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM debt_payments"),
+        database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM sms_settings"),
+        database.getFirstAsync<{ count: number }>(
+          `SELECT COUNT(*) as count FROM settings
+           WHERE id != 'default'
+              OR billing_period_start_day != 1
+              OR currency != 'USD'
+              OR theme != 'dark'
+              OR firebase_sync != 0
+              OR COALESCE(sync_updated_at, 0) > 0
+              OR sync_status = 'pending'`,
+        ),
+        database.getFirstAsync<{ count: number }>(
+          "SELECT COUNT(*) as count FROM sync_log WHERE is_processed = 0",
+        ),
+      ]);
+
+      const hasData =
+        Number(txRow?.count || 0) > 0 ||
+        Number(walletRow?.count || 0) > 0 ||
+        Number(catRow?.count || 0) > 0 ||
+        Number(budRow?.count || 0) > 0 ||
+        Number(debtRow?.count || 0) > 0 ||
+        Number(debtPayRow?.count || 0) > 0 ||
+        Number(smsRow?.count || 0) > 0 ||
+        Number(settingsRow?.count || 0) > 0 ||
+        Number(logRow?.count || 0) > 0;
+
+      return { ready: true, hasData };
+    } catch (error: any) {
+      return {
+        ready: false,
+        hasData: true,
+        error: error?.message || "inspect_query_failed",
+      };
+    }
+  }
+
   public async resetDatabase(): Promise<void> {
     // Always invalidate local cloud owner & sync markers even when SQLite handle is not open yet.
     await clearAllSyncMetadata();

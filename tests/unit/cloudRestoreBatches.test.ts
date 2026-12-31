@@ -84,7 +84,7 @@ loader._load = function(request: string, parent: any, isMain: boolean) {
   if (request.endsWith("/database")) return { DatabaseManager: { getInstance: () => ({
     ensureInitialized: async () => {}, getDatabase: () => database, isReady: () => true,
   }) } };
-  if (request.endsWith("/authService")) return { authService: { isCloudSyncAllowedAsync: async () => true } };
+  if (request.endsWith("/authService")) return { authService: { isCloudSyncAllowedAsync: async () => true, requireUserIdAsync: async () => "restore-batch-user" } };
   if (request === "./syncService") return { syncService: remote };
   if (request.endsWith("/notificationService")) return { __esModule: true, default: {} };
   if (request.endsWith("/deviceTracking")) return { addDeviceTracking: async (value: any) => value };

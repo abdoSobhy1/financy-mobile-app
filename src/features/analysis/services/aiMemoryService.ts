@@ -78,18 +78,35 @@ async function writeMemories(items: AiMemoryItem[]): Promise<void> {
   }
 }
 
-async function stampLocalMemoriesOwnerIfEmpty(): Promise<void> {
+async function resolveMemoriesOwnerForWrite(hadExistingMemories: boolean): Promise<{
+  canPushToCloud: boolean;
+}> {
   try {
     const existingOwner = await AsyncStorage.getItem(AI_MEMORIES_OWNER_KEY);
-    if (existingOwner) return;
     const { authService } = require("../../auth/services/authService");
     const user = await authService.getCurrentAuthenticatedUser?.().catch(() => null);
-    if (user) {
-      const owner = user.isGuest || user.uid === "guest" ? "guest" : user.uid;
-      await AsyncStorage.setItem(AI_MEMORIES_OWNER_KEY, owner);
+    const currentOwner = user
+      ? user.isGuest || user.uid === "guest"
+        ? "guest"
+        : user.uid
+      : null;
+
+    if (!existingOwner) {
+      // NEVER implicitly stamp ownership when unstamped legacy memories already exist!
+      if (!hadExistingMemories && currentOwner) {
+        await AsyncStorage.setItem(AI_MEMORIES_OWNER_KEY, currentOwner);
+        return { canPushToCloud: currentOwner !== "guest" };
+      }
+      return { canPushToCloud: false };
     }
+
+    return {
+      canPushToCloud: Boolean(
+        currentOwner && currentOwner !== "guest" && existingOwner === currentOwner,
+      ),
+    };
   } catch {
-    // Non-fatal
+    return { canPushToCloud: false };
   }
 }
 
@@ -166,11 +183,18 @@ export async function addAiMemory(
 
   const next = [item, ...existing].slice(0, MAX_STORED_MEMORIES);
   await writeMemories(next);
-  await stampLocalMemoriesOwnerIfEmpty();
-  try {
-    const { pushAiMemoryToCloud } = require("./aiCloudSyncService");
-    void pushAiMemoryToCloud(item).catch(() => {});
-  } catch {}
+  const { canPushToCloud } = await resolveMemoriesOwnerForWrite(existing.length > 0);
+  if (canPushToCloud) {
+    try {
+      const {
+        pushAiMemoryToCloud,
+        reportDirectAiUploadFailure,
+      } = require("./aiCloudSyncService");
+      void pushAiMemoryToCloud(item).catch((err: unknown) => {
+        void reportDirectAiUploadFailure("memory", item.id, err);
+      });
+    } catch {}
+  }
   return { memories: next, added: item };
 }
 
@@ -207,13 +231,23 @@ export async function addAiMemoriesBatch(
     return { memories: current, addedItems: [] };
   }
 
+  const hadExistingMemories = current.length > 0;
   current = [...addedItems, ...current].slice(0, MAX_STORED_MEMORIES);
   await writeMemories(current);
-  await stampLocalMemoriesOwnerIfEmpty();
-  try {
-    const { pushAiMemoriesBatchToCloud } = require("./aiCloudSyncService");
-    void pushAiMemoriesBatchToCloud(addedItems).catch(() => {});
-  } catch {}
+  const { canPushToCloud } = await resolveMemoriesOwnerForWrite(hadExistingMemories);
+  if (canPushToCloud) {
+    try {
+      const {
+        pushAiMemoriesBatchToCloud,
+        reportDirectAiUploadFailure,
+      } = require("./aiCloudSyncService");
+      void pushAiMemoriesBatchToCloud(addedItems).catch((err: unknown) => {
+        for (const item of addedItems) {
+          void reportDirectAiUploadFailure("memory", item.id, err);
+        }
+      });
+    } catch {}
+  }
   return { memories: current, addedItems };
 }
 

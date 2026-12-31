@@ -29,24 +29,36 @@ export const AI_MEMORIES_COLLECTION = "ai_memories";
 export const AI_CHAT_SESSIONS_COLLECTION = "ai_chat_sessions";
 export const AI_MEMORY_TOMBSTONES_KEY = "@financy_ai_memory_tombstones_v1";
 export const AI_CHAT_TOMBSTONES_KEY = "@financy_ai_chat_tombstones_v1";
+export const AI_LEGACY_MEMORIES_QUARANTINE_KEY = "@financy_ai_legacy_memories_quarantine_v1";
+export const AI_LEGACY_CHATS_QUARANTINE_KEY = "@financy_ai_legacy_chats_quarantine_v1";
+export const AI_PENDING_UPLOAD_RETRY_KEY = "@financy_ai_pending_upload_retry_v1";
 
 // Stay safely below Firestore's 1 MiB document size limit; larger 80-message
 // sessions are automatically split into deterministic chunk documents.
 export const MAX_CLOUD_DOC_BYTES = 700_000;
 const MAX_CLOUD_MESSAGE_TEXT_LEN = 12_000;
-const SECRET_REDACTION_PLACEHOLDER = "[Private vault detail kept on device]";
+export const SECRET_REDACTION_PLACEHOLDER = "[Private vault detail kept on device]";
 
 export interface LocalTombstoneEntry {
   deletedAtMs: number;
   ownerUid: string;
+  chunkCount?: number;
 }
 
 export type LocalTombstoneMap = Record<string, LocalTombstoneEntry>;
+
+export interface PendingAiUploadRetry {
+  kind: "chat" | "memory";
+  id: string;
+  failedAtMs: number;
+  error: string;
+}
 
 export interface SecretWalletRedactionContext {
   secretWalletIds: Set<string>;
   secretWalletNames: string[];
   secretSnippets: string[];
+  secretAmounts?: string[];
 }
 
 export interface CloudAiMemoryDoc {
@@ -72,6 +84,7 @@ export interface CloudAiChatSessionDoc {
   chunkCount?: number;
   isChunk?: boolean;
   parentSessionId?: string;
+  parentUpdatedAtMs?: number;
   chunkIndex?: number;
   deleted?: boolean;
 }
@@ -189,68 +202,240 @@ export async function clearLocalTombstone(storageKey: string, id: string): Promi
   await saveLocalTombstones(storageKey, current);
 }
 
-// ── Secret-wallet redaction for cloud payloads (local AsyncStorage stays unchanged) ──
+// ── Direct upload error notifications & durable retry queue ──
+
+const aiSyncErrorListeners = new Set<(message: string) => void>();
+
+export function subscribeAiCloudSyncError(
+  listener: (message: string) => void,
+): () => void {
+  aiSyncErrorListeners.add(listener);
+  return () => {
+    aiSyncErrorListeners.delete(listener);
+  };
+}
+
+export function notifyAiCloudSyncError(message: string): void {
+  aiSyncErrorListeners.forEach((listener) => {
+    try {
+      listener(message);
+    } catch {
+      // Ignore UI listener failures
+    }
+  });
+}
+
+export async function getPendingAiUploadRetries(): Promise<PendingAiUploadRetry[]> {
+  try {
+    const raw = await AsyncStorage.getItem(AI_PENDING_UPLOAD_RETRY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function savePendingAiUploadRetries(items: PendingAiUploadRetry[]): Promise<void> {
+  if (items.length === 0) {
+    await AsyncStorage.removeItem(AI_PENDING_UPLOAD_RETRY_KEY).catch(() => {});
+    return;
+  }
+  await AsyncStorage.setItem(AI_PENDING_UPLOAD_RETRY_KEY, JSON.stringify(items.slice(-60))).catch(
+    () => {},
+  );
+}
+
+export async function recordPendingAiUploadRetry(
+  kind: "chat" | "memory",
+  id: string,
+  error: string,
+): Promise<void> {
+  if (!id) return;
+  const current = await getPendingAiUploadRetries();
+  const next = [
+    ...current.filter((item) => !(item.kind === kind && item.id === id)),
+    { kind, id, failedAtMs: Date.now(), error },
+  ];
+  await savePendingAiUploadRetries(next);
+}
+
+export async function clearPendingAiUploadRetry(
+  kind: "chat" | "memory",
+  id: string,
+): Promise<void> {
+  const current = await getPendingAiUploadRetries();
+  const next = current.filter((item) => !(item.kind === kind && item.id === id));
+  if (next.length !== current.length) {
+    await savePendingAiUploadRetries(next);
+  }
+}
+
+export async function reportDirectAiUploadFailure(
+  kind: "chat" | "memory",
+  id: string,
+  err: unknown,
+): Promise<void> {
+  const detail = err instanceof Error ? err.message : String(err || "Upload failed");
+  if (/cancelled/i.test(detail)) return;
+  await recordPendingAiUploadRetry(kind, id, detail);
+  const label = kind === "chat" ? "AI conversation" : "AI memory";
+  notifyAiCloudSyncError(`${label} sync failed (${detail}). Saved on device and queued for retry.`);
+}
+
+// ── Secret-wallet redaction for cloud payloads (FAILS CLOSED; local stays unchanged) ──
+
+const ARABIC_INDIC_DIGITS = ["٠", "١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩"];
+
+function toArabicIndicDigits(value: string): string {
+  return value.replace(/[0-9]/g, (d) => ARABIC_INDIC_DIGITS[Number(d)] ?? d);
+}
+
+function addFormattedSecretAmount(set: Set<string>, rawAmount: number): void {
+  if (!Number.isFinite(rawAmount)) return;
+  const abs = Math.abs(rawAmount);
+  if (abs < 10 && Number.isInteger(abs)) return; // Avoid redacting generic 0..9 digits
+  if (abs === 0) return;
+
+  const variants = new Set<string>();
+  const rounded2 = Math.round(abs * 100) / 100;
+  const isInt = Math.abs(rounded2 - Math.round(rounded2)) < 1e-6;
+  const plain = isInt ? String(Math.round(rounded2)) : rounded2.toFixed(2);
+  variants.add(plain);
+  if (!isInt) {
+    variants.add(String(rounded2));
+  } else {
+    variants.add(`${plain}.00`);
+  }
+  const withCommas = plain.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  variants.add(withCommas);
+  if (isInt) {
+    variants.add(`${withCommas}.00`);
+  }
+
+  for (const v of variants) {
+    set.add(v);
+    const ar = toArabicIndicDigits(v);
+    if (ar !== v) set.add(ar);
+    const arComma = ar.replace(/,/g, "٬");
+    if (arComma !== ar) set.add(arComma);
+  }
+}
 
 export async function loadSecretWalletRedactionContext(): Promise<SecretWalletRedactionContext> {
-  const empty: SecretWalletRedactionContext = {
-    secretWalletIds: new Set<string>(),
-    secretWalletNames: [],
-    secretSnippets: [],
-  };
-  try {
-    const dbManager = DatabaseManager.getInstance();
-    if (!dbManager.isReady()) return empty;
-    const database = dbManager.getDatabase();
-    const walletRows = await database
-      .getAllAsync<{ id: string; name: string; type?: string; is_secret?: number }>(
-        "SELECT id, name, type, is_secret FROM wallets",
-      )
-      .catch(() => []);
-    const secretWallets = walletRows.filter((w) =>
-      isSecretWallet({
-        id: w.id,
-        name: w.name,
-        isSecret: w.is_secret === 1,
-        type: (w.type || "cash") as any,
-        icon: "",
-        color: "",
-        initialBalance: 0,
-        createdAt: "",
-      }),
-    );
-    if (secretWallets.length === 0) return empty;
-
-    const secretWalletIds = new Set(secretWallets.map((w) => w.id));
-    const secretWalletNames = secretWallets
-      .map((w) => (w.name || "").trim())
-      .filter((name) => name.length >= 2);
-
-    const placeholders = Array.from(secretWalletIds).map(() => "?").join(", ");
-    const idParams = Array.from(secretWalletIds);
-    const txRows = await database
-      .getAllAsync<{ description?: string; note?: string }>(
-        `SELECT description, note FROM transactions WHERE account_id IN (${placeholders}) OR to_account_id IN (${placeholders}) LIMIT 200`,
-        ...idParams,
-        ...idParams,
-      )
-      .catch(() => []);
-
-    const snippetSet = new Set<string>();
-    for (const row of txRows) {
-      const desc = (row.description || "").trim();
-      const note = (row.note || "").trim();
-      if (desc.length >= 4) snippetSet.add(desc);
-      if (note.length >= 4) snippetSet.add(note);
-    }
-
-    return {
-      secretWalletIds,
-      secretWalletNames,
-      secretSnippets: Array.from(snippetSet),
-    };
-  } catch {
-    return empty;
+  const dbManager = DatabaseManager.getInstance();
+  if (!dbManager.isReady()) {
+    await dbManager.ensureInitialized();
   }
+  if (!dbManager.isReady()) {
+    throw new Error("Secret wallet redaction check failed closed: database not ready");
+  }
+
+  const database = dbManager.getDatabase();
+  const walletRows = await database.getAllAsync<{
+    id: string;
+    name: string;
+    type?: string;
+    is_secret?: number;
+    initial_balance?: number;
+  }>("SELECT id, name, type, is_secret, initial_balance FROM wallets");
+
+  const secretWallets = walletRows.filter((w) =>
+    isSecretWallet({
+      id: w.id,
+      name: w.name,
+      isSecret: w.is_secret === 1,
+      type: (w.type || "cash") as any,
+      icon: "",
+      color: "",
+      initialBalance: Number(w.initial_balance || 0),
+      createdAt: "",
+    }),
+  );
+
+  if (secretWallets.length === 0) {
+    return {
+      secretWalletIds: new Set<string>(),
+      secretWalletNames: [],
+      secretSnippets: [],
+      secretAmounts: [],
+    };
+  }
+
+  const secretWalletIds = new Set(secretWallets.map((w) => w.id));
+  const secretWalletNames = secretWallets
+    .map((w) => (w.name || "").trim())
+    .filter((name) => name.length >= 2);
+
+  const placeholders = Array.from(secretWalletIds)
+    .map(() => "?")
+    .join(", ");
+  const idParams = Array.from(secretWalletIds);
+  const txRows = await database.getAllAsync<{
+    account_id?: string;
+    to_account_id?: string;
+    type?: string;
+    amount?: number;
+    description?: string;
+    note?: string;
+    deleted?: number;
+  }>(
+    `SELECT account_id, to_account_id, type, amount, description, note, deleted
+     FROM transactions
+     WHERE account_id IN (${placeholders}) OR to_account_id IN (${placeholders})
+     LIMIT 500`,
+    ...idParams,
+    ...idParams,
+  );
+
+  const snippetSet = new Set<string>();
+  const amountSet = new Set<string>();
+  const balanceByWallet = new Map<string, number>();
+
+  for (const w of secretWallets) {
+    const initial = Number(w.initial_balance || 0);
+    balanceByWallet.set(w.id, initial);
+    addFormattedSecretAmount(amountSet, initial);
+  }
+
+  for (const row of txRows) {
+    const desc = (row.description || "").trim();
+    const note = (row.note || "").trim();
+    if (desc.length >= 4) snippetSet.add(desc);
+    if (note.length >= 4) snippetSet.add(note);
+
+    const amt = Number(row.amount || 0);
+    addFormattedSecretAmount(amountSet, amt);
+
+    if (row.deleted !== 1 && Number.isFinite(amt)) {
+      if (row.account_id && balanceByWallet.has(row.account_id)) {
+        const cur = balanceByWallet.get(row.account_id) || 0;
+        if (row.type === "income") {
+          balanceByWallet.set(row.account_id, cur + amt);
+        } else {
+          balanceByWallet.set(row.account_id, cur - amt);
+        }
+      }
+      if (row.type === "transfer" && row.to_account_id && balanceByWallet.has(row.to_account_id)) {
+        const cur = balanceByWallet.get(row.to_account_id) || 0;
+        balanceByWallet.set(row.to_account_id, cur + amt);
+      }
+    }
+  }
+
+  let totalSecretBalance = 0;
+  for (const bal of balanceByWallet.values()) {
+    addFormattedSecretAmount(amountSet, bal);
+    totalSecretBalance += bal;
+  }
+  addFormattedSecretAmount(amountSet, totalSecretBalance);
+
+  return {
+    secretWalletIds,
+    secretWalletNames,
+    secretSnippets: Array.from(snippetSet),
+    secretAmounts: Array.from(amountSet),
+  };
 }
 
 function redactSecretTermsInText(
@@ -261,12 +446,26 @@ function redactSecretTermsInText(
   const terms = [...secretCtx.secretWalletNames, ...secretCtx.secretSnippets]
     .filter((t) => t.trim().length >= 2)
     .sort((a, b) => b.length - a.length);
-  if (terms.length === 0) return raw;
+  const amounts = [...(secretCtx.secretAmounts || [])]
+    .filter((a) => a.trim().length >= 2)
+    .sort((a, b) => b.length - a.length);
+
+  if (terms.length === 0 && amounts.length === 0) return raw;
 
   let result = raw;
   let redactedAny = false;
   for (const term of terms) {
     const rx = new RegExp(escapeRegexLiteral(term), "gi");
+    if (rx.test(result)) {
+      result = result.replace(rx, SECRET_REDACTION_PLACEHOLDER);
+      redactedAny = true;
+    }
+  }
+  for (const amt of amounts) {
+    const rx = new RegExp(
+      `(?<![0-9٠-٩.,٬])${escapeRegexLiteral(amt)}(?![0-9٠-٩.,٬])`,
+      "g",
+    );
     if (rx.test(result)) {
       result = result.replace(rx, SECRET_REDACTION_PLACEHOLDER);
       redactedAny = true;
@@ -288,17 +487,30 @@ export function filterSecretMemoriesForCloud(
   memories: AiMemoryItem[],
   secretCtx: SecretWalletRedactionContext,
 ): AiMemoryItem[] {
-  if (secretCtx.secretWalletNames.length === 0) return memories;
+  const hasTerms =
+    secretCtx.secretWalletNames.length > 0 ||
+    secretCtx.secretSnippets.length > 0 ||
+    (secretCtx.secretAmounts?.length || 0) > 0;
+  if (!hasTerms) return memories;
+
   const fakeWallets = secretCtx.secretWalletNames.map((name) => ({
     name,
     isSecret: true,
   }));
-  return filterMemoriesForPrivacy(memories, fakeWallets, false);
+  const afterWalletFilter =
+    fakeWallets.length > 0 ? filterMemoriesForPrivacy(memories, fakeWallets, false) : memories;
+
+  return afterWalletFilter.filter((m) => {
+    const redacted = redactSecretTermsInText(m.content, secretCtx);
+    return redacted === m.content;
+  });
 }
 
 /**
  * Strips device-local file URIs AND redacts/excludes any secret-wallet content
- * strictly on the cloud payload while leaving local AsyncStorage completely unchanged.
+ * (including retryPrompt, memoriesSaved, secret amounts, proposals, highlights,
+ * followUps, and reply versions) strictly on the cloud payload while leaving
+ * local AsyncStorage completely unchanged.
  */
 export function sanitizeMessageForCloud(
   msg: AiChatMessage,
@@ -310,6 +522,8 @@ export function sanitizeMessageForCloud(
     imageUris: _imageUris,
     retryImageUri: _retryImageUri,
     retryImageUris: _retryImageUris,
+    retryPrompt,
+    memoriesSaved,
     versions,
     proposedActions,
     highlights,
@@ -321,7 +535,8 @@ export function sanitizeMessageForCloud(
     secretCtx &&
       (secretCtx.secretWalletIds.size > 0 ||
         secretCtx.secretWalletNames.length > 0 ||
-        secretCtx.secretSnippets.length > 0),
+        secretCtx.secretSnippets.length > 0 ||
+        (secretCtx.secretAmounts?.length || 0) > 0),
   );
 
   const redact = (s: string) =>
@@ -333,10 +548,19 @@ export function sanitizeMessageForCloud(
     if (act.toAccountId && secretCtx.secretWalletIds.has(String(act.toAccountId))) return true;
     const accName = normalizeTextKey(String(act.accountName || ""));
     const toName = normalizeTextKey(String(act.toAccountName || ""));
-    return secretCtx.secretWalletNames.some((n) => {
-      const nn = normalizeTextKey(n);
-      return nn.length >= 2 && (accName.includes(nn) || toName.includes(nn));
-    });
+    if (
+      secretCtx.secretWalletNames.some((n) => {
+        const nn = normalizeTextKey(n);
+        return nn.length >= 2 && (accName.includes(nn) || toName.includes(nn));
+      })
+    ) {
+      return true;
+    }
+    if (act.amount !== undefined && act.amount !== null) {
+      const amtStr = String(act.amount);
+      if (redact(amtStr) !== amtStr) return true;
+    }
+    return false;
   };
 
   const cleanedProposals = Array.isArray(proposedActions)
@@ -360,19 +584,51 @@ export function sanitizeMessageForCloud(
     ? followUps.map((f) => redact(String(f || "")))
     : undefined;
 
+  const cleanedMemoriesSaved = Array.isArray(memoriesSaved)
+    ? memoriesSaved
+        .map((m) => redact(String(m || "")))
+        .filter((m) => m.length > 0 && !m.includes(SECRET_REDACTION_PLACEHOLDER))
+    : undefined;
+
+  const cleanedRetryPrompt =
+    typeof retryPrompt === "string"
+      ? redact(retryPrompt).slice(0, MAX_CLOUD_MESSAGE_TEXT_LEN)
+      : undefined;
+
   const cleanedVersions = Array.isArray(versions)
     ? versions.slice(-6).map((v) => {
-        const { audioUri: _vAudio, proposedActions: vProps, highlights: vHi, followUps: vFo, ...vRest } = v;
+        const {
+          audioUri: _vAudio,
+          proposedActions: vProps,
+          highlights: vHi,
+          followUps: vFo,
+          memoriesSaved: vMem,
+          ...vRest
+        } = v;
+        const vCleanedMem = Array.isArray(vMem)
+          ? vMem
+              .map((m) => redact(String(m || "")))
+              .filter((m) => m.length > 0 && !m.includes(SECRET_REDACTION_PLACEHOLDER))
+          : undefined;
         return {
           ...vRest,
           text: redact(String(vRest.text || "")).slice(0, MAX_CLOUD_MESSAGE_TEXT_LEN),
           ...(Array.isArray(vProps)
-            ? { proposedActions: vProps.filter((a) => !isSecretProposal(a)) }
+            ? {
+                proposedActions: vProps
+                  .filter((a) => !isSecretProposal(a))
+                  .map((a) => ({
+                    ...a,
+                    description: redact(String(a.description || "")),
+                    ...(a.note ? { note: redact(String(a.note)) } : {}),
+                  })),
+              }
             : {}),
           ...(Array.isArray(vHi)
             ? { highlights: vHi.map((h) => ({ label: redact(h.label), value: redact(h.value) })) }
             : {}),
           ...(Array.isArray(vFo) ? { followUps: vFo.map((f) => redact(f)) } : {}),
+          ...(vCleanedMem && vCleanedMem.length > 0 ? { memoriesSaved: vCleanedMem } : {}),
         };
       })
     : undefined;
@@ -380,6 +636,10 @@ export function sanitizeMessageForCloud(
   return stripUndefinedDeep({
     ...rest,
     text: redact(String(rest.text || "")).slice(0, MAX_CLOUD_MESSAGE_TEXT_LEN),
+    ...(cleanedRetryPrompt !== undefined ? { retryPrompt: cleanedRetryPrompt } : {}),
+    ...(cleanedMemoriesSaved && cleanedMemoriesSaved.length > 0
+      ? { memoriesSaved: cleanedMemoriesSaved }
+      : {}),
     ...(cleanedProposals && cleanedProposals.length > 0
       ? { proposedActions: cleanedProposals }
       : {}),
@@ -471,6 +731,7 @@ export function buildSessionCloudDocs(
         id: chunkId,
         isChunk: true,
         parentSessionId: sanitized.id,
+        parentUpdatedAtMs: sanitized.updatedAtMs,
         chunkIndex: i,
         updatedAt: sanitized.updatedAt,
         updatedAtMs: sanitized.updatedAtMs,
@@ -495,19 +756,27 @@ export function buildSessionCloudDocs(
 
 /**
  * Reassembles chunked session documents back into full `CloudAiChatSessionDoc` entries.
+ * Deleted chunks, orphaned chunks, out-of-range chunk indices, and stale-version chunks
+ * can NEVER resurrect deleted or truncated messages.
  */
 export function reassembleCloudSessions(
   rawDocs: Array<Record<string, any>>,
 ): CloudAiChatSessionDoc[] {
   const parents: CloudAiChatSessionDoc[] = [];
-  const chunksByParent = new Map<string, Array<{ index: number; messages: AiChatMessage[] }>>();
+  const chunksByParent = new Map<
+    string,
+    Array<{ index: number; parentUpdatedAtMs?: number; messages: AiChatMessage[] }>
+  >();
 
   for (const raw of rawDocs) {
     if (!raw || typeof raw.id !== "string") continue;
     if (raw.isChunk === true && typeof raw.parentSessionId === "string") {
+      if (raw.deleted === true) continue;
       const list = chunksByParent.get(raw.parentSessionId) || [];
       list.push({
         index: typeof raw.chunkIndex === "number" ? raw.chunkIndex : 0,
+        parentUpdatedAtMs:
+          typeof raw.parentUpdatedAtMs === "number" ? raw.parentUpdatedAtMs : undefined,
         messages: Array.isArray(raw.messages) ? raw.messages : [],
       });
       chunksByParent.set(raw.parentSessionId, list);
@@ -517,11 +786,22 @@ export function reassembleCloudSessions(
   }
 
   return parents.map((parent) => {
+    if (parent.deleted === true) {
+      return { ...parent, messages: [] };
+    }
     const expectedChunks = typeof parent.chunkCount === "number" ? parent.chunkCount : 0;
-    if (expectedChunks > 0 && !parent.deleted) {
-      const chunkList = (chunksByParent.get(parent.id) || []).sort(
-        (a, b) => a.index - b.index,
-      );
+    if (expectedChunks > 0) {
+      const parentMs =
+        typeof parent.updatedAtMs === "number" ? parent.updatedAtMs : toEpochMs(parent.updatedAt);
+      const chunkList = (chunksByParent.get(parent.id) || [])
+        .filter((ch) => {
+          if (ch.index < 0 || ch.index >= expectedChunks) return false;
+          if (ch.parentUpdatedAtMs && parentMs && ch.parentUpdatedAtMs !== parentMs) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => a.index - b.index);
       const mergedMessages: AiChatMessage[] = [];
       for (const ch of chunkList) {
         mergedMessages.push(...ch.messages);
@@ -631,7 +911,38 @@ export function mergeAiMemories(
   return { merged: deduped, toUpload, toDeleteInCloud, staleTombstoneIds };
 }
 
-function preserveLocalMediaUris(
+function messageHasRedactionPlaceholder(msg: AiChatMessage): boolean {
+  if (!msg) return false;
+  if (typeof msg.text === "string" && msg.text.includes(SECRET_REDACTION_PLACEHOLDER)) return true;
+  if (typeof msg.retryPrompt === "string" && msg.retryPrompt.includes(SECRET_REDACTION_PLACEHOLDER)) {
+    return true;
+  }
+  if (
+    Array.isArray(msg.highlights) &&
+    msg.highlights.some(
+      (h) =>
+        h.label?.includes(SECRET_REDACTION_PLACEHOLDER) ||
+        h.value?.includes(SECRET_REDACTION_PLACEHOLDER),
+    )
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(msg.followUps) &&
+    msg.followUps.some((f) => typeof f === "string" && f.includes(SECRET_REDACTION_PLACEHOLDER))
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(msg.versions) &&
+    msg.versions.some((v) => typeof v.text === "string" && v.text.includes(SECRET_REDACTION_PLACEHOLDER))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function preserveLocalOriginalsAndMedia(
   remoteMessages: AiChatMessage[],
   localSession?: AiChatSession,
 ): AiChatMessage[] {
@@ -640,6 +951,19 @@ function preserveLocalMediaUris(
   return remoteMessages.map((msg) => {
     const loc = localById.get(msg.id);
     if (!loc) return msg;
+
+    // A redacted cloud copy must NEVER overwrite an unredacted local original!
+    const strippedSecretFields =
+      messageHasRedactionPlaceholder(msg) ||
+      (Array.isArray(loc.proposedActions) &&
+        loc.proposedActions.length > (msg.proposedActions?.length || 0)) ||
+      (Array.isArray(loc.memoriesSaved) &&
+        loc.memoriesSaved.length > (msg.memoriesSaved?.length || 0));
+
+    if (strippedSecretFields && !messageHasRedactionPlaceholder(loc)) {
+      return loc;
+    }
+
     return {
       ...msg,
       ...(loc.audioUri ? { audioUri: loc.audioUri } : {}),
@@ -718,9 +1042,17 @@ export function mergeAiChatSessions(
     if (rem && Array.isArray(rem.messages) && rem.messages.length > 0) {
       const iso =
         rem.updatedAt || (remMs > 0 ? new Date(remMs).toISOString() : new Date().toISOString());
+      const rawRemTitle =
+        typeof rem.title === "string" && rem.title.trim() ? rem.title.trim() : "New Chat";
+      const safeTitle =
+        rawRemTitle.includes(SECRET_REDACTION_PLACEHOLDER) &&
+        loc?.title &&
+        !loc.title.includes(SECRET_REDACTION_PLACEHOLDER)
+          ? loc.title
+          : rawRemTitle;
       winners.push({
         id: rem.id,
-        title: typeof rem.title === "string" && rem.title.trim() ? rem.title.trim() : "New Chat",
+        title: safeTitle,
         periodFilter:
           rem.periodFilter === "Last Month" || rem.periodFilter === "3 Months"
             ? rem.periodFilter
@@ -728,7 +1060,7 @@ export function mergeAiChatSessions(
         language: rem.language === "en" ? "en" : "ar",
         createdAt: rem.createdAt || iso,
         updatedAt: iso,
-        messages: preserveLocalMediaUris(rem.messages, loc),
+        messages: preserveLocalOriginalsAndMedia(rem.messages, loc),
       });
     } else if (loc && loc.messages.length > 0) {
       winners.push(loc);
@@ -820,15 +1152,135 @@ async function defaultWriteDoc(
   await setDoc(doc(db, "users", uid, collectionName, docId), data);
 }
 
+// ── Legacy unstamped AI data quarantine & explicit user adoption ──
+
+async function saveQuarantinedMemories(items: AiMemoryItem[]): Promise<void> {
+  if (items.length === 0) return;
+  const existing = await getQuarantinedAiMemories();
+  const byId = new Map<string, AiMemoryItem>();
+  for (const m of [...existing, ...items]) {
+    if (m?.id) byId.set(m.id, m);
+  }
+  await AsyncStorage.setItem(
+    AI_LEGACY_MEMORIES_QUARANTINE_KEY,
+    JSON.stringify(Array.from(byId.values()).slice(0, MAX_STORED_MEMORIES)),
+  ).catch(() => {});
+}
+
+async function saveQuarantinedChats(sessions: AiChatSession[]): Promise<void> {
+  if (sessions.length === 0) return;
+  const existing = await getQuarantinedAiChats();
+  const byId = new Map<string, AiChatSession>();
+  for (const s of [...existing, ...sessions]) {
+    if (s?.id && s.messages?.length > 0) byId.set(s.id, s);
+  }
+  await AsyncStorage.setItem(
+    AI_LEGACY_CHATS_QUARANTINE_KEY,
+    JSON.stringify(Array.from(byId.values()).slice(0, MAX_STORED_SESSIONS)),
+  ).catch(() => {});
+}
+
+async function getQuarantinedAiMemories(): Promise<AiMemoryItem[]> {
+  try {
+    const raw = await AsyncStorage.getItem(AI_LEGACY_MEMORIES_QUARANTINE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function getQuarantinedAiChats(): Promise<AiChatSession[]> {
+  try {
+    const raw = await AsyncStorage.getItem(AI_LEGACY_CHATS_QUARANTINE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getQuarantinedAiData(): Promise<{
+  memories: AiMemoryItem[];
+  sessions: AiChatSession[];
+}> {
+  const [memories, sessions] = await Promise.all([
+    getQuarantinedAiMemories(),
+    getQuarantinedAiChats(),
+  ]);
+  return { memories, sessions };
+}
+
+export async function hasPendingUnstampedAiAdoption(uid: string): Promise<{
+  hasPending: boolean;
+  memoryCount: number;
+  chatCount: number;
+}> {
+  if (!uid || uid === "guest") {
+    return { hasPending: false, memoryCount: 0, chatCount: 0 };
+  }
+  const [localMemories, localSessions, memOwner, chatOwner, quarantined] = await Promise.all([
+    getAiMemories().catch(() => [] as AiMemoryItem[]),
+    getAiChatSessions().catch(() => [] as AiChatSession[]),
+    AsyncStorage.getItem(AI_MEMORIES_OWNER_KEY).catch(() => null),
+    AsyncStorage.getItem(AI_CHAT_OWNER_KEY).catch(() => null),
+    getQuarantinedAiData(),
+  ]);
+
+  const unstampedActiveMemIds = new Set(
+    !memOwner ? localMemories.map((m) => m.id) : [],
+  );
+  for (const qm of quarantined.memories) unstampedActiveMemIds.add(qm.id);
+
+  const unstampedActiveChatIds = new Set(
+    !chatOwner ? localSessions.map((s) => s.id) : [],
+  );
+  for (const qs of quarantined.sessions) unstampedActiveChatIds.add(qs.id);
+
+  const memoryCount = unstampedActiveMemIds.size;
+  const chatCount = unstampedActiveChatIds.size;
+  return {
+    hasPending: memoryCount > 0 || chatCount > 0,
+    memoryCount,
+    chatCount,
+  };
+}
+
 /**
- * Explicit adoption helper if a caller explicitly confirms adopting unstamped
- * local AI memories/chats into `uid`. Without calling this, unstamped legacy
- * AI data is NEVER uploaded to any newly signed-in account.
+ * Explicit adoption flow invoked ONLY after the user explicitly confirms adopting
+ * unstamped legacy local AI memories/chats into `uid`. Merges quarantined + unstamped
+ * active data into `uid`'s store, stamps ownership, clears quarantine, and syncs.
  */
-export async function adoptLocalAiDataForUser(uid: string): Promise<void> {
-  if (!uid || uid === "guest") return;
-  await AsyncStorage.setItem(AI_MEMORIES_OWNER_KEY, uid);
-  await AsyncStorage.setItem(AI_CHAT_OWNER_KEY, uid);
+export async function adoptLocalAiDataForUser(
+  uid: string,
+  deps?: AiCloudSyncDeps,
+): Promise<AiCloudSyncResult | null> {
+  if (!uid || uid === "guest") return null;
+  const [activeMemories, activeSessions, quarantined] = await Promise.all([
+    getAiMemories().catch(() => [] as AiMemoryItem[]),
+    getAiChatSessions().catch(() => [] as AiChatSession[]),
+    getQuarantinedAiData(),
+  ]);
+
+  const memById = new Map<string, AiMemoryItem>();
+  for (const m of [...quarantined.memories, ...activeMemories]) {
+    if (m?.id) memById.set(m.id, m);
+  }
+  const chatById = new Map<string, AiChatSession>();
+  for (const s of [...quarantined.sessions, ...activeSessions]) {
+    if (s?.id && s.messages?.length > 0) chatById.set(s.id, s);
+  }
+
+  await replaceLocalAiMemories(Array.from(memById.values()), uid);
+  await replaceLocalAiChatSessions(Array.from(chatById.values()), uid);
+  await Promise.all([
+    AsyncStorage.removeItem(AI_LEGACY_MEMORIES_QUARANTINE_KEY).catch(() => {}),
+    AsyncStorage.removeItem(AI_LEGACY_CHATS_QUARANTINE_KEY).catch(() => {}),
+  ]);
+
+  return syncAiStateWithCloud({ expectedUserId: uid, deps });
 }
 
 export async function pushAiMemoryToCloud(
@@ -839,15 +1291,22 @@ export async function pushAiMemoryToCloud(
   if (!ready || !isSafeMemoryContent(item.content)) return;
   const { uid, authGen } = ready;
 
+  const memOwner = await AsyncStorage.getItem(AI_MEMORIES_OWNER_KEY).catch(() => null);
+  if (memOwner !== uid) {
+    // Unstamped legacy or foreign-owned memories NEVER upload without explicit adoption.
+    return;
+  }
+
+  // Secret redaction FAILS CLOSED: if DB is not ready or query fails, throws and uploads ZERO docs.
   const secretCtx = await (deps?.getSecretContext ?? loadSecretWalletRedactionContext)();
   if (filterSecretMemoriesForCloud([item], secretCtx).length === 0) {
-    // Secret-wallet memory stays strictly local-only; never upload plaintext to cloud.
     return;
   }
 
   await assertAiSyncOwner(uid, authGen);
   const writeDoc = deps?.writeDoc ?? defaultWriteDoc;
   await writeDoc(uid, AI_MEMORIES_COLLECTION, item.id, sanitizeMemoryForCloud(item));
+  await clearPendingAiUploadRetry("memory", item.id);
 }
 
 export async function pushAiMemoriesBatchToCloud(
@@ -859,6 +1318,10 @@ export async function pushAiMemoriesBatchToCloud(
   if (!ready) return;
   const { uid, authGen } = ready;
 
+  const memOwner = await AsyncStorage.getItem(AI_MEMORIES_OWNER_KEY).catch(() => null);
+  if (memOwner !== uid) return;
+
+  // Secret redaction FAILS CLOSED.
   const secretCtx = await (deps?.getSecretContext ?? loadSecretWalletRedactionContext)();
   const cloudSafe = filterSecretMemoriesForCloud(
     items.filter((item) => isSafeMemoryContent(item.content)),
@@ -869,6 +1332,7 @@ export async function pushAiMemoriesBatchToCloud(
   for (const item of cloudSafe) {
     await assertAiSyncOwner(uid, authGen);
     await writeDoc(uid, AI_MEMORIES_COLLECTION, item.id, sanitizeMemoryForCloud(item));
+    await clearPendingAiUploadRetry("memory", item.id);
   }
 }
 
@@ -958,6 +1422,82 @@ export async function clearAllAiMemoriesInCloud(
   }
 }
 
+function collectCloudChunkDocIdsForSession(
+  sessionId: string,
+  remoteRows: Array<Record<string, any>>,
+  knownChunkCount = 0,
+): Array<{ docId: string; chunkIndex: number }> {
+  const byId = new Map<string, number>();
+  const prefix = `${sessionId}__chunk_`;
+  for (const row of remoteRows) {
+    if (!row || typeof row.id !== "string") continue;
+    if (
+      (row.isChunk === true && row.parentSessionId === sessionId) ||
+      row.id.startsWith(prefix)
+    ) {
+      const parsedIndex =
+        typeof row.chunkIndex === "number"
+          ? row.chunkIndex
+          : Number.parseInt(row.id.slice(prefix.length), 10) || 0;
+      byId.set(row.id, parsedIndex);
+    } else if (row.id === sessionId && typeof row.chunkCount === "number" && row.chunkCount > 0) {
+      for (let i = 0; i < row.chunkCount; i += 1) {
+        const cid = `${prefix}${i}`;
+        if (!byId.has(cid)) byId.set(cid, i);
+      }
+    }
+  }
+  for (let i = 0; i < knownChunkCount; i += 1) {
+    const cid = `${prefix}${i}`;
+    if (!byId.has(cid)) byId.set(cid, i);
+  }
+  return Array.from(byId.entries()).map(([docId, chunkIndex]) => ({ docId, chunkIndex }));
+}
+
+async function tombstoneSessionAndChunksInCloud(params: {
+  uid: string;
+  authGen: number;
+  sessionId: string;
+  deletedAtMs: number;
+  remoteRows: Array<Record<string, any>>;
+  knownChunkCount?: number;
+  writeDoc: (
+    uid: string,
+    collectionName: string,
+    docId: string,
+    data: Record<string, any>,
+  ) => Promise<void>;
+}): Promise<void> {
+  const { uid, authGen, sessionId, deletedAtMs, remoteRows, knownChunkCount = 0, writeDoc } = params;
+  const iso = new Date(deletedAtMs).toISOString();
+  const chunkDocs = collectCloudChunkDocIdsForSession(sessionId, remoteRows, knownChunkCount);
+
+  // Tombstone every chunk document first so orphaned/old chunks can NEVER resurrect messages
+  for (const ch of chunkDocs) {
+    await assertAiSyncOwner(uid, authGen);
+    await writeDoc(uid, AI_CHAT_SESSIONS_COLLECTION, ch.docId, {
+      id: ch.docId,
+      isChunk: true,
+      parentSessionId: sessionId,
+      chunkIndex: ch.chunkIndex,
+      messages: [],
+      deleted: true,
+      updatedAt: iso,
+      updatedAtMs: deletedAtMs,
+    });
+  }
+
+  await assertAiSyncOwner(uid, authGen);
+  await writeDoc(uid, AI_CHAT_SESSIONS_COLLECTION, sessionId, {
+    id: sessionId,
+    messages: [],
+    chunkCount: 0,
+    deleted: true,
+    updatedAt: iso,
+    updatedAtMs: deletedAtMs,
+  });
+}
+
 export async function pushAiChatSessionToCloud(
   session: AiChatSession,
   deps?: AiCloudSyncDeps,
@@ -967,6 +1507,13 @@ export async function pushAiChatSessionToCloud(
   if (!ready) return;
   const { uid, authGen } = ready;
 
+  const chatOwner = await AsyncStorage.getItem(AI_CHAT_OWNER_KEY).catch(() => null);
+  if (chatOwner !== uid) {
+    // Unstamped legacy or foreign-owned chat NEVER uploads without explicit adoption.
+    return;
+  }
+
+  // Secret redaction FAILS CLOSED: if DB is not ready or query fails, throws and uploads ZERO docs.
   const secretCtx = await (deps?.getSecretContext ?? loadSecretWalletRedactionContext)();
   const sanitized = sanitizeSessionForCloud(session, secretCtx);
   const docsToWrite = buildSessionCloudDocs(
@@ -979,6 +1526,7 @@ export async function pushAiChatSessionToCloud(
     await assertAiSyncOwner(uid, authGen);
     await writeDoc(uid, AI_CHAT_SESSIONS_COLLECTION, entry.docId, entry.data);
   }
+  await clearPendingAiUploadRetry("chat", session.id);
 }
 
 export async function deleteAiChatSessionFromCloud(
@@ -1001,14 +1549,17 @@ export async function deleteAiChatSessionFromCloud(
   const ready = await getCloudSyncUserIdIfReady();
   if (!ready || ready.uid !== ownerUid) return;
 
+  const readCollection = deps?.readCollection ?? defaultReadCollection;
   const writeDoc = deps?.writeDoc ?? defaultWriteDoc;
   try {
-    await assertAiSyncOwner(ready.uid, ready.authGen);
-    await writeDoc(ready.uid, AI_CHAT_SESSIONS_COLLECTION, sessionId, {
-      id: sessionId,
-      deleted: true,
-      updatedAt: new Date(now).toISOString(),
-      updatedAtMs: now,
+    const remoteRows = await readCollection(ready.uid, AI_CHAT_SESSIONS_COLLECTION);
+    await tombstoneSessionAndChunksInCloud({
+      uid: ready.uid,
+      authGen: ready.authGen,
+      sessionId,
+      deletedAtMs: now,
+      remoteRows,
+      writeDoc,
     });
     await assertAiSyncOwner(ready.uid, ready.authGen);
     await clearLocalTombstone(AI_CHAT_TOMBSTONES_KEY, sessionId);
@@ -1042,29 +1593,73 @@ export async function clearAllAiChatSessionsInCloud(
   const readCollection = deps?.readCollection ?? defaultReadCollection;
   const writeDoc = deps?.writeDoc ?? defaultWriteDoc;
   try {
-    const remoteRows = await readCollection(ready.uid, AI_CHAT_SESSIONS_COLLECTION).catch(
-      () => [],
-    );
+    const remoteRows = await readCollection(ready.uid, AI_CHAT_SESSIONS_COLLECTION);
     for (const r of remoteRows) {
       if (r?.id && !r.isChunk) {
         ids.add(r.id);
         await recordLocalTombstone(AI_CHAT_TOMBSTONES_KEY, r.id, ownerUid, now);
       }
     }
-    const iso = new Date(now).toISOString();
     for (const id of ids) {
-      await assertAiSyncOwner(ready.uid, ready.authGen);
-      await writeDoc(ready.uid, AI_CHAT_SESSIONS_COLLECTION, id, {
-        id,
-        deleted: true,
-        updatedAt: iso,
-        updatedAtMs: now,
+      await tombstoneSessionAndChunksInCloud({
+        uid: ready.uid,
+        authGen: ready.authGen,
+        sessionId: id,
+        deletedAtMs: now,
+        remoteRows,
+        writeDoc,
       });
       await clearLocalTombstone(AI_CHAT_TOMBSTONES_KEY, id);
     }
   } catch (err) {
     console.warn("[AiCloudSync] Cloud chat clear incomplete; tombstones retained:", err);
   }
+}
+
+export async function retryPendingAiUploads(deps?: AiCloudSyncDeps): Promise<{
+  succeeded: number;
+  failed: number;
+  errors: string[];
+}> {
+  const pending = await getPendingAiUploadRetries();
+  if (pending.length === 0) return { succeeded: 0, failed: 0, errors: [] };
+
+  const [sessions, memories] = await Promise.all([
+    getAiChatSessions().catch(() => [] as AiChatSession[]),
+    getAiMemories().catch(() => [] as AiMemoryItem[]),
+  ]);
+  const sessById = new Map(sessions.map((s) => [s.id, s]));
+  const memById = new Map(memories.map((m) => [m.id, m]));
+
+  let succeeded = 0;
+  let failed = 0;
+  const errors: string[] = [];
+
+  for (const item of pending) {
+    try {
+      if (item.kind === "chat") {
+        const sess = sessById.get(item.id);
+        if (!sess) {
+          await clearPendingAiUploadRetry("chat", item.id);
+          continue;
+        }
+        await pushAiChatSessionToCloud(sess, deps);
+        succeeded += 1;
+      } else {
+        const mem = memById.get(item.id);
+        if (!mem) {
+          await clearPendingAiUploadRetry("memory", item.id);
+          continue;
+        }
+        await pushAiMemoryToCloud(mem, deps);
+        succeeded += 1;
+      }
+    } catch (err: any) {
+      failed += 1;
+      errors.push(`${item.kind}:${item.id}: ${err?.message || String(err)}`);
+    }
+  }
+  return { succeeded, failed, errors };
 }
 
 let inFlightAiSync: Promise<AiCloudSyncResult | null> | null = null;
@@ -1126,7 +1721,6 @@ export async function syncAiStateWithCloud(options?: {
       chatOwner,
       memTombstonesAll,
       chatTombstonesAll,
-      secretCtx,
     ] = await Promise.all([
       getAiMemories().catch(() => [] as AiMemoryItem[]),
       getAiChatSessions().catch(() => [] as AiChatSession[]),
@@ -1134,22 +1728,31 @@ export async function syncAiStateWithCloud(options?: {
       AsyncStorage.getItem(AI_CHAT_OWNER_KEY).catch(() => null),
       loadLocalTombstones(AI_MEMORY_TOMBSTONES_KEY),
       loadLocalTombstones(AI_CHAT_TOMBSTONES_KEY),
-      getSecretContext().catch(() => ({
-        secretWalletIds: new Set<string>(),
-        secretWalletNames: [],
-        secretSnippets: [],
-      })),
     ]);
 
+    const errors: string[] = [];
+
+    // Secret redaction FAILS CLOSED: if DB is not ready or query fails, abort ALL
+    // chat/memory uploads for this cycle so secret content can NEVER leak to cloud!
+    let secretCtx: SecretWalletRedactionContext | null = null;
+    try {
+      secretCtx = await getSecretContext();
+    } catch (secretErr: any) {
+      errors.push(
+        `AI cloud upload skipped (secret wallet redaction check failed closed): ${secretErr?.message || String(secretErr)}`,
+      );
+    }
+
     // Filter tombstones strictly to this account so foreign tombstones never touch uid's cloud
-    const memTombstones: LocalTombstoneMap = {};
-    for (const [id, entry] of Object.entries(memTombstonesAll)) {
-      if (entry?.ownerUid === uid) memTombstones[id] = entry;
-    }
-    const chatTombstones: LocalTombstoneMap = {};
-    for (const [id, entry] of Object.entries(chatTombstonesAll)) {
-      if (entry?.ownerUid === uid) chatTombstones[id] = entry;
-    }
+    const filterTombstonesForUid = (all: LocalTombstoneMap): LocalTombstoneMap => {
+      const scoped: LocalTombstoneMap = {};
+      for (const [id, entry] of Object.entries(all)) {
+        if (entry?.ownerUid === uid) scoped[id] = entry;
+      }
+      return scoped;
+    };
+    const memTombstones = filterTombstonesForUid(memTombstonesAll);
+    const chatTombstones = filterTombstonesForUid(chatTombstonesAll);
 
     // Unstamped legacy (owner === null) or foreign/guest local AI data NEVER uploads to uid!
     const localMemoriesEligible =
@@ -1157,7 +1760,6 @@ export async function syncAiStateWithCloud(options?: {
     const localSessionsEligible =
       localSessions.length === 0 || chatOwner === uid ? localSessions : [];
 
-    const errors: string[] = [];
     let remoteMemoriesRaw: Array<Record<string, any>> | null = null;
     let remoteSessionsRaw: Array<Record<string, any>> | null = null;
 
@@ -1180,18 +1782,33 @@ export async function syncAiStateWithCloud(options?: {
     let finalSessionsCount = localSessions.length;
 
     if (remoteMemoriesRaw !== null) {
+      // Re-read tombstones right before merge/write so a delete that happened concurrently
+      // while cloud download was in-flight is NEVER overwritten or resurrected!
+      const liveMemTombstones = filterTombstonesForUid(
+        await loadLocalTombstones(AI_MEMORY_TOMBSTONES_KEY),
+      );
+      const effectiveMemTombstones = { ...memTombstones, ...liveMemTombstones };
+
       const remoteMemories = remoteMemoriesRaw as CloudAiMemoryDoc[];
       const { merged, toUpload, toDeleteInCloud, staleTombstoneIds } = mergeAiMemories(
         localMemoriesEligible,
         remoteMemories,
-        memTombstones,
+        effectiveMemTombstones,
       );
 
       await assertAiSyncOwner(uid, authGen);
-      // If unstamped local memories existed without adoption, preserve them local-only
-      // alongside cloud memories? Better: keep local-only if cloud is empty and never upload them;
-      // only stamp owner=uid when eligible or adopting.
-      if (localMemories.length > 0 && memOwner !== uid && merged.length === 0) {
+      if (localMemories.length > 0 && !memOwner) {
+        if (merged.length === 0) {
+          // Cloud is empty: keep unstamped legacy memories local-only without stamping or uploading.
+          finalMemoriesCount = localMemories.length;
+        } else {
+          // Cloud is non-empty: preserve unstamped local memories in quarantine before loading uid's cloud!
+          await saveQuarantinedMemories(localMemories);
+          await replaceLocalAiMemories(merged, uid);
+          finalMemoriesCount = merged.length;
+          changed = true;
+        }
+      } else if (localMemories.length > 0 && memOwner !== uid && merged.length === 0) {
         finalMemoriesCount = localMemories.length;
       } else {
         await replaceLocalAiMemories(merged, uid);
@@ -1220,28 +1837,68 @@ export async function syncAiStateWithCloud(options?: {
         }
       }
 
-      const cloudSafeUploads = filterSecretMemoriesForCloud(toUpload, secretCtx);
-      for (const item of cloudSafeUploads) {
-        try {
-          await assertAiSyncOwner(uid, authGen);
-          await writeDoc(uid, AI_MEMORIES_COLLECTION, item.id, sanitizeMemoryForCloud(item));
-        } catch (err: any) {
-          errors.push(`AI memory upload failed (${item.id}): ${err?.message || String(err)}`);
-          if (/cancelled|blocked/i.test(String(err?.message || ""))) throw err;
+      // Only upload memories when secret redaction check succeeded (FAILS CLOSED!)
+      if (secretCtx !== null) {
+        const cloudSafeUploads = filterSecretMemoriesForCloud(toUpload, secretCtx);
+        for (const item of cloudSafeUploads) {
+          try {
+            // Re-check live tombstones right before upload so concurrent deletes win!
+            const currentTombs = filterTombstonesForUid(
+              await loadLocalTombstones(AI_MEMORY_TOMBSTONES_KEY),
+            );
+            const tomb = currentTombs[item.id];
+            const itemMs = toEpochMs(item.updatedAt || item.createdAt);
+            if (tomb && tomb.deletedAtMs >= itemMs) {
+              await assertAiSyncOwner(uid, authGen);
+              await writeDoc(uid, AI_MEMORIES_COLLECTION, item.id, {
+                id: item.id,
+                deleted: true,
+                updatedAt: new Date(tomb.deletedAtMs).toISOString(),
+                updatedAtMs: tomb.deletedAtMs,
+              });
+              await clearLocalTombstone(AI_MEMORY_TOMBSTONES_KEY, item.id);
+              continue;
+            }
+
+            await assertAiSyncOwner(uid, authGen);
+            await writeDoc(uid, AI_MEMORIES_COLLECTION, item.id, sanitizeMemoryForCloud(item));
+            await clearPendingAiUploadRetry("memory", item.id);
+          } catch (err: any) {
+            errors.push(`AI memory upload failed (${item.id}): ${err?.message || String(err)}`);
+            if (/cancelled|blocked/i.test(String(err?.message || ""))) throw err;
+          }
         }
       }
     }
 
     if (remoteSessionsRaw !== null) {
+      // Re-read tombstones right before merge/write so a delete that happened concurrently
+      // while cloud download was in-flight is NEVER overwritten or resurrected!
+      const liveChatTombstones = filterTombstonesForUid(
+        await loadLocalTombstones(AI_CHAT_TOMBSTONES_KEY),
+      );
+      const effectiveChatTombstones = { ...chatTombstones, ...liveChatTombstones };
+
       const remoteSessions = reassembleCloudSessions(remoteSessionsRaw);
       const { merged, toUpload, toDeleteInCloud, staleTombstoneIds } = mergeAiChatSessions(
         localSessionsEligible,
         remoteSessions,
-        chatTombstones,
+        effectiveChatTombstones,
       );
 
       await assertAiSyncOwner(uid, authGen);
-      if (localSessions.length > 0 && chatOwner !== uid && merged.length === 0) {
+      if (localSessions.length > 0 && !chatOwner) {
+        if (merged.length === 0) {
+          // Cloud is empty: keep unstamped legacy chats local-only without stamping or uploading.
+          finalSessionsCount = localSessions.length;
+        } else {
+          // Cloud is non-empty: preserve unstamped local chats in quarantine so they are NEVER silently lost!
+          await saveQuarantinedChats(localSessions);
+          await replaceLocalAiChatSessions(merged, uid);
+          finalSessionsCount = merged.length;
+          changed = true;
+        }
+      } else if (localSessions.length > 0 && chatOwner !== uid && merged.length === 0) {
         finalSessionsCount = localSessions.length;
       } else {
         await replaceLocalAiChatSessions(merged, uid);
@@ -1255,12 +1912,14 @@ export async function syncAiStateWithCloud(options?: {
 
       for (const del of toDeleteInCloud) {
         try {
-          await assertAiSyncOwner(uid, authGen);
-          await writeDoc(uid, AI_CHAT_SESSIONS_COLLECTION, del.id, {
-            id: del.id,
-            deleted: true,
-            updatedAt: new Date(del.deletedAtMs).toISOString(),
-            updatedAtMs: del.deletedAtMs,
+          await tombstoneSessionAndChunksInCloud({
+            uid,
+            authGen,
+            sessionId: del.id,
+            deletedAtMs: del.deletedAtMs,
+            remoteRows: remoteSessionsRaw,
+            knownChunkCount: effectiveChatTombstones[del.id]?.chunkCount ?? 0,
+            writeDoc,
           });
           await assertAiSyncOwner(uid, authGen);
           await clearLocalTombstone(AI_CHAT_TOMBSTONES_KEY, del.id);
@@ -1270,17 +1929,65 @@ export async function syncAiStateWithCloud(options?: {
         }
       }
 
-      for (const sess of toUpload) {
-        try {
-          const sanitized = sanitizeSessionForCloud(sess, secretCtx);
-          const docsToWrite = buildSessionCloudDocs(sanitized, maxDocBytes);
-          for (const entry of docsToWrite) {
-            await assertAiSyncOwner(uid, authGen);
-            await writeDoc(uid, AI_CHAT_SESSIONS_COLLECTION, entry.docId, entry.data);
+      // Only upload chats when secret redaction check succeeded (FAILS CLOSED!)
+      if (secretCtx !== null) {
+        for (const sess of toUpload) {
+          try {
+            // Re-check live tombstones right before upload so concurrent deletes win!
+            const currentTombs = filterTombstonesForUid(
+              await loadLocalTombstones(AI_CHAT_TOMBSTONES_KEY),
+            );
+            const tomb = currentTombs[sess.id];
+            const sessMs = toEpochMs(sess.updatedAt || sess.createdAt);
+            if (tomb && tomb.deletedAtMs >= sessMs) {
+              await tombstoneSessionAndChunksInCloud({
+                uid,
+                authGen,
+                sessionId: sess.id,
+                deletedAtMs: tomb.deletedAtMs,
+                remoteRows: remoteSessionsRaw,
+                writeDoc,
+              });
+              await clearLocalTombstone(AI_CHAT_TOMBSTONES_KEY, sess.id);
+              continue;
+            }
+
+            const sanitized = sanitizeSessionForCloud(sess, secretCtx);
+            const docsToWrite = buildSessionCloudDocs(sanitized, maxDocBytes);
+            const newChunkCount =
+              docsToWrite.length > 1 ? docsToWrite.length - 1 : 0;
+
+            for (const entry of docsToWrite) {
+              await assertAiSyncOwner(uid, authGen);
+              await writeDoc(uid, AI_CHAT_SESSIONS_COLLECTION, entry.docId, entry.data);
+            }
+
+            // Clean up any stale cloud chunks from a previously larger version of this session
+            const existingChunks = collectCloudChunkDocIdsForSession(
+              sess.id,
+              remoteSessionsRaw,
+            );
+            for (const ch of existingChunks) {
+              if (ch.chunkIndex >= newChunkCount) {
+                await assertAiSyncOwner(uid, authGen);
+                await writeDoc(uid, AI_CHAT_SESSIONS_COLLECTION, ch.docId, {
+                  id: ch.docId,
+                  isChunk: true,
+                  parentSessionId: sess.id,
+                  chunkIndex: ch.chunkIndex,
+                  messages: [],
+                  deleted: true,
+                  updatedAt: sanitized.updatedAt,
+                  updatedAtMs: sanitized.updatedAtMs,
+                });
+              }
+            }
+
+            await clearPendingAiUploadRetry("chat", sess.id);
+          } catch (err: any) {
+            errors.push(`AI chat upload failed (${sess.id}): ${err?.message || String(err)}`);
+            if (/cancelled|blocked/i.test(String(err?.message || ""))) throw err;
           }
-        } catch (err: any) {
-          errors.push(`AI chat upload failed (${sess.id}): ${err?.message || String(err)}`);
-          if (/cancelled|blocked/i.test(String(err?.message || ""))) throw err;
         }
       }
     }

@@ -48,6 +48,8 @@ class OfflineFirstSync {
   private retryTimeout: ReturnType<typeof setTimeout> | null = null;
   private periodicSyncInterval: ReturnType<typeof setInterval> | null = null;
   private isInitialized = false;
+  // Incremented on sign-out / account transition to cancel any in-flight restore or upload
+  private syncCancelEpoch = 0;
 
   // Mapping from database table names to Firestore collection names
   private readonly TABLE_TO_COLLECTION: Record<string, CollectionName> = {
@@ -95,7 +97,11 @@ class OfflineFirstSync {
   private async assertActiveSyncOwner(
     expectedUserId: string,
     capturedAuthGen: number,
+    capturedEpoch?: number,
   ): Promise<void> {
+    if (capturedEpoch !== undefined && this.syncCancelEpoch !== capturedEpoch) {
+      throw new Error("Sync cancelled: invalidated by account transition");
+    }
     if (authService.isAuthTransitionInProgress?.()) {
       throw new Error("Sync cancelled: authentication transition in progress");
     }
@@ -158,25 +164,76 @@ class OfflineFirstSync {
     const restored = await hasRestoredCloudData(userId);
 
     // Unstamped legacy DB (owner_uid IS NULL): never claim or upload its rows under
-    // whoever logs in next. If local financial data or unstamped outbox rows exist and
-    // this DB was not already restored for `userId`, wipe/quarantine before restoring.
+    // whoever logs in next. Check ALL uploaded collections (wallets, categories, settings,
+    // transactions, budgets, debts, debt_payments, sms_settings, sync_log) and FAIL CLOSED
+    // if DB is not ready or any query fails.
     if (!localOwnerUid && !restored) {
-      const [txRow, budRow, debtRow, outboxRow] = await Promise.all([
-        database.getFirstAsync<{ count: number }>(`SELECT COUNT(*) as count FROM transactions`).catch(() => null),
-        database.getFirstAsync<{ count: number }>(`SELECT COUNT(*) as count FROM budgets`).catch(() => null),
-        database.getFirstAsync<{ count: number }>(`SELECT COUNT(*) as count FROM debts`).catch(() => null),
-        database
-          .getFirstAsync<{ count: number }>(
-            `SELECT COUNT(*) as count FROM sync_log WHERE is_processed = 0 AND (owner_uid IS NULL OR owner_uid != ?)`,
-            [userId],
-          )
-          .catch(() => null),
-      ]);
-      const hasUnstampedData =
-        Number(txRow?.count || 0) > 0 ||
-        Number(budRow?.count || 0) > 0 ||
-        Number(debtRow?.count || 0) > 0 ||
-        Number(outboxRow?.count || 0) > 0;
+      if (typeof this.db.isReady === "function" && !this.db.isReady()) {
+        throw new Error(
+          "Local database is not ready for ownership check; refusing to stamp or sync.",
+        );
+      }
+
+      let hasUnstampedData = false;
+      if (typeof this.db.inspectUnstampedLocalData === "function") {
+        const inspection = await this.db.inspectUnstampedLocalData();
+        if (!inspection.ready) {
+          throw new Error(
+            `Ownership check failed closed (${inspection.error || "db_not_ready"}); refusing to stamp or sync.`,
+          );
+        }
+        hasUnstampedData = inspection.hasData;
+      } else {
+        try {
+          const [
+            txRow,
+            walletRow,
+            catRow,
+            budRow,
+            debtRow,
+            debtPayRow,
+            smsRow,
+            settingsRow,
+            outboxRow,
+          ] = await Promise.all([
+            database.getFirstAsync<{ count: number }>(`SELECT COUNT(*) as count FROM transactions`),
+            database.getFirstAsync<{ count: number }>(`SELECT COUNT(*) as count FROM wallets`),
+            database.getFirstAsync<{ count: number }>(`SELECT COUNT(*) as count FROM categories`),
+            database.getFirstAsync<{ count: number }>(`SELECT COUNT(*) as count FROM budgets`),
+            database.getFirstAsync<{ count: number }>(`SELECT COUNT(*) as count FROM debts`),
+            database.getFirstAsync<{ count: number }>(`SELECT COUNT(*) as count FROM debt_payments`),
+            database.getFirstAsync<{ count: number }>(`SELECT COUNT(*) as count FROM sms_settings`),
+            database.getFirstAsync<{ count: number }>(
+              `SELECT COUNT(*) as count FROM settings
+               WHERE id != 'default'
+                  OR billing_period_start_day != 1
+                  OR currency != 'USD'
+                  OR theme != 'dark'
+                  OR firebase_sync != 0
+                  OR COALESCE(sync_updated_at, 0) > 0
+                  OR sync_status = 'pending'`,
+            ),
+            database.getFirstAsync<{ count: number }>(
+              `SELECT COUNT(*) as count FROM sync_log WHERE is_processed = 0 AND (owner_uid IS NULL OR owner_uid != ?)`,
+              [userId],
+            ),
+          ]);
+          hasUnstampedData =
+            Number(txRow?.count || 0) > 0 ||
+            Number(walletRow?.count || 0) > 0 ||
+            Number(catRow?.count || 0) > 0 ||
+            Number(budRow?.count || 0) > 0 ||
+            Number(debtRow?.count || 0) > 0 ||
+            Number(debtPayRow?.count || 0) > 0 ||
+            Number(smsRow?.count || 0) > 0 ||
+            Number(settingsRow?.count || 0) > 0 ||
+            Number(outboxRow?.count || 0) > 0;
+        } catch (inspectErr: any) {
+          throw new Error(
+            `Ownership check failed closed (${inspectErr?.message || String(inspectErr)}); refusing to stamp or sync.`,
+          );
+        }
+      }
 
       if (hasUnstampedData) {
         await clearAllSyncMetadata();
@@ -392,7 +449,7 @@ class OfflineFirstSync {
    */
   private async processUnSyncedOperations(
     afterRestore = false,
-    expectedOwnerContext?: { userId: string; authGen: number },
+    expectedOwnerContext?: { userId: string; authGen: number; epoch?: number },
   ): Promise<void> {
     if (authService.isAuthTransitionInProgress?.()) {
       return;
@@ -406,7 +463,8 @@ class OfflineFirstSync {
     const userId = expectedOwnerContext?.userId ?? (await authService.requireUserIdAsync());
     const capturedAuthGen =
       expectedOwnerContext?.authGen ?? (authService.getAuthGeneration?.() ?? 0);
-    await this.assertActiveSyncOwner(userId, capturedAuthGen);
+    const capturedEpoch = expectedOwnerContext?.epoch ?? this.syncCancelEpoch;
+    await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
 
     if (!afterRestore) {
       if (this.fullSyncPromise) return;
@@ -435,8 +493,8 @@ class OfflineFirstSync {
       const result = (await database.getAllAsync(sql)) as SyncLogEntry[];
 
       for (const logEntry of result) {
-        await this.assertActiveSyncOwner(userId, capturedAuthGen);
-        await this.processSingleOperation(logEntry, userId, capturedAuthGen);
+        await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
+        await this.processSingleOperation(logEntry, userId, capturedAuthGen, capturedEpoch);
       }
 
       // If we hit the 50-row batch limit, continue processing remaining queued operations
@@ -445,15 +503,15 @@ class OfflineFirstSync {
           result.map((r) => r.log_id).filter((id): id is number => id !== undefined),
         );
         while (true) {
-          await this.assertActiveSyncOwner(userId, capturedAuthGen);
+          await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
           const nextBatch = ((await database.getAllAsync(sql)) as SyncLogEntry[]).filter(
             (entry) => entry.log_id === undefined || !attemptedLogIds.has(entry.log_id),
           );
           if (nextBatch.length === 0) break;
           for (const logEntry of nextBatch) {
-            await this.assertActiveSyncOwner(userId, capturedAuthGen);
+            await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
             if (logEntry.log_id !== undefined) attemptedLogIds.add(logEntry.log_id);
-            await this.processSingleOperation(logEntry, userId, capturedAuthGen);
+            await this.processSingleOperation(logEntry, userId, capturedAuthGen, capturedEpoch);
           }
           if (nextBatch.length < 50) break;
         }
@@ -474,6 +532,7 @@ class OfflineFirstSync {
     logEntry: SyncLogEntry,
     expectedUserId?: string,
     capturedAuthGen?: number,
+    capturedEpoch?: number,
   ): Promise<void> {
     try {
       // Never upload guest, unstamped (when expectedUserId is known and owner_uid is
@@ -496,7 +555,7 @@ class OfflineFirstSync {
       }
 
       if (expectedUserId && capturedAuthGen !== undefined) {
-        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen);
+        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
       }
 
       let data = JSON.parse(logEntry.payload);
@@ -523,7 +582,7 @@ class OfflineFirstSync {
 
       // Re-check active owner & generation right before the cloud write.
       if (expectedUserId && capturedAuthGen !== undefined) {
-        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen);
+        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
       }
 
       // Map operation names from database style to sync service style
@@ -633,6 +692,14 @@ class OfflineFirstSync {
        WHERE log_id = ?`,
       [errorMessage, logId],
     );
+  }
+
+  /**
+   * Cancel any in-flight restore/upload cycle and scheduled retry (called on sign-out / account transition)
+   */
+  public cancelActiveSync(): void {
+    this.syncCancelEpoch += 1;
+    this.cancelScheduledRetry();
   }
 
   /**
@@ -964,21 +1031,23 @@ class OfflineFirstSync {
         }
 
         const capturedAuthGen = authService.getAuthGeneration?.() ?? 0;
+        const capturedEpoch = this.syncCancelEpoch;
         const userId = await authService.requireUserIdAsync();
+        const ownerCtx = { userId, authGen: capturedAuthGen, epoch: capturedEpoch };
         await this.reconcileLocalOwnerForUser(userId);
-        await this.assertActiveSyncOwner(userId, capturedAuthGen);
+        await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
         // Clear owner flag + stale/future sync markers + verified flags before restore
         await clearAllSyncMetadata();
 
         // Restore must succeed before any queued writes can reach cloud.
-        const pullResult = await this.performComprehensiveCloudRestore();
+        const pullResult = await this.performComprehensiveCloudRestore(ownerCtx);
         if (pullResult.errors.length > 0) {
           throw new Error(`Cloud restore failed: ${pullResult.errors.join("; ")}`);
         }
-        await this.assertActiveSyncOwner(userId, capturedAuthGen);
+        await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
         await this.db.setLocalOwnerUid?.(userId);
         await markCloudDataRestored(userId);
-        await this.processUnSyncedOperations(true, { userId, authGen: capturedAuthGen });
+        await this.processUnSyncedOperations(true, ownerCtx);
 
         // Recalculate category entry counts after cloud restore
         try {
@@ -987,7 +1056,7 @@ class OfflineFirstSync {
           console.warn("Could not recalculate entry counts after restore:", recalcErr);
         }
 
-        await this.assertActiveSyncOwner(userId, capturedAuthGen);
+        await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
 
         // 5. Push local data to cloud (categories, settings, wallets, budgets, transactions, debts, debt_payments)
         let pushResult = {
@@ -997,17 +1066,14 @@ class OfflineFirstSync {
           errors: [] as string[],
         };
         try {
-          pushResult = await this.pushAllDataToCloud(forceFullPush, {
-            userId,
-            authGen: capturedAuthGen,
-          });
+          pushResult = await this.pushAllDataToCloud(forceFullPush, ownerCtx);
         } catch (pushErr: any) {
           console.warn("⚠️ Push to cloud encountered an issue:", pushErr);
           pushResult.errors.push(pushErr?.message || String(pushErr));
         }
 
         // 6. Sync AI memories & AI chat sessions bidirectionally so they survive clean installs
-        await this.assertActiveSyncOwner(userId, capturedAuthGen);
+        await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
         try {
           const { syncAiStateWithCloud } = require("../../features/analysis/services/aiCloudSyncService");
           const aiRes = await syncAiStateWithCloud({ expectedUserId: userId, authGen: capturedAuthGen });
@@ -1088,11 +1154,21 @@ class OfflineFirstSync {
    * Phase 3: Retry failed inserts (foreign key constraints)
    * Followed by debt balance reconciliation.
    */
-  private async executePhasedCloudRestore(): Promise<{
+  private async executePhasedCloudRestore(
+    expectedOwnerContext?: { userId: string; authGen: number; epoch?: number },
+  ): Promise<{
     itemsUpdated: number;
     itemsCreated: number;
     errors: string[];
   }> {
+    const ownerCtx = expectedOwnerContext ?? {
+      userId: await authService.requireUserIdAsync(),
+      authGen: authService.getAuthGeneration?.() ?? 0,
+      epoch: this.syncCancelEpoch,
+    };
+    const epoch = ownerCtx.epoch ?? this.syncCancelEpoch;
+    await this.assertActiveSyncOwner(ownerCtx.userId, ownerCtx.authGen, epoch);
+
     // Clear any existing failed inserts from previous attempts
     syncService.clearFailedInserts();
 
@@ -1111,12 +1187,14 @@ class OfflineFirstSync {
     ];
 
     for (const tableName of independentCollections) {
+      await this.assertActiveSyncOwner(ownerCtx.userId, ownerCtx.authGen, epoch);
       const collectionName = this.TABLE_TO_COLLECTION[tableName];
       if (collectionName) {
         try {
           const stats = await this.syncCollectionWithIdComparison(
             collectionName,
             tableName,
+            { userId: ownerCtx.userId, authGen: ownerCtx.authGen, epoch },
           );
           result.itemsUpdated += stats.updated;
           result.itemsCreated += stats.created;
@@ -1131,12 +1209,14 @@ class OfflineFirstSync {
     }
 
     for (const tableName of dependentCollections) {
+      await this.assertActiveSyncOwner(ownerCtx.userId, ownerCtx.authGen, epoch);
       const collectionName = this.TABLE_TO_COLLECTION[tableName];
       if (collectionName) {
         try {
           const stats = await this.syncCollectionWithIdComparison(
             collectionName,
             tableName,
+            { userId: ownerCtx.userId, authGen: ownerCtx.authGen, epoch },
           );
           result.itemsUpdated += stats.updated;
           result.itemsCreated += stats.created;
@@ -1150,11 +1230,17 @@ class OfflineFirstSync {
     }
 
     // Phase 3: Retry failed inserts (foreign key constraints)
-    const retryCount = await this.retryFailedInserts();
+    await this.assertActiveSyncOwner(ownerCtx.userId, ownerCtx.authGen, epoch);
+    const retryCount = await this.retryFailedInserts({
+      userId: ownerCtx.userId,
+      authGen: ownerCtx.authGen,
+      epoch,
+    });
     if (retryCount > 0) {
       result.itemsCreated += retryCount;
     }
 
+    await this.assertActiveSyncOwner(ownerCtx.userId, ownerCtx.authGen, epoch);
     try {
       const { DebtRepository } = require("../../features/debts/repositories/debtsRepository");
       await new DebtRepository().reconcileDebtBalances();
@@ -1203,7 +1289,9 @@ class OfflineFirstSync {
    * Comprehensive cloud data restore - pulls all cloud data and compares by ID to avoid duplicates
    * This is used by the "Restore Cloud Data" button to sync all data regardless of local data state
    */
-  async performComprehensiveCloudRestore(): Promise<{
+  async performComprehensiveCloudRestore(
+    expectedOwnerContext?: { userId: string; authGen: number; epoch?: number },
+  ): Promise<{
     itemsUpdated: number;
     itemsCreated: number;
     errors: string[];
@@ -1211,6 +1299,14 @@ class OfflineFirstSync {
     if (!(await authService.isCloudSyncAllowedAsync())) {
       return { itemsUpdated: 0, itemsCreated: 0, errors: [] };
     }
+
+    const ownerCtx = expectedOwnerContext ?? {
+      userId: await authService.requireUserIdAsync(),
+      authGen: authService.getAuthGeneration?.() ?? 0,
+      epoch: this.syncCancelEpoch,
+    };
+    const epoch = ownerCtx.epoch ?? this.syncCancelEpoch;
+    await this.assertActiveSyncOwner(ownerCtx.userId, ownerCtx.authGen, epoch);
 
     const notificationService = NotificationService.getInstance();
     let notificationId: string | null = null;
@@ -1228,7 +1324,11 @@ class OfflineFirstSync {
         throw new Error("No internet connection");
       }
 
-      const result = await this.executePhasedCloudRestore();
+      const result = await this.executePhasedCloudRestore({
+        userId: ownerCtx.userId,
+        authGen: ownerCtx.authGen,
+        epoch,
+      });
 
 
       // Dismiss sync notification
@@ -1250,11 +1350,14 @@ class OfflineFirstSync {
   }
 
   /**
-   * Sync a collection by comparing cloud data with local data by ID
+   * Sync a collection by comparing cloud data with local data by ID.
+   * Re-verifies active UID, auth generation, and cancel epoch before & after cloud fetch,
+   * before applying any local SQLite writes, and before every remote delete.
    */
   private async syncCollectionWithIdComparison(
     collectionName: CollectionName,
     tableName: string,
+    expectedOwnerContext?: { userId: string; authGen: number; epoch?: number },
   ): Promise<{ created: number; updated: number }> {
 
     const canSync = await authService.isCloudSyncAllowedAsync();
@@ -1262,12 +1365,22 @@ class OfflineFirstSync {
       return { created: 0, updated: 0 };
     }
 
+    const expectedUserId =
+      expectedOwnerContext?.userId ?? (await authService.requireUserIdAsync());
+    const capturedAuthGen =
+      expectedOwnerContext?.authGen ?? (authService.getAuthGeneration?.() ?? 0);
+    const capturedEpoch = expectedOwnerContext?.epoch ?? this.syncCancelEpoch;
+    await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
+
     const result = { created: 0, updated: 0 };
 
     try {
-      // Get all cloud documents
+      // Get all cloud documents (guarded by expectedUserId)
       const cloudDocuments =
-        await syncService.getAllDocumentsFromCollection(collectionName);
+        await syncService.getAllDocumentsFromCollection(collectionName, expectedUserId);
+
+      // Abort immediately if account switched or sync was cancelled while waiting on Firestore
+      await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
 
       if (cloudDocuments.length === 0) {
         return result;
@@ -1319,9 +1432,19 @@ class OfflineFirstSync {
               result.updated++;
             }
             remoteDeletes.push(async () => {
+              await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
               try {
-                await syncService.syncLocalChanges(collectionName, "delete", cloudDoc.id);
-              } catch {
+                await syncService.syncLocalChanges(
+                  collectionName,
+                  "delete",
+                  cloudDoc.id,
+                  undefined,
+                  expectedUserId,
+                );
+              } catch (delErr: any) {
+                if (/cancelled|blocked|changed|transition/i.test(String(delErr?.message || ""))) {
+                  throw delErr;
+                }
                 // Keep the tombstone in cloud so a later restore can retry.
               }
             });
@@ -1331,13 +1454,24 @@ class OfflineFirstSync {
           // If this item was hard-deleted locally and is waiting in sync_log, delete it from Firebase instead of re-inserting
           if (pendingDeleteIds.has(cloudDoc.id)) {
             remoteDeletes.push(async () => {
+              await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
               try {
-                await syncService.syncLocalChanges(collectionName, "delete", cloudDoc.id);
+                await syncService.syncLocalChanges(
+                  collectionName,
+                  "delete",
+                  cloudDoc.id,
+                  undefined,
+                  expectedUserId,
+                );
+                await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
                 await database.runAsync(
                   `UPDATE sync_log SET is_processed = 1 WHERE table_name = ? AND record_id = ? AND operation = 'delete'`,
                   [tableName, cloudDoc.id],
                 );
-              } catch (delErr) {
+              } catch (delErr: any) {
+                if (/cancelled|blocked|changed|transition/i.test(String(delErr?.message || ""))) {
+                  throw delErr;
+                }
                 console.warn(`Could not delete ${tableName}:${cloudDoc.id} from Firebase:`, delErr);
               }
             });
@@ -1363,14 +1497,21 @@ class OfflineFirstSync {
               (localDoc as any).deleted === true
             ) {
               remoteDeletes.push(async () => {
+                await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
                 try {
                   await syncService.syncLocalChanges(
                     collectionName,
                     "delete",
                     cloudDoc.id,
+                    undefined,
+                    expectedUserId,
                   );
+                  await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
                   await this.markRecordSynced(tableName, cloudDoc.id);
-                } catch (delErr) {
+                } catch (delErr: any) {
+                  if (/cancelled|blocked|changed|transition/i.test(String(delErr?.message || ""))) {
+                    throw delErr;
+                  }
                   console.warn(
                     `Could not delete ${tableName}:${cloudDoc.id} from Firebase:`,
                     delErr,
@@ -1421,11 +1562,22 @@ class OfflineFirstSync {
         }
       }
 
-      await applyRestoreBatches(database, localWrites);
+      // Final owner & cancel-epoch check immediately before mutating local SQLite or issuing remote deletes!
+      await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
+      const guardedWrites: RestoreWrite[] = localWrites.map((writeFn) => async (writer) => {
+        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
+        await writeFn(writer);
+      });
+      await applyRestoreBatches(database, guardedWrites);
+
+      await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
       if (tableName === "sms_settings") {
         await new SmsSettingsRepository().refreshCache();
       }
-      for (const removeRemote of remoteDeletes) await removeRemote();
+      for (const removeRemote of remoteDeletes) {
+        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
+        await removeRemote();
+      }
 
 
       if (tableName === "settings" && result.updated + result.created > 0) {
@@ -1566,7 +1718,7 @@ class OfflineFirstSync {
    */
   public async pushAllDataToCloud(
     forceAll: boolean = false,
-    expectedOwnerContext?: { userId: string; authGen: number },
+    expectedOwnerContext?: { userId: string; authGen: number; epoch?: number },
   ): Promise<{
     totalUploaded: number;
     totalSkipped: number;
@@ -1590,7 +1742,8 @@ class OfflineFirstSync {
       expectedOwnerContext?.userId ?? (await authService.requireUserIdAsync());
     const capturedAuthGen =
       expectedOwnerContext?.authGen ?? (authService.getAuthGeneration?.() ?? 0);
-    await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen);
+    const capturedEpoch = expectedOwnerContext?.epoch ?? this.syncCancelEpoch;
+    await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
 
     const notificationService = NotificationService.getInstance();
     let notificationId: string | null = null;
@@ -1651,7 +1804,7 @@ class OfflineFirstSync {
       ];
 
       for (const tableName of allCollections) {
-        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen);
+        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
         const collectionName = this.TABLE_TO_COLLECTION[tableName];
         if (collectionName) {
           try {
@@ -1659,7 +1812,7 @@ class OfflineFirstSync {
               collectionName,
               tableName,
               since,
-              { userId: expectedUserId, authGen: capturedAuthGen },
+              { userId: expectedUserId, authGen: capturedAuthGen, epoch: capturedEpoch },
             );
 
             result.collections[tableName] = stats;
@@ -1705,7 +1858,7 @@ class OfflineFirstSync {
     collectionName: CollectionName,
     tableName: string,
     since: number = 0,
-    expectedOwnerContext?: { userId: string; authGen: number },
+    expectedOwnerContext?: { userId: string; authGen: number; epoch?: number },
   ): Promise<{ uploaded: number; skipped: number; errors: number }> {
     await this.assertPendingWipeCleared();
     // Check if user is authenticated first
@@ -1718,7 +1871,8 @@ class OfflineFirstSync {
       expectedOwnerContext?.userId ?? (await authService.requireUserIdAsync());
     const capturedAuthGen =
       expectedOwnerContext?.authGen ?? (authService.getAuthGeneration?.() ?? 0);
-    await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen);
+    const capturedEpoch = expectedOwnerContext?.epoch ?? this.syncCancelEpoch;
+    await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
 
     // If SQLite tracks owner_uid and it does NOT match expectedUserId (including unstamped null
     // when this DB hasn't been stamped for expectedUserId), refuse to push any local rows!
@@ -1749,14 +1903,14 @@ class OfflineFirstSync {
 
       // Get all cloud documents for comparison
       const cloudDocuments =
-        await syncService.getAllDocumentsFromCollection(collectionName);
+        await syncService.getAllDocumentsFromCollection(collectionName, expectedUserId);
       const cloudById = new Map(cloudDocuments.map((doc) => [doc.id, doc]));
 
 
       // Process each local document
       for (const localDoc of localDocuments) {
         // Re-verify active UID & auth generation BEFORE EVERY single upload!
-        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen);
+        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
         try {
           // Handle locally deleted items: remove from cloud if still present
           if (
@@ -1892,13 +2046,20 @@ class OfflineFirstSync {
   /**
    * Retry failed inserts after all dependencies have been synced
    */
-  private async retryFailedInserts(): Promise<number> {
+  private async retryFailedInserts(
+    expectedOwnerContext?: { userId: string; authGen: number; epoch?: number },
+  ): Promise<number> {
     const failedInserts = syncService.getFailedInserts();
 
     if (failedInserts.length === 0) {
       return 0;
     }
 
+    const expectedUserId =
+      expectedOwnerContext?.userId ?? (await authService.requireUserIdAsync());
+    const capturedAuthGen =
+      expectedOwnerContext?.authGen ?? (authService.getAuthGeneration?.() ?? 0);
+    const capturedEpoch = expectedOwnerContext?.epoch ?? this.syncCancelEpoch;
 
     let successCount = 0;
     const stillFailed: Array<{
@@ -1907,6 +2068,7 @@ class OfflineFirstSync {
     }> = [];
 
     for (const { collectionName, doc } of failedInserts) {
+      await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
       try {
         const tableName = this.getTableNameFromCollection(collectionName);
         if (tableName) {

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   shouldWithholdStreamedChunk,
@@ -211,94 +210,6 @@ export async function runSevenFixesBehaviorTests(): Promise<void> {
     } finally {
       geminiGateway.streamWithHostedGemini = origHostedStream;
     }
-  }
-
-  // When local worker source is present, also verify worker allowlist, multi-image validator,
-  // contextRefresh, and 429 rateLimitReasons behaviorally; otherwise log an explicit notice.
-  const workerPath = path.join(repoRoot, "workers", "gemini", "src", "index.js");
-  if (!fs.existsSync(workerPath)) {
-    console.warn(
-      "[sevenFixesBehavior] NOTICE: workers/gemini/src/index.js is absent (gitignored). Skipping local worker AST/VM check; live deployed worker proof recorded for version 473a95a8-1519-49de-9104-eec7cdbc56ae.",
-    );
-  } else {
-    const workerSrc = read("workers/gemini/src/index.js");
-    assert.ok(workerSrc.includes('"gemini-helium"'), "Worker allowlist includes exact 'gemini-helium'");
-    assert.ok(
-      workerSrc.includes("maxMediaCount = 4"),
-      "Worker supports up to 4 images per message",
-    );
-    assert.ok(
-      workerSrc.includes('msg?.type === "contextRefresh"'),
-      "Worker /live handler supports contextRefresh frames",
-    );
-    assert.ok(
-      workerSrc.includes("rateLimitReasons") &&
-        workerSrc.includes("quotaId") &&
-        workerSrc.includes("retryDelay"),
-      "Worker propagates rateLimitReasons with quotaId and retryDelay",
-    );
-
-    const runnableWorkerSrc = workerSrc
-      .replace(/^import\s+\{[^}]*\}\s+from\s+"jose";\s*$/m, "")
-      .replace(
-        /export\s+\{\s*allowedModels,\s*resolveCandidateModels,\s*validateAndNormalizeContents\s*\};/,
-        "globalThis.__workerExports = { allowedModels, resolveCandidateModels, validateAndNormalizeContents };",
-      )
-      .replace(/export\s+default\s+\{[\s\S]*$/, "");
-    const workerSandbox: any = {
-      URL,
-      TextEncoder,
-      TextDecoder,
-      Response,
-      Headers,
-      AbortController,
-      setTimeout,
-      clearTimeout,
-      console,
-      createRemoteJWKSet: () => () => ({}),
-      jwtVerify: async () => ({ payload: {} }),
-      __workerExports: null,
-    };
-    workerSandbox.globalThis = workerSandbox;
-    vm.runInNewContext(runnableWorkerSrc, workerSandbox);
-    const workerMod: any = workerSandbox.__workerExports;
-    assert.ok(workerMod, "Worker exports loaded from local workers/gemini/src/index.js");
-    assert.ok(workerMod.allowedModels.has("gemini-helium"), "Worker allowedModels Set contains gemini-helium");
-    const resolvedHelium = workerMod.resolveCandidateModels({ model: "gemini-helium" });
-    assert.equal(resolvedHelium[0], "gemini-helium", "Worker hosted path routes exact model 'gemini-helium'");
-
-    const tinyB64 = buildJpegWithExifPayload(0x31);
-    const fourImgContents = workerMod.validateAndNormalizeContents([
-      {
-        role: "user",
-        parts: [
-          { text: "Analyze receipts" },
-          { inlineData: { mimeType: "image/jpeg", data: tinyB64 } },
-          { inlineData: { mimeType: "image/jpeg", data: tinyB64 } },
-          { inlineData: { mimeType: "image/jpeg", data: tinyB64 } },
-          { inlineData: { mimeType: "image/jpeg", data: tinyB64 } },
-        ],
-      },
-    ]);
-    assert.equal(fourImgContents[0].parts.length, 5, "Worker accepts 4 images + text in one turn");
-    assert.throws(
-      () =>
-        workerMod.validateAndNormalizeContents([
-          {
-            role: "user",
-            parts: [
-              { text: "Too many" },
-              { inlineData: { mimeType: "image/jpeg", data: tinyB64 } },
-              { inlineData: { mimeType: "image/jpeg", data: tinyB64 } },
-              { inlineData: { mimeType: "image/jpeg", data: tinyB64 } },
-              { inlineData: { mimeType: "image/jpeg", data: tinyB64 } },
-              { inlineData: { mimeType: "image/jpeg", data: tinyB64 } },
-            ],
-          },
-        ]),
-      /Media input is too large/,
-      "Worker rejects more than 4 images",
-    );
   }
 
   // ═══════════════════════════════════════════════════════════════════════

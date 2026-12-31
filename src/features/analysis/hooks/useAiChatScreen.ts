@@ -92,7 +92,11 @@ import {
   type AiMemoryItem,
 } from "../services/aiMemoryService";
 import {
+  adoptLocalAiDataForUser,
+  hasPendingUnstampedAiAdoption,
+  retryPendingAiUploads,
   subscribeAiCloudSync,
+  subscribeAiCloudSyncError,
   syncAiStateWithCloud,
 } from "../services/aiCloudSyncService";
 import { db } from "../../../infrastructure/database/repositories";
@@ -309,6 +313,16 @@ export function useAiChatScreen() {
   const debtPayments = useSelector(selectDebtPaymentsArray);
   const settingsData = useSelector((state: RootState) => state.settings?.data);
   const authDisplayName = useSelector((state: RootState) => state.auth?.user?.displayName);
+  const authUserUid = useSelector((state: RootState) => state.auth?.user?.uid);
+  const adoptionPromptedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return subscribeAiCloudSyncError((msg) => {
+      if (isMountedRef.current) {
+        showError(msg);
+      }
+    });
+  }, [showError]);
 
   useEffect(() => {
     let active = true;
@@ -562,6 +576,10 @@ export function useAiChatScreen() {
               if (synced.errors.length > 0) {
                 showError(`AI cloud sync incomplete: ${synced.errors[0]}`);
               }
+              const retryRes = await retryPendingAiUploads().catch(() => null);
+              if (active && retryRes && retryRes.failed > 0 && retryRes.errors[0]) {
+                showError(`AI upload retry failed: ${retryRes.errors[0]}`);
+              }
               const [freshSessions, freshMemories] = await Promise.all([
                 getAiChatSessions().catch(() => []),
                 getAiMemories().catch(() => []),
@@ -607,6 +625,81 @@ export function useAiChatScreen() {
       stopAiSpeech().catch(() => {});
     };
   }, []);
+
+  // Explicit adoption prompt for unstamped legacy local AI chats/memories.
+  // Never implicitly uploads pre-login/unstamped local AI data without user confirmation.
+  useEffect(() => {
+    if (!historyLoaded || !canUseAi || isGuest || !authUserUid || authUserUid === "guest") {
+      return;
+    }
+    if (adoptionPromptedRef.current === authUserUid) return;
+
+    let active = true;
+    hasPendingUnstampedAiAdoption(authUserUid)
+      .then((pending) => {
+        if (!active || !pending.hasPending) return;
+        adoptionPromptedRef.current = authUserUid;
+        const parts: string[] = [];
+        if (pending.chatCount > 0) {
+          parts.push(
+            `${pending.chatCount} local conversation${pending.chatCount === 1 ? "" : "s"}`,
+          );
+        }
+        if (pending.memoryCount > 0) {
+          parts.push(
+            `${pending.memoryCount} local memory item${pending.memoryCount === 1 ? "" : "s"}`,
+          );
+        }
+        AlertService.alert(
+          "Keep local AI data?",
+          `You have ${parts.join(" and ")} saved on this device without an account owner. Keep this data under your account and sync it, or keep it local-only?`,
+          [
+            {
+              text: "Keep local-only",
+              style: "cancel",
+            },
+            {
+              text: "Keep and sync",
+              onPress: () => {
+                adoptLocalAiDataForUser(authUserUid)
+                  .then(async (res) => {
+                    if (!isMountedRef.current) return;
+                    const [freshSessions, freshMemories] = await Promise.all([
+                      getAiChatSessions().catch(() => []),
+                      getAiMemories().catch(() => []),
+                    ]);
+                    if (!isMountedRef.current) return;
+                    setSessions(freshSessions);
+                    setMemories(freshMemories);
+                    if (
+                      activeSessionRef.current.messages.length === 0 &&
+                      freshSessions.length > 0
+                    ) {
+                      activeSessionRef.current = freshSessions[0];
+                      setActiveSession(freshSessions[0]);
+                    }
+                    if (res && res.errors.length > 0) {
+                      showError(`AI adoption sync incomplete: ${res.errors[0]}`);
+                    } else {
+                      showSuccess("Local AI data adopted into your account.");
+                    }
+                  })
+                  .catch((err: any) => {
+                    if (isMountedRef.current) {
+                      showError(`Could not adopt local AI data: ${err?.message || "Sync failed"}`);
+                    }
+                  });
+              },
+            },
+          ],
+        );
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [historyLoaded, canUseAi, isGuest, authUserUid, showError, showSuccess]);
 
   // Poll native MediaPlayer position smoothly while playing a saved voice recording
   useEffect(() => {

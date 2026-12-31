@@ -59,12 +59,11 @@ export class AuthService {
     "@financy_ai_analysis_prefs_v1",
     "@financy_ai_chat_sessions_v2",
     "@financy_ai_chat_sessions_owner_v1",
-    "@financy_ai_chat_tombstones_v1",
     "@financy_ai_chat_history_v1",
     "@financy_ai_chat_model_pref_v1",
     "@financy_ai_memories_v1",
     "@financy_ai_memories_owner_v1",
-    "@financy_ai_memory_tombstones_v1",
+    "@financy_ai_pending_upload_retry_v1",
     "@financy_ai_voice_reply_v1",
     "@financy_ai_voice_name_v1",
     "@financy_ai_voice_reply_cache_v1",
@@ -264,12 +263,13 @@ export class AuthService {
     return true;
   }
 
-  // Stop polling/queues that belong to the outgoing user
+  // Stop polling/queues AND cancel any in-flight restore/upload belonging to the outgoing user
   private async stopBackgroundSync(): Promise<void> {
     try {
       const { syncService } = require("../../../infrastructure/sync/syncService");
       syncService.resetState();
       const { offlineFirstSync } = require("../../../infrastructure/sync/OfflineFirstSync");
+      offlineFirstSync.cancelActiveSync?.();
       offlineFirstSync.cancelScheduledRetry();
     } catch (e) {
       console.warn("Failed to stop background sync:", e);
@@ -302,31 +302,20 @@ export class AuthService {
   private savingUserId: string | null = null;
 
   /**
-   * Detects whether an unstamped local SQLite DB already contains financial rows
-   * or queued outbox writes (e.g. pre-update guest/legacy DB or failed owner stamp).
-   * Such data MUST NEVER be silently claimed by or uploaded under whoever logs in next.
+   * Fail-closed check for unstamped local SQLite data across ALL uploaded collections.
+   * If DB is not ready or any query errors, returns `{ ready: false, hasData: true }`
+   * so `saveSession` NEVER stamps `owner_uid` over unchecked legacy/guest data.
    */
-  private async hasUnstampedLocalData(dbManager: DatabaseManager): Promise<boolean> {
-    if (!dbManager.isReady()) return false;
-    try {
-      const database = dbManager.getDatabase();
-      const [txRow, budRow, debtRow, logRow] = await Promise.all([
-        database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM transactions").catch(() => null),
-        database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM budgets").catch(() => null),
-        database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM debts").catch(() => null),
-        database
-          .getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM sync_log WHERE is_processed = 0")
-          .catch(() => null),
-      ]);
-      return (
-        Number(txRow?.count || 0) > 0 ||
-        Number(budRow?.count || 0) > 0 ||
-        Number(debtRow?.count || 0) > 0 ||
-        Number(logRow?.count || 0) > 0
-      );
-    } catch {
-      return false;
+  private async inspectUnstampedLocalDataFailClosed(
+    dbManager: DatabaseManager,
+  ): Promise<{ ready: boolean; hasData: boolean; error?: string }> {
+    if (!dbManager.isReady()) {
+      return { ready: false, hasData: true, error: "database_not_ready" };
     }
+    if (typeof dbManager.inspectUnstampedLocalData === "function") {
+      return await dbManager.inspectUnstampedLocalData();
+    }
+    return { ready: false, hasData: true, error: "inspect_unavailable" };
   }
 
   private async saveSession(user: User): Promise<void> {
@@ -341,7 +330,8 @@ export class AuthService {
         const nextOwnerUid = isGuestUser ? "guest" : user.uid;
         const lastUserId = await AsyncStorage.getItem(AuthService.LAST_USER_KEY);
         const dbManager = DatabaseManager.getInstance();
-        const existingLocalOwnerUid = dbManager.isReady()
+        const dbReadyBeforeCheck = dbManager.isReady();
+        const existingLocalOwnerUid = dbReadyBeforeCheck
           ? await dbManager.getLocalOwnerUid()
           : null;
 
@@ -349,15 +339,28 @@ export class AuthService {
           (Boolean(lastUserId) && lastUserId !== nextOwnerUid) ||
           (Boolean(existingLocalOwnerUid) && existingLocalOwnerUid !== nextOwnerUid);
 
-        const unstampedLegacyWithData =
-          !switchingUsers &&
-          !isGuestUser &&
-          !existingLocalOwnerUid &&
-          lastUserId !== nextOwnerUid &&
-          (await this.hasUnstampedLocalData(dbManager));
+        let allowStampOwner = true;
+        let unstampedLegacyWithData = false;
+
+        if (!switchingUsers && !isGuestUser && !existingLocalOwnerUid) {
+          const check = await this.inspectUnstampedLocalDataFailClosed(dbManager);
+          if (!check.ready) {
+            // FAIL CLOSED: DB not ready or query failed — NEVER stamp owner_uid!
+            // Sync will also fail closed until DB is ready and reconciled.
+            allowStampOwner = false;
+          } else if (check.hasData) {
+            if (lastUserId !== nextOwnerUid) {
+              unstampedLegacyWithData = true;
+            } else {
+              // Unstamped DB with data even when LAST_USER_KEY matches: do not
+              // blindly stamp until sync/restore verifies ownership.
+              allowStampOwner = false;
+            }
+          }
+        }
 
         // Always wipe local DB & user-scoped caches when switching accounts (including guest -> real)
-        // OR when an unstamped legacy DB has unclaimed local data (never silently claim/upload it).
+        // OR when an unstamped legacy DB has unclaimed local data across ANY collection.
         if (switchingUsers || unstampedLegacyWithData) {
           const reason = switchingUsers
             ? `account_switch:${lastUserId || existingLocalOwnerUid || "unknown"}->${nextOwnerUid}`
@@ -368,12 +371,13 @@ export class AuthService {
           await this.completePendingAuthWipeIfNeeded();
         }
 
-        // Stamp SQLite owner_uid immediately so sync & startup always know which account owns the DB.
-        try {
-          await dbManager.ensureInitialized();
-          await dbManager.setLocalOwnerUid(nextOwnerUid);
-        } catch (stampErr) {
-          console.warn("Could not stamp local DB owner_uid:", stampErr);
+        // Stamp SQLite owner_uid ONLY when DB inspection succeeded (fail closed when DB was not ready).
+        if (allowStampOwner && dbManager.isReady()) {
+          try {
+            await dbManager.setLocalOwnerUid(nextOwnerUid);
+          } catch (stampErr) {
+            console.warn("Could not stamp local DB owner_uid:", stampErr);
+          }
         }
 
         const now = Date.now();

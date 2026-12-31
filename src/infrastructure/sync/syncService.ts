@@ -1668,15 +1668,24 @@ export class SyncService {
   }
 
   /**
-   * Get all documents from a specific collection - used for initial cloud pull
+   * Get all documents from a specific collection - used for initial cloud pull.
+   * Re-checks active user and auth transition before and after the server read
+   * so an in-flight restore for Account A can never return data after switching to B.
    */
   public async getAllDocumentsFromCollection(
     collectionName: CollectionName,
+    expectedUserId?: string,
   ): Promise<any[]> {
     try {
+      if (authService.isAuthTransitionInProgress?.()) {
+        throw new Error("Restore cancelled: authentication transition in progress");
+      }
       const user = await authService.getCurrentAuthenticatedUser();
       if (!user) {
         throw new Error("User must be authenticated to fetch cloud data");
+      }
+      if (expectedUserId && user.uid !== expectedUserId) {
+        throw new Error("Restore cancelled: active account changed");
       }
 
       const collectionRef = collection(
@@ -1691,6 +1700,16 @@ export class SyncService {
       // silently excludes legacy documents without that field, and a cached
       // empty result must never be mistaken for a new account.
       const snapshot = await getDocsFromServer(collectionRef);
+
+      if (authService.isAuthTransitionInProgress?.()) {
+        throw new Error("Restore cancelled: authentication transition in progress");
+      }
+      if (expectedUserId) {
+        const postUser = await authService.getCurrentAuthenticatedUser();
+        if (!postUser || postUser.uid !== expectedUserId) {
+          throw new Error("Restore cancelled: active account changed during fetch");
+        }
+      }
 
       const documents: any[] = [];
       snapshot.forEach((doc) => {

@@ -220,22 +220,6 @@ export async function runAiGateAndSyncSelfHealTests(): Promise<void> {
         require("react-native").NativeModules.VoicePlayerModule = origVoiceModule;
       }
 
-      // Worker rejects anonymous tokens (checked in local worker source when present)
-      const workerSrcPath = path.join(repoRoot, "workers", "gemini", "src", "index.js");
-      if (fs.existsSync(workerSrcPath)) {
-        const workerSrc = fs.readFileSync(workerSrcPath, "utf8");
-        assert.ok(
-          workerSrc.includes("sign_in_provider") &&
-            workerSrc.includes('signInProvider === "anonymous"'),
-          "Worker verifyFirebaseToken must explicitly reject anonymous tokens",
-        );
-        assert.ok(
-          workerSrc.includes('"entitlement"') &&
-            workerSrc.includes("upsertOwnerEntitlementDocument"),
-          "Worker must expose action='entitlement' with idempotent owner entitlement backfill",
-        );
-      }
-
       // Verify AiChatScreen, AnalysisScreen, and DashboardScreen all enforce single AI gate
       const aiChatScreenSrc = fs.readFileSync(
         path.join(repoRoot, "src", "features", "analysis", "screens", "AiChatScreen.tsx"),

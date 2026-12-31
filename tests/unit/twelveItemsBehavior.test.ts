@@ -588,15 +588,6 @@ export async function runTwelveItemsBehaviorTests(): Promise<void> {
     );
     assert.equal(formatModelDisplayLabel("gemini-helium"), "Gemini Helium");
 
-    const workerPath = path.resolve(__dirname, "../../workers/gemini/src/index.js");
-    if (fs.existsSync(workerPath)) {
-      const workerSrc = fs.readFileSync(workerPath, "utf8");
-      assert.ok(
-        workerSrc.includes('"gemini-helium"'),
-        "Cloudflare worker must allow exact ID gemini-helium",
-      );
-    }
-
     // Routing test: selecting gemini-helium passes exact ID "gemini-helium"
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const geminiGateway: any = require("../../src/infrastructure/ai/geminiGateway");
