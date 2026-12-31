@@ -559,6 +559,9 @@ export function useAiChatScreen() {
           syncAiStateWithCloud()
             .then(async (synced) => {
               if (!active || !synced) return;
+              if (synced.errors.length > 0) {
+                showError(`AI cloud sync incomplete: ${synced.errors[0]}`);
+              }
               const [freshSessions, freshMemories] = await Promise.all([
                 getAiChatSessions().catch(() => []),
                 getAiMemories().catch(() => []),
@@ -575,7 +578,11 @@ export function useAiChatScreen() {
                 setActiveSession(freshSessions[0]);
               }
             })
-            .catch(() => {});
+            .catch((err) => {
+              if (active && err?.message && !/cancelled/i.test(String(err.message))) {
+                showError(`AI cloud sync failed: ${err.message}`);
+              }
+            });
 
           // Weekly silent background check for new Gemini voices
           syncVoiceCatalogIfStale()

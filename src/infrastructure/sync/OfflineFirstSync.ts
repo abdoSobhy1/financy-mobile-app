@@ -75,6 +75,43 @@ class OfflineFirstSync {
     return "guest";
   }
 
+  private async assertPendingWipeCleared(): Promise<void> {
+    if (await authService.hasPendingAuthWipe?.()) {
+      try {
+        await authService.completePendingAuthWipeIfNeeded?.();
+      } catch (err: any) {
+        throw new Error(
+          `Local sign-out wipe failed and must finish before cloud sync can run: ${err?.message || "storage error"}`,
+        );
+      }
+      if (await authService.hasPendingAuthWipe?.()) {
+        throw new Error(
+          "Pending local wipe is still incomplete; cloud sync is blocked until cleanup succeeds.",
+        );
+      }
+    }
+  }
+
+  private async assertActiveSyncOwner(
+    expectedUserId: string,
+    capturedAuthGen: number,
+  ): Promise<void> {
+    if (authService.isAuthTransitionInProgress?.()) {
+      throw new Error("Sync cancelled: authentication transition in progress");
+    }
+    if (await authService.hasPendingAuthWipe?.()) {
+      throw new Error("Sync blocked: pending local wipe must complete first");
+    }
+    const currentGen = authService.getAuthGeneration?.() ?? 0;
+    if (currentGen !== capturedAuthGen) {
+      throw new Error("Sync cancelled: account session changed mid-sync");
+    }
+    const actualUserId = await authService.requireUserIdAsync();
+    if (actualUserId !== expectedUserId) {
+      throw new Error("Sync cancelled: active user changed mid-sync");
+    }
+  }
+
   /**
    * Reconciles local SQLite ownership (`app_meta.owner_uid`), `sync_log` outbox rows,
    * and sync metadata markers against `userId`.
@@ -82,11 +119,15 @@ class OfflineFirstSync {
    *   markers exist, invalidates owner flag + all sync markers + last-sync + verified flags,
    *   drops foreign/guest outbox rows (and resets DB on foreign owner), and forces a full
    *   cloud restore before any upload can run.
+   * - If `owner_uid` is NULL (unstamped legacy DB or failed stamp) and local DB has
+   *   unclaimed rows or outbox entries (and has NOT already been restored for `userId`),
+   *   quarantines/wipes unstamped data so guest/legacy rows NEVER upload under whoever logs in.
    */
   public async reconcileLocalOwnerForUser(userId: string): Promise<{
     needsFullRestore: boolean;
     ownerMismatch: boolean;
     clearedFutureMarkers: boolean;
+    quarantinedUnstamped: boolean;
   }> {
     await this.db.ensureInitialized();
     const database = this.db.getDatabase();
@@ -100,7 +141,7 @@ class OfflineFirstSync {
         await this.db.resetDatabase();
       } else {
         await database
-          .runAsync(`DELETE FROM sync_log WHERE owner_uid IS NOT NULL AND owner_uid != ?`, [
+          .runAsync(`DELETE FROM sync_log WHERE owner_uid IS NULL OR owner_uid != ?`, [
             userId,
           ])
           .catch(() => {});
@@ -110,22 +151,63 @@ class OfflineFirstSync {
         needsFullRestore: true,
         ownerMismatch: true,
         clearedFutureMarkers: futureMarkers,
+        quarantinedUnstamped: false,
       };
     }
 
-    // Even if app_meta.owner_uid was not stamped yet (e.g. upgraded DB), never allow
-    // guest or foreign sync_log rows to upload to this userId. Check first so clean
-    // accounts incur zero SQLite writes during restore.
+    const restored = await hasRestoredCloudData(userId);
+
+    // Unstamped legacy DB (owner_uid IS NULL): never claim or upload its rows under
+    // whoever logs in next. If local financial data or unstamped outbox rows exist and
+    // this DB was not already restored for `userId`, wipe/quarantine before restoring.
+    if (!localOwnerUid && !restored) {
+      const [txRow, budRow, debtRow, outboxRow] = await Promise.all([
+        database.getFirstAsync<{ count: number }>(`SELECT COUNT(*) as count FROM transactions`).catch(() => null),
+        database.getFirstAsync<{ count: number }>(`SELECT COUNT(*) as count FROM budgets`).catch(() => null),
+        database.getFirstAsync<{ count: number }>(`SELECT COUNT(*) as count FROM debts`).catch(() => null),
+        database
+          .getFirstAsync<{ count: number }>(
+            `SELECT COUNT(*) as count FROM sync_log WHERE is_processed = 0 AND (owner_uid IS NULL OR owner_uid != ?)`,
+            [userId],
+          )
+          .catch(() => null),
+      ]);
+      const hasUnstampedData =
+        Number(txRow?.count || 0) > 0 ||
+        Number(budRow?.count || 0) > 0 ||
+        Number(debtRow?.count || 0) > 0 ||
+        Number(outboxRow?.count || 0) > 0;
+
+      if (hasUnstampedData) {
+        await clearAllSyncMetadata();
+        if (typeof this.db.resetDatabase === "function") {
+          await this.db.resetDatabase();
+        } else {
+          await database
+            .runAsync(`DELETE FROM sync_log WHERE owner_uid IS NULL OR owner_uid != ?`, [userId])
+            .catch(() => {});
+        }
+        return {
+          needsFullRestore: true,
+          ownerMismatch: false,
+          clearedFutureMarkers: futureMarkers,
+          quarantinedUnstamped: true,
+        };
+      }
+    }
+
+    // Even if app_meta.owner_uid matches, never allow guest, unstamped, or foreign
+    // sync_log rows to upload to this userId. Check first so clean accounts incur zero SQLite writes.
     const foreignRow = await database
       .getFirstAsync<{ count: number }>(
-        `SELECT COUNT(*) as count FROM sync_log WHERE owner_uid IS NOT NULL AND owner_uid != ?`,
+        `SELECT COUNT(*) as count FROM sync_log WHERE owner_uid IS NULL OR owner_uid != ?`,
         [userId],
       )
       .catch(() => null);
     if (foreignRow && Number(foreignRow.count) > 0) {
       await database
         .runAsync(
-          `DELETE FROM sync_log WHERE owner_uid IS NOT NULL AND owner_uid != ?`,
+          `DELETE FROM sync_log WHERE owner_uid IS NULL OR owner_uid != ?`,
           [userId],
         )
         .catch(() => {});
@@ -137,14 +219,15 @@ class OfflineFirstSync {
         needsFullRestore: true,
         ownerMismatch: false,
         clearedFutureMarkers: true,
+        quarantinedUnstamped: false,
       };
     }
 
-    const restored = await hasRestoredCloudData(userId);
     return {
       needsFullRestore: !restored,
       ownerMismatch: false,
       clearedFutureMarkers: false,
+      quarantinedUnstamped: false,
     };
   }
 
@@ -307,16 +390,24 @@ class OfflineFirstSync {
   /**
    * Process all unsynced operations from the log
    */
-  private async processUnSyncedOperations(afterRestore = false): Promise<void> {
+  private async processUnSyncedOperations(
+    afterRestore = false,
+    expectedOwnerContext?: { userId: string; authGen: number },
+  ): Promise<void> {
     if (authService.isAuthTransitionInProgress?.()) {
       return;
     }
+    await this.assertPendingWipeCleared();
     const mismatchErr = await authService.getCloudSyncMismatchError?.();
     if (mismatchErr) {
       throw new Error(mismatchErr);
     }
 
-    const userId = await authService.requireUserIdAsync();
+    const userId = expectedOwnerContext?.userId ?? (await authService.requireUserIdAsync());
+    const capturedAuthGen =
+      expectedOwnerContext?.authGen ?? (authService.getAuthGeneration?.() ?? 0);
+    await this.assertActiveSyncOwner(userId, capturedAuthGen);
+
     if (!afterRestore) {
       if (this.fullSyncPromise) return;
       const reconciliation = await this.reconcileLocalOwnerForUser(userId);
@@ -344,7 +435,8 @@ class OfflineFirstSync {
       const result = (await database.getAllAsync(sql)) as SyncLogEntry[];
 
       for (const logEntry of result) {
-        await this.processSingleOperation(logEntry, userId);
+        await this.assertActiveSyncOwner(userId, capturedAuthGen);
+        await this.processSingleOperation(logEntry, userId, capturedAuthGen);
       }
 
       // If we hit the 50-row batch limit, continue processing remaining queued operations
@@ -353,13 +445,15 @@ class OfflineFirstSync {
           result.map((r) => r.log_id).filter((id): id is number => id !== undefined),
         );
         while (true) {
+          await this.assertActiveSyncOwner(userId, capturedAuthGen);
           const nextBatch = ((await database.getAllAsync(sql)) as SyncLogEntry[]).filter(
             (entry) => entry.log_id === undefined || !attemptedLogIds.has(entry.log_id),
           );
           if (nextBatch.length === 0) break;
           for (const logEntry of nextBatch) {
+            await this.assertActiveSyncOwner(userId, capturedAuthGen);
             if (logEntry.log_id !== undefined) attemptedLogIds.add(logEntry.log_id);
-            await this.processSingleOperation(logEntry, userId);
+            await this.processSingleOperation(logEntry, userId, capturedAuthGen);
           }
           if (nextBatch.length < 50) break;
         }
@@ -379,21 +473,30 @@ class OfflineFirstSync {
   private async processSingleOperation(
     logEntry: SyncLogEntry,
     expectedUserId?: string,
+    capturedAuthGen?: number,
   ): Promise<void> {
     try {
-      // Never upload guest or foreign-account outbox rows to a different UID.
+      // Never upload guest, unstamped (when expectedUserId is known and owner_uid is
+      // explicitly null/empty on a DB with owner tracking), or foreign-account outbox rows.
       if (
-        logEntry.owner_uid &&
-        (logEntry.owner_uid === "guest" ||
-          (expectedUserId && logEntry.owner_uid !== expectedUserId))
+        logEntry.owner_uid === "guest" ||
+        (expectedUserId &&
+          (logEntry.owner_uid === null ||
+            logEntry.owner_uid === "" ||
+            (typeof logEntry.owner_uid === "string" &&
+              logEntry.owner_uid !== expectedUserId)))
       ) {
         console.warn(
-          `[Sync] Blocking cross-account outbox upload (${logEntry.table_name}:${logEntry.record_id}, owner=${logEntry.owner_uid}, active=${expectedUserId || "unknown"})`,
+          `[Sync] Blocking cross-account/unstamped outbox upload (${logEntry.table_name}:${logEntry.record_id}, owner=${String(logEntry.owner_uid)}, active=${expectedUserId || "unknown"})`,
         );
         if (logEntry.log_id !== undefined) {
           await this.markOperationAsProcessed(logEntry.log_id);
         }
         return;
+      }
+
+      if (expectedUserId && capturedAuthGen !== undefined) {
+        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen);
       }
 
       let data = JSON.parse(logEntry.payload);
@@ -418,6 +521,11 @@ class OfflineFirstSync {
         data = this.convertLocalToCloudFormat(logEntry.table_name, row);
       }
 
+      // Re-check active owner & generation right before the cloud write.
+      if (expectedUserId && capturedAuthGen !== undefined) {
+        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen);
+      }
+
       // Map operation names from database style to sync service style
       const syncOperation =
         logEntry.operation === "insert" ? "create" : logEntry.operation;
@@ -428,6 +536,7 @@ class OfflineFirstSync {
         syncOperation,
         logEntry.record_id,
         data,
+        expectedUserId,
       );
 
       // Update the entity row's sync_status to 'synced' in SQLite
@@ -831,6 +940,9 @@ class OfflineFirstSync {
           );
         }
 
+        // Never sync over an unfinished/failed sign-out wipe: retry wipe first and surface error if it still fails.
+        await this.assertPendingWipeCleared();
+
         const mismatchErr = await authService.getCloudSyncMismatchError?.();
         if (mismatchErr) {
           throw new Error(mismatchErr);
@@ -851,8 +963,10 @@ class OfflineFirstSync {
           throw new Error("No internet connection");
         }
 
+        const capturedAuthGen = authService.getAuthGeneration?.() ?? 0;
         const userId = await authService.requireUserIdAsync();
         await this.reconcileLocalOwnerForUser(userId);
+        await this.assertActiveSyncOwner(userId, capturedAuthGen);
         // Clear owner flag + stale/future sync markers + verified flags before restore
         await clearAllSyncMetadata();
 
@@ -861,12 +975,10 @@ class OfflineFirstSync {
         if (pullResult.errors.length > 0) {
           throw new Error(`Cloud restore failed: ${pullResult.errors.join("; ")}`);
         }
-        if (userId !== (await authService.requireUserIdAsync())) {
-          throw new Error("Account changed during cloud restore");
-        }
+        await this.assertActiveSyncOwner(userId, capturedAuthGen);
         await this.db.setLocalOwnerUid?.(userId);
         await markCloudDataRestored(userId);
-        await this.processUnSyncedOperations(true);
+        await this.processUnSyncedOperations(true, { userId, authGen: capturedAuthGen });
 
         // Recalculate category entry counts after cloud restore
         try {
@@ -874,6 +986,8 @@ class OfflineFirstSync {
         } catch (recalcErr) {
           console.warn("Could not recalculate entry counts after restore:", recalcErr);
         }
+
+        await this.assertActiveSyncOwner(userId, capturedAuthGen);
 
         // 5. Push local data to cloud (categories, settings, wallets, budgets, transactions, debts, debt_payments)
         let pushResult = {
@@ -883,19 +997,31 @@ class OfflineFirstSync {
           errors: [] as string[],
         };
         try {
-          pushResult = await this.pushAllDataToCloud(forceFullPush);
+          pushResult = await this.pushAllDataToCloud(forceFullPush, {
+            userId,
+            authGen: capturedAuthGen,
+          });
         } catch (pushErr: any) {
           console.warn("⚠️ Push to cloud encountered an issue:", pushErr);
           pushResult.errors.push(pushErr?.message || String(pushErr));
         }
 
         // 6. Sync AI memories & AI chat sessions bidirectionally so they survive clean installs
+        await this.assertActiveSyncOwner(userId, capturedAuthGen);
         try {
           const { syncAiStateWithCloud } = require("../../features/analysis/services/aiCloudSyncService");
-          await syncAiStateWithCloud();
-        } catch (aiSyncErr) {
+          const aiRes = await syncAiStateWithCloud({ expectedUserId: userId, authGen: capturedAuthGen });
+          if (aiRes && Array.isArray(aiRes.errors) && aiRes.errors.length > 0) {
+            pushResult.errors.push(...aiRes.errors);
+          }
+        } catch (aiSyncErr: any) {
           console.warn("Could not sync AI memories/chats with cloud:", aiSyncErr);
+          if (aiSyncErr?.message) {
+            pushResult.errors.push(`AI sync: ${aiSyncErr.message}`);
+          }
         }
+
+        await this.assertActiveSyncOwner(userId, capturedAuthGen);
 
         // Sync progress is metadata, not an edit to the user's preferences.
         // Re-arm real-time listeners cleanly after every full sync.
@@ -1438,7 +1564,10 @@ class OfflineFirstSync {
    * Push all local data to Firebase cloud - ensures complete backup without duplicates
    * @param forceAll If true, ignores last sync timestamp and evaluates all local documents
    */
-  public async pushAllDataToCloud(forceAll: boolean = false): Promise<{
+  public async pushAllDataToCloud(
+    forceAll: boolean = false,
+    expectedOwnerContext?: { userId: string; authGen: number },
+  ): Promise<{
     totalUploaded: number;
     totalSkipped: number;
     collections: Record<
@@ -1447,6 +1576,7 @@ class OfflineFirstSync {
     >;
     errors: string[];
   }> {
+    await this.assertPendingWipeCleared();
     if (!(await authService.isCloudSyncAllowedAsync())) {
       return {
         totalUploaded: 0,
@@ -1455,6 +1585,12 @@ class OfflineFirstSync {
         errors: [],
       };
     }
+
+    const expectedUserId =
+      expectedOwnerContext?.userId ?? (await authService.requireUserIdAsync());
+    const capturedAuthGen =
+      expectedOwnerContext?.authGen ?? (authService.getAuthGeneration?.() ?? 0);
+    await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen);
 
     const notificationService = NotificationService.getInstance();
     let notificationId: string | null = null;
@@ -1515,12 +1651,15 @@ class OfflineFirstSync {
       ];
 
       for (const tableName of allCollections) {
+        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen);
         const collectionName = this.TABLE_TO_COLLECTION[tableName];
         if (collectionName) {
           try {
             const stats = await this.pushCollectionToCloud(
               collectionName,
               tableName,
+              since,
+              { userId: expectedUserId, authGen: capturedAuthGen },
             );
 
             result.collections[tableName] = stats;
@@ -1566,11 +1705,28 @@ class OfflineFirstSync {
     collectionName: CollectionName,
     tableName: string,
     since: number = 0,
+    expectedOwnerContext?: { userId: string; authGen: number },
   ): Promise<{ uploaded: number; skipped: number; errors: number }> {
+    await this.assertPendingWipeCleared();
     // Check if user is authenticated first
     const canSync = await authService.isCloudSyncAllowedAsync();
     if (!canSync) {
       return { uploaded: 0, skipped: 0, errors: 0 };
+    }
+
+    const expectedUserId =
+      expectedOwnerContext?.userId ?? (await authService.requireUserIdAsync());
+    const capturedAuthGen =
+      expectedOwnerContext?.authGen ?? (authService.getAuthGeneration?.() ?? 0);
+    await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen);
+
+    // If SQLite tracks owner_uid and it does NOT match expectedUserId (including unstamped null
+    // when this DB hasn't been stamped for expectedUserId), refuse to push any local rows!
+    if (typeof this.db.getLocalOwnerUid === "function") {
+      const localOwner = await this.db.getLocalOwnerUid();
+      if (localOwner !== expectedUserId) {
+        return { uploaded: 0, skipped: 0, errors: 0 };
+      }
     }
 
     const result = { uploaded: 0, skipped: 0, errors: 0 };
@@ -1599,6 +1755,8 @@ class OfflineFirstSync {
 
       // Process each local document
       for (const localDoc of localDocuments) {
+        // Re-verify active UID & auth generation BEFORE EVERY single upload!
+        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen);
         try {
           // Handle locally deleted items: remove from cloud if still present
           if (
@@ -1610,6 +1768,8 @@ class OfflineFirstSync {
                 collectionName,
                 "delete",
                 (localDoc as any).id,
+                undefined,
+                expectedUserId,
               );
               await this.markRecordSynced(tableName, (localDoc as any).id);
               result.uploaded++;
@@ -1632,8 +1792,16 @@ class OfflineFirstSync {
 
           if (!cloudDoc) {
             // A synced row missing remotely may have been deleted on another
-            // device. Only locally pending records may create cloud documents.
-            if (localDoc.sync_status === "synced" && tableName !== "settings") {
+            // device (or is an untouched default settings placeholder). Only
+            // locally pending / modified records may create cloud documents.
+            const isUntouchedDefaultSettings =
+              tableName === "settings" &&
+              (!localDoc.sync_updated_at || localDoc.sync_updated_at === 0) &&
+              localDoc.sync_status === "synced";
+            if (
+              (localDoc.sync_status === "synced" && tableName !== "settings") ||
+              isUntouchedDefaultSettings
+            ) {
               result.skipped++;
               continue;
             }
@@ -1643,6 +1811,7 @@ class OfflineFirstSync {
               "create",
               (localDoc as any).id,
               cloudFormatDoc,
+              expectedUserId,
             );
             await this.markRecordSynced(tableName, localDoc.id);
             result.uploaded++;
@@ -1673,6 +1842,7 @@ class OfflineFirstSync {
                 "update",
                 (localDoc as any).id,
                 cloudFormatDoc,
+                expectedUserId,
               );
               await this.markRecordSynced(tableName, localDoc.id);
               result.uploaded++;

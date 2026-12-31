@@ -113,7 +113,12 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
     ? categoryPalette.green.dark
     : categoryPalette.green.light;
 
-  const drawerBg = isDark ? colors.background : colors.surfaceVariant;
+  // Explicit opaque surface so background chat content never bleeds through drawer text in Light Mode.
+  const drawerBg = isDark
+    ? colors.background
+    : colors.surfaceVariant && !colors.surfaceVariant.startsWith("rgba(")
+      ? colors.surfaceVariant
+      : "#EAEFF5";
 
   return (
     <View

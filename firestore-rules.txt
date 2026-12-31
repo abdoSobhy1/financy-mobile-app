@@ -37,14 +37,12 @@ service cloud.firestore {
       ]);
     }
 
-    // Server-managed entitlements: readable by owner, NEVER writable by regular client SDK users.
-    // Only the dedicated server-side Worker ledger account (credentials stored solely in
-    // Cloudflare Worker Secrets, never in the client bundle) can auto-backfill entitlements/{userId}.
+    // Server-managed entitlements: readable by owner, NEVER writable by ANY client SDK user
+    // (including legacy accounts whose credentials may have appeared in older builds).
+    // Provision or backfill strictly via Firebase Console / Admin SDK / Google Service Account.
     match /entitlements/{userId} {
       allow read: if isOwner(userId);
-      allow write: if request.auth != null
-        && request.auth.uid == 'C8hK8G3O6JNzGzeTz0NwXqXnEMW2'
-        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+      allow write: if false;
     }
 
     // User profile document: strictly blocks self-granting entitlement or role fields,

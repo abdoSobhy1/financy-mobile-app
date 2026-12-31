@@ -58,9 +58,13 @@ export class AuthService {
     "@financy_ai_analysis_cache_v3",
     "@financy_ai_analysis_prefs_v1",
     "@financy_ai_chat_sessions_v2",
+    "@financy_ai_chat_sessions_owner_v1",
+    "@financy_ai_chat_tombstones_v1",
     "@financy_ai_chat_history_v1",
     "@financy_ai_chat_model_pref_v1",
     "@financy_ai_memories_v1",
+    "@financy_ai_memories_owner_v1",
+    "@financy_ai_memory_tombstones_v1",
     "@financy_ai_voice_reply_v1",
     "@financy_ai_voice_name_v1",
     "@financy_ai_voice_reply_cache_v1",
@@ -239,6 +243,15 @@ export class AuthService {
   }
 
   /**
+   * Returns true when a previous sign-out or account-switch wipe failed and left
+   * a durable pending-wipe marker that MUST complete before any cloud sync runs.
+   */
+  public async hasPendingAuthWipe(): Promise<boolean> {
+    const pendingRaw = await AsyncStorage.getItem(AuthService.PENDING_WIPE_KEY).catch(() => null);
+    return Boolean(pendingRaw);
+  }
+
+  /**
    * Retries an unfinished/failed sign-out or account-switch wipe persisted from a
    * previous launch before allowing any session restoration or cloud sync.
    */
@@ -288,6 +301,34 @@ export class AuthService {
   private saveSessionPromise: Promise<void> | null = null;
   private savingUserId: string | null = null;
 
+  /**
+   * Detects whether an unstamped local SQLite DB already contains financial rows
+   * or queued outbox writes (e.g. pre-update guest/legacy DB or failed owner stamp).
+   * Such data MUST NEVER be silently claimed by or uploaded under whoever logs in next.
+   */
+  private async hasUnstampedLocalData(dbManager: DatabaseManager): Promise<boolean> {
+    if (!dbManager.isReady()) return false;
+    try {
+      const database = dbManager.getDatabase();
+      const [txRow, budRow, debtRow, logRow] = await Promise.all([
+        database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM transactions").catch(() => null),
+        database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM budgets").catch(() => null),
+        database.getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM debts").catch(() => null),
+        database
+          .getFirstAsync<{ count: number }>("SELECT COUNT(*) as count FROM sync_log WHERE is_processed = 0")
+          .catch(() => null),
+      ]);
+      return (
+        Number(txRow?.count || 0) > 0 ||
+        Number(budRow?.count || 0) > 0 ||
+        Number(debtRow?.count || 0) > 0 ||
+        Number(logRow?.count || 0) > 0
+      );
+    } catch {
+      return false;
+    }
+  }
+
   private async saveSession(user: User): Promise<void> {
     if (this.saveSessionPromise && this.savingUserId === user.uid) {
       return this.saveSessionPromise;
@@ -306,13 +347,22 @@ export class AuthService {
 
         const switchingUsers =
           (Boolean(lastUserId) && lastUserId !== nextOwnerUid) ||
-          (Boolean(existingLocalOwnerUid) && existingLocalOwnerUid !== nextOwnerUid) ||
-          (!lastUserId && Boolean(existingLocalOwnerUid) && existingLocalOwnerUid !== nextOwnerUid);
+          (Boolean(existingLocalOwnerUid) && existingLocalOwnerUid !== nextOwnerUid);
 
-        // Always wipe local DB & user-scoped caches when switching accounts (including guest -> real).
-        // Guest mode is local-only and never silently carries over or uploads into a cloud account.
-        if (switchingUsers) {
-          await this.performDurableLocalWipe(`account_switch:${lastUserId || existingLocalOwnerUid || "unknown"}->${nextOwnerUid}`);
+        const unstampedLegacyWithData =
+          !switchingUsers &&
+          !isGuestUser &&
+          !existingLocalOwnerUid &&
+          lastUserId !== nextOwnerUid &&
+          (await this.hasUnstampedLocalData(dbManager));
+
+        // Always wipe local DB & user-scoped caches when switching accounts (including guest -> real)
+        // OR when an unstamped legacy DB has unclaimed local data (never silently claim/upload it).
+        if (switchingUsers || unstampedLegacyWithData) {
+          const reason = switchingUsers
+            ? `account_switch:${lastUserId || existingLocalOwnerUid || "unknown"}->${nextOwnerUid}`
+            : `unstamped_legacy_db_quarantine:${nextOwnerUid}`;
+          await this.performDurableLocalWipe(reason);
         } else {
           // Ensure pending wipe from an earlier failed sign-out is completed before activating a session.
           await this.completePendingAuthWipeIfNeeded();
@@ -598,9 +648,13 @@ export class AuthService {
     return null;
   }
 
-  // Check if Firebase Cloud Sync is allowed (requires real authenticated non-guest account and no active transition)
+  // Check if Firebase Cloud Sync is allowed (requires real authenticated non-guest account,
+  // no active transition, and no pending failed local wipe)
   public async isCloudSyncAllowedAsync(): Promise<boolean> {
     if (this.transitionInProgress || this.signingOut) {
+      return false;
+    }
+    if (await this.hasPendingAuthWipe()) {
       return false;
     }
     const mismatch = await this.getCloudSyncMismatchError();

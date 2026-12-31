@@ -219,9 +219,16 @@ export function useAppBootstrap() {
         // Critical path BEFORE hiding splash: DB open + finish any unfinished sign-out wipe + first-screen aggregates
         const dbManager = DatabaseManager.getInstance();
         await dbManager.init();
-        await authService.completePendingAuthWipeIfNeeded().catch((wipeErr) => {
-          console.warn("[Bootstrap] Pending auth wipe retry failed:", wipeErr);
-        });
+        try {
+          await authService.completePendingAuthWipeIfNeeded();
+        } catch (wipeErr: any) {
+          console.error("[Bootstrap] Pending auth wipe retry failed:", wipeErr);
+          AlertService.alert(
+            "Local cleanup incomplete",
+            `Previous sign-out cleanup could not finish (${wipeErr?.message || "storage error"}). Cloud sync is paused until cleanup succeeds — try signing out again.`,
+            [{ text: "OK" }],
+          );
+        }
 
         try {
           const [settingsAction, , budgetsAction, wallets] = await Promise.all([

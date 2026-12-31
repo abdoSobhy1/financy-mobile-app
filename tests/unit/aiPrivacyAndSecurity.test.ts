@@ -478,14 +478,10 @@ export async function runAiPrivacyAndSecurityTests(): Promise<void> {
     assert.ok(!ocrQuotaSrc.includes("EXPO_PUBLIC_OCR_LEDGER_PASS"), "Bundled shared OCR credentials must be removed");
     const entBlockMatch = rulesSrc.match(/match\s+\/entitlements\/\{userId\}\s*\{([\s\S]*?)\}/);
     const entBlock = entBlockMatch ? entBlockMatch[1] : "";
-    const entitlementsBlockClientSelfGrant =
-      /allow\s+write\s*:\s*if\s+false\s*;/.test(entBlock) ||
-      (entBlock.includes("C8hK8G3O6JNzGzeTz0NwXqXnEMW2") &&
-        entBlock.includes("sign_in_provider != 'anonymous'") &&
-        !/allow\s+write\s*:[^;]*isOwner\s*\(\s*userId\s*\)/.test(entBlock));
     assert.ok(
-      entitlementsBlockClientSelfGrant && rulesSrc.includes("affectedKeys().hasAny"),
-      "Firestore rules must block self-granting entitlements",
+      /allow\s+write\s*:\s*if\s+false\s*;/.test(entBlock) &&
+        rulesSrc.includes("affectedKeys().hasAny"),
+      "Firestore rules must strictly block ALL client writes to entitlements/{userId}",
     );
 
     // Fresh-dataset + learning wiring (empty-context race / exact-rule confirm)

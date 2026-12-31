@@ -64,17 +64,9 @@ function evaluateFirestoreRulesBlocks(rulesText: string): {
   }
 
   const entMatch = stripped.match(/match\s+\/entitlements\/\{userId\}\s*\{([^}]*)\}/);
-  const entBlock = entMatch ? entMatch[1] : "";
-  const entitlementsClientWriteBlocked = Boolean(
-    entMatch &&
-      (/allow\s+write\s*:\s*if\s+false\s*;/.test(entBlock) ||
-        (/allow\s+write\s*:\s*if\s+[^;]*request\.auth\.uid\s*==\s*'C8hK8G3O6JNzGzeTz0NwXqXnEMW2'/.test(
-          entBlock,
-        ) &&
-          /sign_in_provider\s*!=\s*'anonymous'/.test(entBlock) &&
-          !/allow\s+write\s*:[^;]*isOwner\s*\(\s*userId\s*\)/.test(entBlock))),
+  const entitlementsAllowWriteFalse = Boolean(
+    entMatch && /allow\s+write\s*:\s*if\s+false\s*;/.test(entMatch[1]),
   );
-  const entitlementsAllowWriteFalse = entitlementsClientWriteBlocked;
 
   const privilegedKeys = ['role', 'tier', 'unlimitedOcr', 'isUnlimited', 'entitlements', 'quota', 'dailyLimit'];
   const usersBlocksPrivilegedCreate =

@@ -789,13 +789,17 @@ export class SyncService {
     }
   }
 
-  // Push local changes to Firebase
+  // Push local changes to Firebase (re-checks active UID & transition before every write)
   public async syncLocalChanges(
     collectionName: CollectionName,
     operation: SyncOperation,
     documentId: string,
     data?: any,
+    expectedUserId?: string,
   ): Promise<void> {
+    if (authService.isAuthTransitionInProgress?.()) {
+      throw new Error("Sync aborted: authentication transition in progress");
+    }
     const canSync = await authService.isCloudSyncAllowedAsync();
     if (!canSync) {
       // Never report success for work that did not happen: callers use the
@@ -812,6 +816,7 @@ export class SyncService {
         operation,
         documentId,
         data,
+        expectedUserId,
       );
     } catch (error) {
       // Rethrow instead of swallowing into the volatile in-memory queue:
@@ -1034,8 +1039,15 @@ export class SyncService {
     operation: SyncOperation,
     documentId: string,
     data?: any,
+    expectedUserId?: string,
   ): Promise<void> {
+    if (authService.isAuthTransitionInProgress?.()) {
+      throw new Error("Sync aborted: authentication transition in progress");
+    }
     const userId = await authService.requireUserIdAsync();
+    if (expectedUserId && userId !== expectedUserId) {
+      throw new Error("Sync aborted: active account changed before upload");
+    }
     const docPath = `users/${userId}/${collectionName}/${documentId}`;
     const docRef = doc(
       this.getDb(),
@@ -1054,6 +1066,14 @@ export class SyncService {
 
         // Add device tracking to the data
         const dataWithDeviceTracking = await addDeviceTracking(cleanedData);
+
+        // Re-check UID one final time right before network write
+        if (authService.isAuthTransitionInProgress?.()) {
+          throw new Error("Sync aborted: authentication transition in progress");
+        }
+        if (expectedUserId && (await authService.requireUserIdAsync()) !== expectedUserId) {
+          throw new Error("Sync aborted: active account changed before upload");
+        }
 
         const syncDoc: FirestoreDocument<any> = {
           id: documentId,

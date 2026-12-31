@@ -364,10 +364,12 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
       colors.onSurface = "#F8FAFC";
       colors.onSurfaceVariant = "rgba(248, 250, 252, 0.66)";
     } else {
-      // Light Mode: Accent-tinted alabaster canvas with crisp frosted translucent surfaces
+      // Light Mode: Accent-tinted alabaster canvas with readable frosted glass surfaces.
+      // IMPORTANT: `colors.surfaceVariant` MUST remain opaque (used as solid drawer/viewport backdrop
+      // in AiChatDrawer & AiChatScreen so background content never bleeds through text).
       colors.background = glow.canvasBase;
-      colors.surface = "rgba(255, 255, 255, 0.74)";
-      colors.surfaceVariant = glass.inset;
+      colors.surface = "rgba(255, 255, 255, 0.88)";
+      colors.surfaceVariant = baseColors.surfaceVariant || "#EAEFF5";
       colors.primary = glow.accentVibrant;
       colors.onPrimary = glow.onAccentVibrant;
       colors.outlineVariant = glass.border;

@@ -46,6 +46,17 @@ export const syncWithFirebase = createAsyncThunk(
       const now = Date.now();
       dispatch(setLastSync(now));
 
+      const pushErrors = Array.isArray(result?.push?.errors) ? result.push.errors : [];
+      if (pushErrors.length > 0) {
+        const errMsg = `Sync completed with errors: ${pushErrors[0]}`;
+        dispatch(setSyncError(errMsg));
+        if (options?.showToast && now - lastSyncToastTimestamp > 3000) {
+          lastSyncToastTimestamp = now;
+          ToastService.showError(errMsg);
+        }
+        throw new Error(errMsg);
+      }
+
       if (options?.showToast && now - lastSyncToastTimestamp > 3000) {
         lastSyncToastTimestamp = now;
         const pulledCount = (result?.pull?.itemsCreated || 0) + (result?.pull?.itemsUpdated || 0);

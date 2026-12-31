@@ -111,7 +111,7 @@ export const AiMessageMenuModal: React.FC<AiMessageMenuModalProps> = ({
               {
                 backgroundColor: isDark
                   ? "rgba(22, 26, 36, 0.72)"
-                  : "rgba(255, 255, 255, 0.78)",
+                  : glass.regularVeil,
               },
             ]}
             contentStyle={styles.menuGlassInner}
@@ -231,7 +231,7 @@ export const AiImageSourceModal: React.FC<AiImageSourceModalProps> = ({
               {
                 backgroundColor: isDark
                   ? "rgba(22, 26, 36, 0.88)"
-                  : "rgba(255, 255, 255, 0.92)",
+                  : glass.modalSurface,
               },
             ]}
             contentStyle={styles.sheetCardContent}

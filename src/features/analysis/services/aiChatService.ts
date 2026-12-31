@@ -182,10 +182,11 @@ export interface ParsedChatModelOutput {
 }
 
 const LEGACY_CHAT_HISTORY_KEY = "@financy_ai_chat_history_v1";
-const CHAT_SESSIONS_KEY = "@financy_ai_chat_sessions_v2";
+export const CHAT_SESSIONS_KEY = "@financy_ai_chat_sessions_v2";
+export const AI_CHAT_OWNER_KEY = "@financy_ai_chat_sessions_owner_v1";
 const CHAT_MODEL_PREF_KEY = "@financy_ai_chat_model_v1";
-const MAX_STORED_SESSIONS = 30;
-const MAX_STORED_MESSAGES = 40;
+export const MAX_STORED_SESSIONS = 30;
+export const MAX_STORED_MESSAGES = 80;
 const MAX_TOOL_ROUNDS = 3;
 
 export async function getSelectedChatModel(): Promise<string> {
@@ -1394,10 +1395,29 @@ async function writeSessions(sessions: AiChatSession[]): Promise<void> {
   await AsyncStorage.setItem(CHAT_SESSIONS_KEY, JSON.stringify(sorted));
 }
 
+async function stampLocalChatsOwnerIfEmpty(): Promise<void> {
+  try {
+    const existingOwner = await AsyncStorage.getItem(AI_CHAT_OWNER_KEY);
+    if (existingOwner) return;
+    const { authService } = require("../../auth/services/authService");
+    const user = await authService.getCurrentAuthenticatedUser?.().catch(() => null);
+    if (user) {
+      const owner = user.isGuest || user.uid === "guest" ? "guest" : user.uid;
+      await AsyncStorage.setItem(AI_CHAT_OWNER_KEY, owner);
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
 export async function replaceLocalAiChatSessions(
   sessions: AiChatSession[],
+  ownerUid?: string,
 ): Promise<void> {
   await writeSessions(sessions);
+  if (ownerUid) {
+    await AsyncStorage.setItem(AI_CHAT_OWNER_KEY, ownerUid).catch(() => {});
+  }
 }
 
 export async function getAiChatSessions(): Promise<AiChatSession[]> {
@@ -1477,9 +1497,10 @@ export async function saveAiChatSession(
       ...existing.filter((s) => s.id !== updatedSession.id),
     ];
     await writeSessions(merged);
+    await stampLocalChatsOwnerIfEmpty();
     try {
       const { pushAiChatSessionToCloud } = require("./aiCloudSyncService");
-      void pushAiChatSessionToCloud(updatedSession);
+      void pushAiChatSessionToCloud(updatedSession).catch(() => {});
     } catch {}
     return getAiChatSessions();
   } catch (error) {
@@ -1543,7 +1564,7 @@ export async function deleteAiChatSession(
     await deleteMediaFilesForSessions(removed);
     try {
       const { deleteAiChatSessionFromCloud } = require("./aiCloudSyncService");
-      void deleteAiChatSessionFromCloud(sessionId);
+      await deleteAiChatSessionFromCloud(sessionId).catch(() => {});
     } catch {}
     return remaining;
   } catch (error) {
@@ -1565,7 +1586,7 @@ export async function clearAllAiChatSessions(options?: {
     await clearAllChatImages();
     if (options?.syncToCloud) {
       const { clearAllAiChatSessionsInCloud } = require("./aiCloudSyncService");
-      void clearAllAiChatSessionsInCloud(existing.map((s) => s.id));
+      await clearAllAiChatSessionsInCloud(existing.map((s) => s.id)).catch(() => {});
     }
   } catch {
     // Ignore storage errors
