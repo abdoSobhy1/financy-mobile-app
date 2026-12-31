@@ -70,6 +70,11 @@ import {
   loadPendingJsNudgeActions,
   PENDING_JS_NUDGE_ACTIONS_KEY,
 } from "../../src/infrastructure/notifications/nudgeBackgroundTask";
+import {
+  mergeAiChatSessions,
+  mergeAiMemories,
+  sanitizeSessionForCloud,
+} from "../../src/features/analysis/services/aiCloudSyncService";
 
 function wrapNodeSqlite(raw: DatabaseSync): SqliteLikeDatabase {
   const flatten = (params: any[]) =>
@@ -716,6 +721,116 @@ export async function runAiGateAndSyncSelfHealTests(): Promise<void> {
         handleIdx > 0 && completeAfterIdx > handleIdx,
         "Non-nudge bootstrap notification must persist claim AFTER handlePendingOrSmsNotificationTap succeeds",
       );
+    }
+
+    // ── 5. Light Mode Liquid Glass + AI Cloud Sync (Memories & Chats survive clean install) ──
+    {
+      const cardSrc = fs.readFileSync(
+        path.join(repoRoot, "src", "shared", "ui", "Card.tsx"),
+        "utf8",
+      );
+      assert.ok(
+        !cardSrc.includes("elevation: 1") && !cardSrc.includes("elevation: isDark ? 0 : 2"),
+        "Card.tsx must NOT set Android elevation > 0 on translucent light-mode glass cards",
+      );
+      assert.ok(
+        cardSrc.includes("lightSpecularTopEdge"),
+        "Card.tsx must render light-mode Liquid Glass specular highlight",
+      );
+
+      const rulesSrc = fs.readFileSync(path.join(repoRoot, "firestore-rules.txt"), "utf8");
+      assert.ok(
+        rulesSrc.includes("'ai_memories'") && rulesSrc.includes("'ai_chat_sessions'"),
+        "Firestore rules must allow user-owned ai_memories and ai_chat_sessions subcollections",
+      );
+
+      // Clean install restore: local is empty -> cloud memories & chats restore completely
+      const restoredMem = mergeAiMemories([], [
+        {
+          id: "mem_cloud_1",
+          content: "Always link coffee expenses to Food budget",
+          category: "budget_rule",
+          source: "user",
+          createdAt: "2026-12-20T10:00:00.000Z",
+          updatedAt: "2026-12-20T10:00:00.000Z",
+          updatedAtMs: Date.parse("2026-12-20T10:00:00.000Z"),
+        },
+        {
+          id: "mem_cloud_deleted",
+          deleted: true,
+          updatedAtMs: Date.parse("2026-12-21T10:00:00.000Z"),
+        },
+      ]);
+      assert.equal(restoredMem.merged.length, 1);
+      assert.equal(restoredMem.merged[0].id, "mem_cloud_1");
+
+      // Offline local memory merges and queues for upload; remote tombstone removes older local memory
+      const mergedMem = mergeAiMemories(
+        [
+          {
+            id: "mem_local_new",
+            content: "Prefer Cash wallet for daily snacks",
+            category: "wallet_rule",
+            source: "user",
+            createdAt: "2026-12-25T10:00:00.000Z",
+            updatedAt: "2026-12-25T10:00:00.000Z",
+          },
+          {
+            id: "mem_cloud_deleted",
+            content: "Old memory deleted on another device",
+            category: "preference",
+            source: "ai",
+            createdAt: "2026-12-19T10:00:00.000Z",
+            updatedAt: "2026-12-19T10:00:00.000Z",
+          },
+        ],
+        [
+          {
+            id: "mem_cloud_deleted",
+            deleted: true,
+            updatedAtMs: Date.parse("2026-12-21T10:00:00.000Z"),
+          },
+        ],
+      );
+      assert.equal(mergedMem.merged.length, 1);
+      assert.equal(mergedMem.merged[0].id, "mem_local_new");
+      assert.equal(mergedMem.toUpload.length, 1);
+
+      // Cloud sanitization strips device-local file URIs while keeping full messages
+      const sanitizedSession = sanitizeSessionForCloud({
+        id: "sess_1",
+        title: "December spending",
+        periodFilter: "This Month",
+        language: "ar",
+        createdAt: "2026-12-30T10:00:00.000Z",
+        updatedAt: "2026-12-30T10:05:00.000Z",
+        messages: [
+          {
+            id: "m1",
+            role: "user",
+            text: "صرفت كام النهاردة؟",
+            imageUri: "file:///data/user/0/com.sobhy.financy/files/img.jpg",
+            imageUris: ["file:///data/user/0/com.sobhy.financy/files/img.jpg"],
+            audioUri: "file:///data/user/0/com.sobhy.financy/files/voice.m4a",
+            createdAt: "2026-12-30T10:00:00.000Z",
+          },
+          {
+            id: "m2",
+            role: "assistant",
+            text: "صرفت 120 جنيه النهاردة.",
+            createdAt: "2026-12-30T10:00:05.000Z",
+          },
+        ],
+      });
+      assert.equal((sanitizedSession.messages?.[0] as any)?.imageUri, undefined);
+      assert.equal((sanitizedSession.messages?.[0] as any)?.audioUri, undefined);
+      assert.equal(sanitizedSession.messages?.length, 2);
+
+      // Clean install restore of chat sessions from cloud
+      const restoredChats = mergeAiChatSessions([], [sanitizedSession]);
+      assert.equal(restoredChats.merged.length, 1);
+      assert.equal(restoredChats.merged[0].id, "sess_1");
+      assert.equal(restoredChats.merged[0].messages[1].text, "صرفت 120 جنيه النهاردة.");
     }
 
     // Clean up global header access back to default true

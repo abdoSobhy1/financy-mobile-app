@@ -58,7 +58,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Explicit allowlist for user-owned financial data subcollections (2 segments below users/{userId},
+    // Explicit allowlist for user-owned financial & AI data subcollections (2 segments below users/{userId},
     // so this rule can NEVER match /users/{userId} itself).
     match /users/{userId}/{collectionName}/{docId} {
       allow read, write: if isOwner(userId) && collectionName in [
@@ -69,7 +69,9 @@ service cloud.firestore {
         'debt_payments',
         'settings',
         'wallets',
-        'sms_settings'
+        'sms_settings',
+        'ai_memories',
+        'ai_chat_sessions'
       ];
     }
 

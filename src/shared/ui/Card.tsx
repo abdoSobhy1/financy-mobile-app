@@ -1,5 +1,5 @@
 import React from "react";
-import { View, StyleSheet, StyleProp, ViewStyle } from "react-native";
+import { Platform, View, StyleSheet, StyleProp, ViewStyle } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { useAppTheme } from "../theme/ThemeProvider";
 import { AnimatedPressable } from "./AnimatedPressable";
@@ -56,24 +56,27 @@ const Card: React.FC<CardProps> = ({
       ? glass.border
       : glass.contentBorder;
 
+  // Never apply Android `elevation` to translucent glass surfaces: Android paints
+  // an opaque shadow box behind semi-transparent `rgba(...)` backgrounds, producing
+  // a muddy grey/white artifact inside the card. Keep soft shadows on iOS only.
   const shadowStyle: ViewStyle =
-    variant === "elevated"
-      ? {
-          shadowColor: "#000",
-          shadowOffset: { width: 0, height: 6 },
-          shadowOpacity: isDark ? 0.28 : 0.06,
-          shadowRadius: 14,
-          elevation: isDark ? 0 : 2,
-        }
-      : !isDark && !isOutlined
+    Platform.OS === "ios"
+      ? variant === "elevated"
         ? {
             shadowColor: "#0F172A",
-            shadowOffset: { width: 0, height: 2 },
-            shadowOpacity: 0.04,
-            shadowRadius: 8,
-            elevation: 1,
+            shadowOffset: { width: 0, height: 6 },
+            shadowOpacity: isDark ? 0.28 : 0.07,
+            shadowRadius: 14,
           }
-        : {};
+        : !isDark && !isOutlined
+          ? {
+              shadowColor: "#0F172A",
+              shadowOffset: { width: 0, height: 2 },
+              shadowOpacity: 0.05,
+              shadowRadius: 10,
+            }
+          : {}
+      : { elevation: 0 };
 
   let paddingValue = spacing.md;
   if (padding === "none") paddingValue = 0;
@@ -92,14 +95,41 @@ const Card: React.FC<CardProps> = ({
     style,
   ];
 
-  const topSheen = !isOutlined && isDark ? (
-    <LinearGradient
-      pointerEvents="none"
-      colors={["rgba(255, 255, 255, 0.045)", "rgba(255, 255, 255, 0.0)"]}
-      start={{ x: 0.5, y: 0 }}
-      end={{ x: 0.5, y: 0.45 }}
-      style={StyleSheet.absoluteFill}
-    />
+  const topSheen = !isOutlined ? (
+    isDark ? (
+      <LinearGradient
+        pointerEvents="none"
+        colors={["rgba(255, 255, 255, 0.055)", "rgba(255, 255, 255, 0.0)"]}
+        start={{ x: 0.5, y: 0 }}
+        end={{ x: 0.5, y: 0.45 }}
+        style={StyleSheet.absoluteFill}
+      />
+    ) : (
+      <>
+        <LinearGradient
+          pointerEvents="none"
+          colors={[
+            "rgba(255, 255, 255, 0.72)",
+            "rgba(255, 255, 255, 0.14)",
+            "rgba(255, 255, 255, 0.34)",
+          ]}
+          locations={[0, 0.52, 1]}
+          start={{ x: 0.15, y: 0 }}
+          end={{ x: 0.85, y: 1 }}
+          style={StyleSheet.absoluteFill}
+        />
+        <View
+          pointerEvents="none"
+          style={[
+            styles.lightSpecularTopEdge,
+            {
+              borderTopLeftRadius: resolvedRadius,
+              borderTopRightRadius: resolvedRadius,
+            },
+          ]}
+        />
+      </>
+    )
   ) : null;
 
   const innerContent = (
@@ -137,6 +167,14 @@ const styles = StyleSheet.create({
   body: {
     width: "100%",
     position: "relative",
+  },
+  lightSpecularTopEdge: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 1,
+    backgroundColor: "rgba(255, 255, 255, 0.92)",
   },
 });
 

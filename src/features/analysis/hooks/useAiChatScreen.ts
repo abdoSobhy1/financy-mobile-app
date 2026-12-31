@@ -91,6 +91,10 @@ import {
   getAiMemories,
   type AiMemoryItem,
 } from "../services/aiMemoryService";
+import {
+  subscribeAiCloudSync,
+  syncAiStateWithCloud,
+} from "../services/aiCloudSyncService";
 import { db } from "../../../infrastructure/database/repositories";
 import { useLiveVoice } from "../providers/DeferredLiveVoiceProvider";
 import {
@@ -549,6 +553,29 @@ export function useAiChatScreen() {
             );
           }
           setHistoryLoaded(true);
+
+          // Opportunistically pull/merge AI memories & chat sessions from cloud
+          // so clean installs hydrate immediately even if AiChat opens right after login.
+          syncAiStateWithCloud()
+            .then(async (synced) => {
+              if (!active || !synced) return;
+              const [freshSessions, freshMemories] = await Promise.all([
+                getAiChatSessions().catch(() => []),
+                getAiMemories().catch(() => []),
+              ]);
+              if (!active) return;
+              setMemories(freshMemories);
+              setSessions(freshSessions);
+              if (
+                activeSessionRef.current.messages.length === 0 &&
+                freshSessions.length > 0 &&
+                !params.initialPrompt
+              ) {
+                activeSessionRef.current = freshSessions[0];
+                setActiveSession(freshSessions[0]);
+              }
+            })
+            .catch(() => {});
 
           // Weekly silent background check for new Gemini voices
           syncVoiceCatalogIfStale()
@@ -2386,11 +2413,39 @@ export function useAiChatScreen() {
     [isSending, handleStopSpeaking, clearComposerDraftState, periodFilter, language],
   );
 
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = subscribeAiCloudSync(() => {
+      Promise.all([
+        getAiChatSessions().catch(() => []),
+        getAiMemories().catch(() => []),
+      ])
+        .then(([freshSessions, freshMemories]) => {
+          if (!active) return;
+          setMemories(freshMemories);
+          setSessions(freshSessions);
+          if (
+            activeSessionRef.current.messages.length === 0 &&
+            freshSessions.length > 0 &&
+            !params.initialPrompt
+          ) {
+            activeSessionRef.current = freshSessions[0];
+            setActiveSession(freshSessions[0]);
+          }
+        })
+        .catch(() => {});
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [params.initialPrompt]);
+
   const handleClearAllSessions = useCallback(async () => {
     if (isSending) return;
     await handleStopSpeaking();
     clearComposerDraftState();
-    await clearAllAiChatSessions();
+    await clearAllAiChatSessions({ syncToCloud: true });
     setSessions([]);
     const fresh = createEmptyChatSession(periodFilter, language);
     activeSessionRef.current = fresh;
@@ -2423,7 +2478,7 @@ export function useAiChatScreen() {
   }, []);
 
   const handleClearAllMemories = useCallback(async () => {
-    await clearAllAiMemories();
+    await clearAllAiMemories({ syncToCloud: true });
     setMemories([]);
     showSuccess("AI Memory cleared.");
   }, [showSuccess]);

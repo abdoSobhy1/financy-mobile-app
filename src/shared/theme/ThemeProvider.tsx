@@ -364,10 +364,12 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
       colors.onSurface = "#F8FAFC";
       colors.onSurfaceVariant = "rgba(248, 250, 252, 0.66)";
     } else {
-      // Light Mode: Cool-slate alabaster canvas with crisp white translucent surfaces
+      // Light Mode: Accent-tinted alabaster canvas with crisp frosted translucent surfaces
       colors.background = glow.canvasBase;
-      colors.surface = "#FFFFFF";
-      colors.surfaceVariant = baseColors.surfaceVariant || "#EAEFF5";
+      colors.surface = "rgba(255, 255, 255, 0.74)";
+      colors.surfaceVariant = glass.inset;
+      colors.primary = glow.accentVibrant;
+      colors.onPrimary = glow.onAccentVibrant;
       colors.outlineVariant = glass.border;
       colors.outline = baseColors.outline || "#94A3B8";
       colors.onBackground = baseColors.onBackground || "#0F172A";

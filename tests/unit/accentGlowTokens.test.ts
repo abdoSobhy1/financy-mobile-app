@@ -37,9 +37,18 @@ for (const seed of seeds) {
   const canvasHsl = rgbToHsl(hexToRgb(dark.glow.canvasBase));
   assert.ok(canvasHsl.l <= 10, `${seed.name} dark canvas should remain deep obsidian, got L=${canvasHsl.l}`);
 
-  // Light mode must keep alabaster canvas and soft glow
-  assert.strictEqual(light.glow.canvasBase, "#F4F6F9");
+  // Light mode must keep accent-tinted bright alabaster mist canvas (L 88..96) and translucent frosted glass
+  assert.match(light.glow.canvasBase, /^#[\da-f]{6}$/i, `${seed.name} light canvasBase must be hex`);
+  const lightCanvasHsl = rgbToHsl(hexToRgb(light.glow.canvasBase));
+  assert.ok(
+    lightCanvasHsl.l >= 88 && lightCanvasHsl.l <= 96,
+    `${seed.name} light canvas must be bright frosted mist, got L=${lightCanvasHsl.l}`,
+  );
   assert.ok(light.glow.glowCore.startsWith("rgba("));
+  assert.ok(
+    light.glass.contentSurfaceElevated.startsWith("rgba("),
+    `${seed.name} light contentSurfaceElevated must stay translucent glass, not flat opaque white`,
+  );
 
   darkGlowCores.add(dark.glow.glowCore);
   darkCanvases.add(dark.glow.canvasBase);

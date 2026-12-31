@@ -889,6 +889,14 @@ class OfflineFirstSync {
           pushResult.errors.push(pushErr?.message || String(pushErr));
         }
 
+        // 6. Sync AI memories & AI chat sessions bidirectionally so they survive clean installs
+        try {
+          const { syncAiStateWithCloud } = require("../../features/analysis/services/aiCloudSyncService");
+          await syncAiStateWithCloud();
+        } catch (aiSyncErr) {
+          console.warn("Could not sync AI memories/chats with cloud:", aiSyncErr);
+        }
+
         // Sync progress is metadata, not an edit to the user's preferences.
         // Re-arm real-time listeners cleanly after every full sync.
         try {

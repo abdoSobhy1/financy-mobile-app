@@ -283,8 +283,8 @@ export const BlurSurface: React.FC<BlurSurfaceProps> = ({
       (isDark ? "rgba(16, 20, 30, 0.95)" : "rgba(255, 255, 255, 0.96)"))
     : (overlayColor ??
       (isClear
-        ? (glass?.clearVeil ?? (isDark ? "rgba(10, 14, 24, 0.22)" : "rgba(255, 255, 255, 0.28)"))
-        : (glass?.regularVeil ?? (isDark ? "rgba(14, 18, 28, 0.44)" : "rgba(255, 255, 255, 0.58)"))));
+        ? (glass?.clearVeil ?? (isDark ? "rgba(10, 14, 24, 0.22)" : "rgba(255, 255, 255, 0.16)"))
+        : (glass?.regularVeil ?? (isDark ? "rgba(14, 18, 28, 0.44)" : "rgba(255, 255, 255, 0.36)"))));
 
   const resolvedBorderColor =
     borderColor ??
@@ -361,9 +361,9 @@ export const BlurSurface: React.FC<BlurSurfaceProps> = ({
         <LinearGradient
           pointerEvents="none"
           colors={[
-            isDark ? "rgba(255, 255, 255, 0.20)" : "rgba(255, 255, 255, 0.65)",
+            isDark ? "rgba(255, 255, 255, 0.20)" : "rgba(255, 255, 255, 0.38)",
             "rgba(255, 255, 255, 0.0)",
-            isDark ? "rgba(255, 255, 255, 0.04)" : "rgba(255, 255, 255, 0.14)",
+            isDark ? "rgba(255, 255, 255, 0.04)" : "rgba(255, 255, 255, 0.10)",
           ]}
           locations={[0, 0.42, 1]}
           start={{ x: 0.2, y: 0 }}

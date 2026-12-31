@@ -1394,6 +1394,12 @@ async function writeSessions(sessions: AiChatSession[]): Promise<void> {
   await AsyncStorage.setItem(CHAT_SESSIONS_KEY, JSON.stringify(sorted));
 }
 
+export async function replaceLocalAiChatSessions(
+  sessions: AiChatSession[],
+): Promise<void> {
+  await writeSessions(sessions);
+}
+
 export async function getAiChatSessions(): Promise<AiChatSession[]> {
   try {
     const raw = await AsyncStorage.getItem(CHAT_SESSIONS_KEY);
@@ -1471,6 +1477,10 @@ export async function saveAiChatSession(
       ...existing.filter((s) => s.id !== updatedSession.id),
     ];
     await writeSessions(merged);
+    try {
+      const { pushAiChatSessionToCloud } = require("./aiCloudSyncService");
+      void pushAiChatSessionToCloud(updatedSession);
+    } catch {}
     return getAiChatSessions();
   } catch (error) {
     console.warn("[AiChatService] Failed to save chat session:", error);
@@ -1531,6 +1541,10 @@ export async function deleteAiChatSession(
     const remaining = existing.filter((s) => s.id !== sessionId);
     await writeSessions(remaining);
     await deleteMediaFilesForSessions(removed);
+    try {
+      const { deleteAiChatSessionFromCloud } = require("./aiCloudSyncService");
+      void deleteAiChatSessionFromCloud(sessionId);
+    } catch {}
     return remaining;
   } catch (error) {
     console.warn("[AiChatService] Failed to delete chat session:", error);
@@ -1538,7 +1552,9 @@ export async function deleteAiChatSession(
   }
 }
 
-export async function clearAllAiChatSessions(): Promise<void> {
+export async function clearAllAiChatSessions(options?: {
+  syncToCloud?: boolean;
+}): Promise<void> {
   try {
     const existing = await getAiChatSessions();
     await Promise.all([
@@ -1547,6 +1563,10 @@ export async function clearAllAiChatSessions(): Promise<void> {
     ]);
     await deleteMediaFilesForSessions(existing);
     await clearAllChatImages();
+    if (options?.syncToCloud) {
+      const { clearAllAiChatSessionsInCloud } = require("./aiCloudSyncService");
+      void clearAllAiChatSessionsInCloud(existing.map((s) => s.id));
+    }
   } catch {
     // Ignore storage errors
   }

@@ -77,6 +77,10 @@ async function writeMemories(items: AiMemoryItem[]): Promise<void> {
   }
 }
 
+export async function replaceLocalAiMemories(items: AiMemoryItem[]): Promise<void> {
+  await writeMemories(items);
+}
+
 export async function getAiMemories(): Promise<AiMemoryItem[]> {
   try {
     const raw = await AsyncStorage.getItem(AI_MEMORY_STORAGE_KEY);
@@ -140,6 +144,10 @@ export async function addAiMemory(
 
   const next = [item, ...existing].slice(0, MAX_STORED_MEMORIES);
   await writeMemories(next);
+  try {
+    const { pushAiMemoryToCloud } = require("./aiCloudSyncService");
+    void pushAiMemoryToCloud(item);
+  } catch {}
   return { memories: next, added: item };
 }
 
@@ -178,6 +186,10 @@ export async function addAiMemoriesBatch(
 
   current = [...addedItems, ...current].slice(0, MAX_STORED_MEMORIES);
   await writeMemories(current);
+  try {
+    const { pushAiMemoriesBatchToCloud } = require("./aiCloudSyncService");
+    void pushAiMemoriesBatchToCloud(addedItems);
+  } catch {}
   return { memories: current, addedItems };
 }
 
@@ -185,12 +197,23 @@ export async function deleteAiMemory(id: string): Promise<AiMemoryItem[]> {
   const existing = await getAiMemories();
   const remaining = existing.filter((m) => m.id !== id);
   await writeMemories(remaining);
+  try {
+    const { deleteAiMemoryFromCloud } = require("./aiCloudSyncService");
+    void deleteAiMemoryFromCloud(id);
+  } catch {}
   return remaining;
 }
 
-export async function clearAllAiMemories(): Promise<void> {
+export async function clearAllAiMemories(options?: {
+  syncToCloud?: boolean;
+}): Promise<void> {
   try {
+    const existing = options?.syncToCloud ? await getAiMemories() : [];
     await AsyncStorage.removeItem(AI_MEMORY_STORAGE_KEY);
+    if (options?.syncToCloud) {
+      const { clearAllAiMemoriesInCloud } = require("./aiCloudSyncService");
+      void clearAllAiMemoriesInCloud(existing.map((m) => m.id));
+    }
   } catch {
   }
 }
