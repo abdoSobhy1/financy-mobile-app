@@ -312,7 +312,7 @@ async function callDirectGeminiModel(
     clearTimeout(timeoutId);
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
-      const errMsg = errJson.error?.message || `Gemini API error ${res.status}`;
+      const errMsg = formatDirectGeminiErrorMessage(errJson, res.status);
       if (includeThinking && res.status === 400 && /thinking/i.test(errMsg)) {
         return callDirectGeminiModel(apiKey, model, parts, false);
       }
@@ -424,7 +424,10 @@ async function callChatModel(
         const response = await generateWithHostedGemini(remainingModels, [{ role: "user", parts }]);
         if (Array.isArray(response.rateLimitedModels)) {
           for (const limitedModel of response.rateLimitedModels) {
-            await markModelRateLimited(limitedModel, "Quota exceeded (429)");
+            await markModelRateLimited(
+              limitedModel,
+              response.rateLimitReasons?.[limitedModel] || "Quota exceeded (429)",
+            );
           }
         }
         if (Array.isArray(response.overloadedModels)) {
@@ -1289,6 +1292,24 @@ export async function generateStructuredAIResponse(
   return cleanJsonContent(content);
 }
 
+function formatDirectGeminiErrorMessage(errJson: any, status: number): string {
+  const base = errJson?.error?.message || `Gemini API error ${status}`;
+  const details = Array.isArray(errJson?.error?.details) ? errJson.error.details : [];
+  const tags: string[] = [];
+  for (const detail of details) {
+    if (Array.isArray(detail?.violations)) {
+      for (const v of detail.violations) {
+        if (typeof v?.quotaId === "string" && v.quotaId) tags.push(v.quotaId);
+        if (typeof v?.quotaMetric === "string" && v.quotaMetric) tags.push(v.quotaMetric);
+      }
+    }
+    if (typeof detail?.retryDelay === "string" && detail.retryDelay) {
+      tags.push(`retryDelay:${detail.retryDelay}`);
+    }
+  }
+  return tags.length > 0 ? `${base} [${tags.join(", ")}]` : base;
+}
+
 async function callDirectGeminiConversation(
   apiKey: string,
   model: string,
@@ -1314,7 +1335,7 @@ async function callDirectGeminiConversation(
     clearTimeout(timeoutId);
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
-      const errMsg = errJson.error?.message || `Gemini API error ${res.status}`;
+      const errMsg = formatDirectGeminiErrorMessage(errJson, res.status);
       if (includeThinking && res.status === 400 && /thinking/i.test(errMsg)) {
         return callDirectGeminiConversation(apiKey, model, contents, false);
       }
@@ -1468,7 +1489,10 @@ export async function generateConversationAIResponse(
         const response = await generateWithHostedGemini(remainingModels, geminiContents);
         if (Array.isArray(response.rateLimitedModels)) {
           for (const limitedModel of response.rateLimitedModels) {
-            await markModelRateLimited(limitedModel, "Quota exceeded (429)");
+            await markModelRateLimited(
+              limitedModel,
+              response.rateLimitReasons?.[limitedModel] || "Quota exceeded (429)",
+            );
           }
         }
         if (Array.isArray(response.overloadedModels)) {
@@ -1692,7 +1716,7 @@ async function streamDirectGeminiConversation(
           errJson = JSON.parse(xhr.responseText || "{}");
         } catch {
         }
-        const errMsg = errJson.error?.message || `Gemini API error ${xhr.status}`;
+        const errMsg = formatDirectGeminiErrorMessage(errJson, xhr.status);
         if (includeThinking && xhr.status === 400 && /thinking/i.test(errMsg)) {
           clearTimeout(timer);
           settled = true;
@@ -1873,7 +1897,10 @@ export async function streamConversationAIResponse(
         );
         if (Array.isArray(response.rateLimitedModels)) {
           for (const limitedModel of response.rateLimitedModels) {
-            await markModelRateLimited(limitedModel, "Quota exceeded (429)");
+            await markModelRateLimited(
+              limitedModel,
+              response.rateLimitReasons?.[limitedModel] || "Quota exceeded (429)",
+            );
           }
         }
         if (Array.isArray(response.overloadedModels)) {

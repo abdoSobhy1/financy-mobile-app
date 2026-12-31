@@ -32,6 +32,7 @@ import {
   GEMINI_FALLBACK_MODELS,
   GEMINI_MODEL_METADATA,
   getDailyGeminiUsage,
+  getModelCooldownRemainingSeconds,
   isModelOverloadedInSession,
   resetDailyGeminiUsage,
   type GeminiDailyUsage,
@@ -186,7 +187,7 @@ const KEY_DRAWER_MODELS = [
   { name: "gemma-4-31b", shortLabel: "Gemma 4" },
 ];
 
-const CHAT_MODEL_CATALOG: Omit<AiChatModelChoice, "used" | "rpd" | "isRateLimited" | "isSessionOverloaded">[] = [
+const CHAT_MODEL_CATALOG: Omit<AiChatModelChoice, "used" | "rpd" | "isRateLimited" | "cooldownRemainingSec" | "isSessionOverloaded">[] = [
   {
     id: "auto",
     label: "Auto",
@@ -452,6 +453,7 @@ export function useAiChatScreen() {
       for (const rec of Object.values(daily.models || {})) {
         totalToday += rec?.requestCount || 0;
       }
+      const nowMs = Date.now();
       const models = KEY_DRAWER_MODELS.map((m) => {
         const meta = GEMINI_MODEL_METADATA[m.name];
         const rec = daily.models?.[m.name];
@@ -461,6 +463,7 @@ export function useAiChatScreen() {
           used: rec?.requestCount || 0,
           rpd: meta?.rpd,
           isRateLimited: Boolean(rec?.isRateLimited),
+          cooldownRemainingSec: getModelCooldownRemainingSeconds(rec, nowMs),
           isSessionOverloaded: isModelOverloadedInSession(m.name),
         };
       });
@@ -483,7 +486,7 @@ export function useAiChatScreen() {
 
   useEffect(() => {
     refreshQuotaSummary().catch(() => {});
-  }, [refreshQuotaSummary, showDrawer]);
+  }, [refreshQuotaSummary, showDrawer, showModelPicker]);
 
   useEffect(() => {
     let active = true;
@@ -786,6 +789,7 @@ export function useAiChatScreen() {
   }, []);
 
   const modelChoices: AiChatModelChoice[] = useMemo(() => {
+    const nowMs = Date.now();
     return CHAT_MODEL_CATALOG.map((item) => {
       if (item.id === "auto") return item;
       const meta = GEMINI_MODEL_METADATA[item.id];
@@ -795,10 +799,11 @@ export function useAiChatScreen() {
         used: rec?.requestCount || 0,
         rpd: meta?.rpd,
         isRateLimited: Boolean(rec?.isRateLimited),
+        cooldownRemainingSec: getModelCooldownRemainingSeconds(rec, nowMs),
         isSessionOverloaded: isModelOverloadedInSession(item.id),
       };
     });
-  }, [dailyUsageSnapshot]);
+  }, [dailyUsageSnapshot, showModelPicker]);
 
   const selectedModelLabel = useMemo(() => {
     return (

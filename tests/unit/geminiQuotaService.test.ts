@@ -13,8 +13,11 @@ function assertStrictEqual(actual: any, expected: any, message?: string) {
 import {
   getTodayDateString,
   getDailyGeminiUsage,
+  getModelCooldownRemainingSeconds,
   isModelRateLimitedToday,
+  isPerMinuteRateLimitError,
   markModelRateLimited,
+  parseRpmCooldownMs,
   recordModelSuccess,
   getAvailableGeminiModels,
   getActiveGeminiModelInfo,
@@ -152,6 +155,72 @@ async function runGeminiQuotaTests() {
     const migrated = await getAvailableGeminiModels("gemini-2.5-pro", day2);
     assertStrictEqual(migrated[0], "gemini-4-hydrogen", "Test 10: deprecated gemini-2.5-pro should migrate to gemini-4-hydrogen");
     console.log("✓ Test 10: Gemini 4 Hydrogen, Gemma 4 & 4x TTS fallback catalog passed");
+  }
+
+  // Test 11: RPM / Per-Minute 429 cooldown expires after ~1 min and NEVER locks model for the whole day
+  {
+    await resetDailyGeminiUsage(day2);
+
+    assertStrictEqual(
+      isPerMinuteRateLimitError(
+        "Quota exceeded [GenerateRequestsPerMinutePerProjectPerModel, retryDelay:32s]",
+      ),
+      true,
+      "Test 11.1: PerMinute quotaId + retryDelay must be detected as RPM",
+    );
+    assertStrictEqual(
+      isPerMinuteRateLimitError("Please retry in 28.4s."),
+      true,
+      "Test 11.2: 'Please retry in Xs' must be detected as RPM",
+    );
+    assertStrictEqual(
+      isPerMinuteRateLimitError(
+        "Quota exceeded [GenerateRequestsPerDayPerProjectPerModel]",
+      ),
+      false,
+      "Test 11.3: PerDay quotaId must be treated as daily RPD, not RPM",
+    );
+    assertStrictEqual(
+      parseRpmCooldownMs("Quota exceeded [retryDelay:32s]"),
+      35_000,
+      "Test 11.4: retryDelay:32s should add 3s safety buffer -> 35s",
+    );
+
+    // Mark gemini-helium with an RPM error -> should set cooldownUntil ONLY, NOT isRateLimited=true!
+    await markModelRateLimited(
+      "gemini-helium",
+      "You exceeded your current quota [GenerateRequestsPerMinutePerProjectPerModel, retryDelay:20s]",
+      day2,
+    );
+    const duringCooldown = await getDailyGeminiUsage(day2);
+    const heliumRec = duringCooldown.models["gemini-helium"];
+    assertStrictEqual(heliumRec.isRateLimited, false, "Test 11.5: RPM must NOT lock isRateLimited for the whole day");
+    assert(Boolean(heliumRec.cooldownUntil), "Test 11.6: RPM must set cooldownUntil");
+    assert(
+      getModelCooldownRemainingSeconds(heliumRec) > 0,
+      "Test 11.7: Remaining cooldown seconds should be > 0",
+    );
+    assertStrictEqual(
+      await isModelRateLimitedToday("gemini-helium", day2),
+      true,
+      "Test 11.8: Model is temporarily unavailable during active RPM cooldown",
+    );
+
+    // Simulate 1 minute passing (cooldown expired): model must automatically become available again!
+    duringCooldown.models["gemini-helium"].cooldownUntil = new Date(Date.now() - 1000).toISOString();
+    await AsyncStorage.setItem(GEMINI_USAGE_STORAGE_KEY, JSON.stringify(duringCooldown));
+    assertStrictEqual(
+      await isModelRateLimitedToday("gemini-helium", day2),
+      false,
+      "Test 11.9: Model must automatically recover after RPM cooldown expires",
+    );
+    const afterCooldown = await getAvailableGeminiModels("gemini-helium", day2);
+    assertStrictEqual(
+      afterCooldown[0],
+      "gemini-helium",
+      "Test 11.10: gemini-helium must be selectable/primary again after cooldown expires",
+    );
+    console.log("✓ Test 11: RPM cooldown (vs daily RPD) and automatic post-minute recovery passed");
   }
 
   console.log("\nAll geminiQuotaService unit tests passed successfully! 🚀\n");

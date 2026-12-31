@@ -23,6 +23,7 @@ export interface HostedGeminiGenerateResponse {
   text: string;
   model?: string;
   rateLimitedModels?: string[];
+  rateLimitReasons?: Record<string, string>;
   overloadedModels?: string[];
 }
 
@@ -31,6 +32,7 @@ export interface HostedGeminiTestResponse {
   message: string;
   model?: string;
   rateLimitedModels?: string[];
+  rateLimitReasons?: Record<string, string>;
   overloadedModels?: string[];
 }
 
@@ -208,6 +210,7 @@ export async function streamWithHostedGemini(
     let fullText = "";
     let resolvedModel: string | undefined = modelList[0];
     let rateLimitedModels: string[] = [];
+    let rateLimitReasons: Record<string, string> = {};
     let overloadedModels: string[] = [];
     let settled = false;
 
@@ -230,6 +233,7 @@ export async function streamWithHostedGemini(
         text: fullText,
         model: resolvedModel,
         rateLimitedModels,
+        ...(Object.keys(rateLimitReasons).length > 0 ? { rateLimitReasons } : {}),
         overloadedModels,
       });
     };
@@ -257,6 +261,9 @@ export async function streamWithHostedGemini(
             if (typeof parsed.meta.model === "string") resolvedModel = parsed.meta.model;
             if (Array.isArray(parsed.meta.rateLimitedModels)) {
               rateLimitedModels = parsed.meta.rateLimitedModels;
+            }
+            if (parsed.meta.rateLimitReasons && typeof parsed.meta.rateLimitReasons === "object") {
+              rateLimitReasons = parsed.meta.rateLimitReasons;
             }
             if (Array.isArray(parsed.meta.overloadedModels)) {
               overloadedModels = parsed.meta.overloadedModels;

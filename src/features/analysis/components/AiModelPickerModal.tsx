@@ -20,6 +20,7 @@ export interface AiChatModelChoice {
   used?: number;
   rpd?: number;
   isRateLimited?: boolean;
+  cooldownRemainingSec?: number;
   isSessionOverloaded?: boolean;
 }
 
@@ -89,15 +90,21 @@ export const AiModelPickerModal: React.FC<AiModelPickerModalProps> = ({
             showsVerticalScrollIndicator={false}
             renderItem={({ item }) => {
               const isSelected = item.id === selectedModelId;
+              const inRpmCooldown =
+                !item.isRateLimited &&
+                typeof item.cooldownRemainingSec === "number" &&
+                item.cooldownRemainingSec > 0;
               const quotaText = item.isRateLimited
-                ? "Limit reached"
-                : item.isSessionOverloaded
-                  ? "Busy (skipped this session)"
-                  : typeof item.rpd === "number"
-                    ? `${item.used ?? 0}/${item.rpd} today`
-                    : typeof item.used === "number" && item.id !== "auto"
-                      ? `${item.used} req today`
-                      : null;
+                ? "Daily limit reached"
+                : inRpmCooldown
+                  ? `RPM cooldown (~${item.cooldownRemainingSec}s)`
+                  : item.isSessionOverloaded
+                    ? "Busy (skipped this session)"
+                    : typeof item.rpd === "number"
+                      ? `${item.used ?? 0}/${item.rpd} today`
+                      : typeof item.used === "number" && item.id !== "auto"
+                        ? `${item.used} req today`
+                        : null;
 
               return (
                 <TouchableOpacity

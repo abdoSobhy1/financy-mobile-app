@@ -22,6 +22,7 @@ export interface DrawerModelQuotaItem {
   used: number;
   rpd?: number;
   isRateLimited: boolean;
+  cooldownRemainingSec?: number;
   isSessionOverloaded?: boolean;
 }
 
@@ -511,20 +512,26 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
             {quota.models.map((m) => {
               const hasRpd = typeof m.rpd === "number" && m.rpd > 0;
               const ratio = hasRpd ? Math.min(1, m.used / m.rpd!) : 0;
+              const inRpmCooldown =
+                !m.isRateLimited &&
+                typeof m.cooldownRemainingSec === "number" &&
+                m.cooldownRemainingSec > 0;
               const barColor = m.isRateLimited
                 ? colors.error
-                : m.isSessionOverloaded
+                : inRpmCooldown || m.isSessionOverloaded
                   ? categoryPalette.orange.iconLight
                   : ratio >= 0.8
                     ? categoryPalette.orange.iconLight
                     : colors.primary;
               const countLabel = m.isRateLimited
-                ? "429"
-                : m.isSessionOverloaded
-                  ? "Busy"
-                  : hasRpd
-                    ? `${m.used}/${m.rpd}`
-                    : `${m.used} req`;
+                ? "Daily"
+                : inRpmCooldown
+                  ? `~${m.cooldownRemainingSec}s`
+                  : m.isSessionOverloaded
+                    ? "Busy"
+                    : hasRpd
+                      ? `${m.used}/${m.rpd}`
+                      : `${m.used} req`;
               return (
                 <View key={m.name} style={styles.modelBarItem}>
                   <View style={styles.modelLabelRow}>

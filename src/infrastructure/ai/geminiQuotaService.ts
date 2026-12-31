@@ -288,24 +288,61 @@ export async function getDailyGeminiUsage(referenceDate?: Date): Promise<GeminiD
 }
 
 const RPM_COOLDOWN_MS = 65 * 1000;
+const MIN_RPM_COOLDOWN_MS = 15 * 1000;
+const MAX_RPM_COOLDOWN_MS = 95 * 1000;
 
 /**
- * Returns true if the 429 error explicitly refers to a short per-minute (RPM/TPM)
- * limit rather than a daily (RPD) quota exhaustion.
+ * Returns true if the 429 error refers to a short per-minute (RPM/TPM) or
+ * retry-in-seconds burst limit rather than a daily (RPD) quota exhaustion.
  */
 export function isPerMinuteRateLimitError(message?: string): boolean {
   if (!message) return false;
   const lower = message.toLowerCase();
-  if (lower.includes("per day") || lower.includes("daily") || lower.includes("rpd")) {
+  if (
+    lower.includes("per day") ||
+    lower.includes("perday") ||
+    lower.includes("daily") ||
+    lower.includes("requestsperday") ||
+    /\brpd\b/.test(lower)
+  ) {
     return false;
   }
   return (
     lower.includes("per minute") ||
+    lower.includes("perminute") ||
     lower.includes("requests per minute") ||
     lower.includes("tokens per minute") ||
     /\brpm\b/.test(lower) ||
-    /\btpm\b/.test(lower)
+    /\btpm\b/.test(lower) ||
+    /please retry in \d+(?:\.\d+)?\s*s\b/.test(lower) ||
+    /retrydelay\s*:\s*\d+(?:\.\d+)?s\b/.test(lower)
   );
+}
+
+/**
+ * Extracts Google's suggested retry delay (e.g., "Please retry in 32.5s" or
+ * "retryDelay:32s") plus a small buffer, falling back to 65 seconds.
+ */
+export function parseRpmCooldownMs(message?: string): number {
+  if (!message) return RPM_COOLDOWN_MS;
+  const match =
+    message.match(/please retry in (\d+(?:\.\d+)?)\s*s\b/i) ||
+    message.match(/retryDelay\s*:\s*(\d+(?:\.\d+)?)s\b/i);
+  if (!match) return RPM_COOLDOWN_MS;
+  const seconds = Number(match[1]);
+  if (!Number.isFinite(seconds) || seconds <= 0) return RPM_COOLDOWN_MS;
+  const withBufferMs = Math.ceil((seconds + 3) * 1000);
+  return Math.min(MAX_RPM_COOLDOWN_MS, Math.max(MIN_RPM_COOLDOWN_MS, withBufferMs));
+}
+
+export function getModelCooldownRemainingSeconds(
+  record?: Pick<ModelUsageRecord, "cooldownUntil"> | null,
+  nowMs: number = Date.now(),
+): number {
+  if (!record?.cooldownUntil) return 0;
+  const until = Date.parse(record.cooldownUntil);
+  if (Number.isNaN(until) || until <= nowMs) return 0;
+  return Math.ceil((until - nowMs) / 1000);
 }
 
 /**
@@ -343,13 +380,14 @@ export async function markModelRateLimited(
   const normalized = model.toLowerCase().trim();
   const existing = usage.models[normalized] || { requestCount: 0, isRateLimited: false };
   const isShortRpm = isPerMinuteRateLimitError(errorMessage);
+  const cooldownMs = isShortRpm ? parseRpmCooldownMs(errorMessage) : 0;
 
   usage.date = today;
   usage.models[normalized] = {
     ...existing,
     isRateLimited: isShortRpm ? existing.isRateLimited : true,
     rateLimitedAt: new Date().toISOString(),
-    cooldownUntil: isShortRpm ? new Date(Date.now() + RPM_COOLDOWN_MS).toISOString() : undefined,
+    cooldownUntil: isShortRpm ? new Date(Date.now() + cooldownMs).toISOString() : undefined,
     lastError: errorMessage,
   };
 
@@ -375,6 +413,8 @@ export async function recordModelSuccess(
   usage.date = today;
   usage.models[normalized] = {
     ...existing,
+    isRateLimited: false,
+    cooldownUntil: undefined,
     requestCount: (existing.requestCount || 0) + 1,
     lastUsedAt: new Date().toISOString(),
   };

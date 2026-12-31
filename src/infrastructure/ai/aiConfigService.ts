@@ -189,7 +189,10 @@ export async function testAIConnection(
         const res = await testHostedGeminiConnection(remainingModels);
         if (Array.isArray(res.rateLimitedModels)) {
           for (const limited of res.rateLimitedModels) {
-            await markModelRateLimited(limited, "Quota exceeded (429)");
+            await markModelRateLimited(
+              limited,
+              res.rateLimitReasons?.[limited] || "Quota exceeded (429)",
+            );
           }
         }
         if (Array.isArray(res.overloadedModels)) {
