@@ -1,0 +1,897 @@
+import { normalizeMoney, roundToTwo, sumMoney } from "../../../shared/utils";
+import type { FinancialContextSnapshot } from "./financialContextBuilder";
+import {
+  getNameForLanguage,
+  resolveUserAddressingProfile,
+} from "./aiPersonality";
+
+const EASTERN_DIGIT_MAP: Record<string, string> = {
+  "٠": "0",
+  "١": "1",
+  "٢": "2",
+  "٣": "3",
+  "٤": "4",
+  "٥": "5",
+  "٦": "6",
+  "٧": "7",
+  "٨": "8",
+  "٩": "9",
+  "۰": "0",
+  "۱": "1",
+  "۲": "2",
+  "۳": "3",
+  "۴": "4",
+  "۵": "5",
+  "۶": "6",
+  "۷": "7",
+  "۸": "8",
+  "۹": "9",
+};
+
+export function normalizeLocalizedDigits(text: string): string {
+  return String(text || "").replace(/[٠-٩۰-۹]/g, (ch) => EASTERN_DIGIT_MAP[ch] ?? ch);
+}
+
+export function formatMathResult(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  const rounded = Math.abs(value - Math.round(value)) < 1e-9 ? Math.round(value) : roundToTwo(value);
+  const absFormatted = Math.abs(rounded).toLocaleString("en-US", {
+    minimumFractionDigits: rounded % 1 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+  return rounded < 0 ? `-${absFormatted}` : absFormatted;
+}
+
+export interface MathEvaluationSuccess {
+  ok: true;
+  value: number;
+  formatted: string;
+  normalizedExpression: string;
+}
+
+export interface MathEvaluationError {
+  ok: false;
+  error: string;
+}
+
+export type MathEvaluationResult = MathEvaluationSuccess | MathEvaluationError;
+
+type Token =
+  | { type: "number"; value: number }
+  | { type: "op"; value: "+" | "-" | "*" | "/" }
+  | { type: "lparen" }
+  | { type: "rparen" }
+  | { type: "percent" };
+
+function preprocessMathExpression(raw: string): string {
+  let s = normalizeLocalizedDigits(raw);
+  // Normalize Arabic decimal separator and thousands separator
+  s = s.replace(/٫/g, ".").replace(/٬/g, ",");
+  // Normalize Unicode operators
+  s = s
+    .replace(/[×✕✖·]/g, "*")
+    .replace(/[÷∕]/g, "/")
+    .replace(/[−–—]/g, "-");
+  // Remove currency tokens if accidentally passed inside an expression
+  s = s.replace(/\b(?:EGP|LE|USD|EUR|GBP|SAR|AED)\b/gi, " ");
+  s = s.replace(/(?:جنيه|ج\.م|جم|£|\$)/g, " ");
+  // Remove thousands commas between digits (e.g. 9,970 -> 9970)
+  s = s.replace(/(\d),(\d{3})(?!\d)/g, "$1$2");
+  // Repeat for multi-comma numbers like 1,234,567
+  s = s.replace(/(\d),(\d{3})(?!\d)/g, "$1$2");
+  return s.trim();
+}
+
+function tokenizeMathExpression(expr: string): Token[] | null {
+  const tokens: Token[] = [];
+  let i = 0;
+
+  while (i < expr.length) {
+    const ch = expr[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+
+    if ((ch >= "0" && ch <= "9") || (ch === "." && i + 1 < expr.length && expr[i + 1] >= "0" && expr[i + 1] <= "9")) {
+      let numStr = "";
+      let dotCount = 0;
+      while (i < expr.length && ((expr[i] >= "0" && expr[i] <= "9") || expr[i] === ".")) {
+        if (expr[i] === ".") {
+          dotCount += 1;
+          if (dotCount > 1) return null;
+        }
+        numStr += expr[i];
+        i += 1;
+      }
+      const value = Number(numStr);
+      if (!Number.isFinite(value)) return null;
+      tokens.push({ type: "number", value });
+      continue;
+    }
+
+    if (ch === "+" || ch === "-" || ch === "*" || ch === "/") {
+      tokens.push({ type: "op", value: ch });
+      i += 1;
+      continue;
+    }
+    if (ch === "(") {
+      tokens.push({ type: "lparen" });
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      tokens.push({ type: "rparen" });
+      i += 1;
+      continue;
+    }
+    if (ch === "%") {
+      tokens.push({ type: "percent" });
+      i += 1;
+      continue;
+    }
+
+    return null;
+  }
+
+  return tokens.length > 0 ? tokens : null;
+}
+
+/**
+ * Pure, deterministic recursive-descent arithmetic evaluator (no eval/Function).
+ * Supports +, -, *, /, parentheses, unary +/-, percentages, commas, and Arabic digits.
+ */
+export function evaluateMathExpression(rawExpression: string): MathEvaluationResult {
+  if (typeof rawExpression !== "string" || !rawExpression.trim()) {
+    return { ok: false, error: "Expression is empty." };
+  }
+
+  const normalized = preprocessMathExpression(rawExpression);
+  if (!normalized || normalized.length > 300) {
+    return { ok: false, error: "Expression is empty or too long." };
+  }
+
+  const tokens = tokenizeMathExpression(normalized);
+  if (!tokens) {
+    return { ok: false, error: `Unsupported characters in expression: "${rawExpression}"` };
+  }
+
+  // Insert implicit multiplication for cases like "2(3+4)" or "(2)(3)"
+  const expanded: Token[] = [];
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    const cur = tokens[idx];
+    const prev = expanded[expanded.length - 1];
+    if (
+      prev &&
+      ((prev.type === "number" && cur.type === "lparen") ||
+        (prev.type === "rparen" && (cur.type === "lparen" || cur.type === "number")) ||
+        (prev.type === "percent" && (cur.type === "lparen" || cur.type === "number")))
+    ) {
+      expanded.push({ type: "op", value: "*" });
+    }
+    expanded.push(cur);
+  }
+
+  let pos = 0;
+  let depth = 0;
+
+  const peek = (): Token | undefined => expanded[pos];
+  const consume = (): Token => expanded[pos++];
+
+  const parseExpression = (): number => {
+    let left = parseTerm();
+    while (true) {
+      const tok = peek();
+      if (tok && tok.type === "op" && (tok.value === "+" || tok.value === "-")) {
+        consume();
+        const right = parseTerm();
+        left = tok.value === "+" ? left + right : left - right;
+      } else {
+        break;
+      }
+    }
+    return left;
+  };
+
+  const parseTerm = (): number => {
+    let left = parseUnary();
+    while (true) {
+      const tok = peek();
+      if (tok && tok.type === "op" && (tok.value === "*" || tok.value === "/")) {
+        consume();
+        const right = parseUnary();
+        if (tok.value === "/") {
+          if (Math.abs(right) < 1e-12) {
+            throw new Error("Division by zero.");
+          }
+          left = left / right;
+        } else {
+          left = left * right;
+        }
+      } else {
+        break;
+      }
+    }
+    return left;
+  };
+
+  const parseUnary = (): number => {
+    const tok = peek();
+    if (tok && tok.type === "op" && (tok.value === "+" || tok.value === "-")) {
+      consume();
+      const val = parseUnary();
+      return tok.value === "-" ? -val : val;
+    }
+    return parsePostfix();
+  };
+
+  const parsePostfix = (): number => {
+    let val = parsePrimary();
+    while (peek()?.type === "percent") {
+      consume();
+      val = val / 100;
+    }
+    return val;
+  };
+
+  const parsePrimary = (): number => {
+    const tok = peek();
+    if (!tok) {
+      throw new Error("Unexpected end of expression.");
+    }
+    if (tok.type === "number") {
+      consume();
+      return tok.value;
+    }
+    if (tok.type === "lparen") {
+      depth += 1;
+      if (depth > 20) throw new Error("Expression parentheses too deep.");
+      consume();
+      const val = parseExpression();
+      const closing = peek();
+      if (!closing || closing.type !== "rparen") {
+        throw new Error("Unmatched opening parenthesis.");
+      }
+      consume();
+      depth -= 1;
+      return val;
+    }
+    throw new Error("Invalid syntax in expression.");
+  };
+
+  try {
+    const rawVal = parseExpression();
+    if (pos !== expanded.length) {
+      return { ok: false, error: "Unexpected trailing tokens in expression." };
+    }
+    if (!Number.isFinite(rawVal)) {
+      return { ok: false, error: "Expression resulted in a non-finite number." };
+    }
+    // Clean IEEE-754 floating-point noise (e.g. 0.1 + 0.2 -> 0.3)
+    const cleaned =
+      Math.abs(rawVal - Math.round(rawVal)) < 1e-9
+        ? Math.round(rawVal)
+        : Math.round(rawVal * 1_000_000) / 1_000_000;
+    return {
+      ok: true,
+      value: cleaned,
+      formatted: formatMathResult(cleaned),
+      normalizedExpression: normalized,
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "Invalid arithmetic expression." };
+  }
+}
+
+export interface MathEquationMismatch {
+  rawMatch: string;
+  expression: string;
+  statedRaw: string;
+  statedValue: number;
+  expectedValue: number;
+  expectedFormatted: string;
+  index: number;
+}
+
+export interface MathValidationResult {
+  valid: boolean;
+  checkedCount: number;
+  mismatches: MathEquationMismatch[];
+  computedValues: number[];
+}
+
+function parseFormattedNumberToken(raw: string): number {
+  const norm = normalizeLocalizedDigits(raw)
+    .replace(/٫/g, ".")
+    .replace(/٬/g, ",")
+    .replace(/[−–—]/g, "-")
+    .replace(/,/g, "")
+    .trim();
+  return Number(norm);
+}
+
+/**
+ * Scans an AI reply for stated arithmetic equations (e.g., `9,970 + 899 - (3,959 + 1,925) = 7,045`
+ * or `10,869 - 5,884 يساوي 5,085`) and verifies every one against the deterministic calculator.
+ */
+export function extractAndValidateEquations(text: string): MathValidationResult {
+  const mismatches: MathEquationMismatch[] = [];
+  const computedValues: number[] = [];
+  let checkedCount = 0;
+
+  if (!text || !text.trim()) {
+    return { valid: true, checkedCount: 0, mismatches: [], computedValues: [] };
+  }
+
+  const normalizedText = normalizeLocalizedDigits(text);
+
+  // Match arithmetic expression containing at least one operator followed by = / ≈ / يساوي / equals and a number.
+  // Supports markdown bolding around the result like `= **7,045**` or `= **4,985 جنيه**`.
+  const eqRegex =
+    /((?:\(\s*)?-?\d[\d,]*(?:\.\d+)?(?:\s*\))?(?:\s*[+\-*×÷/−–]\s*(?:\(\s*)*-?\d[\d,]*(?:\.\d+)?(?:\s*\))*)+)\s*(?:=|≈|يساوي|تساوي|equals)\s*\*{0,2}(-?\d[\d,]*(?:\.\d+)?)\*{0,2}/gi;
+
+  let match: RegExpExecArray | null;
+  while ((match = eqRegex.exec(normalizedText)) !== null) {
+    const rawMatch = match[0];
+    const expr = match[1].trim();
+    const statedRaw = match[2].trim();
+
+    // Skip date patterns like 2026-12-31 = ... or 30/12 = ...
+    if (/^\d{4}-\d{2}-\d{2}$/.test(expr) || /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/.test(expr)) {
+      continue;
+    }
+
+    const evalRes = evaluateMathExpression(expr);
+    if (!evalRes.ok) continue;
+
+    const statedValue = parseFormattedNumberToken(statedRaw);
+    if (!Number.isFinite(statedValue)) continue;
+
+    checkedCount += 1;
+    computedValues.push(evalRes.value);
+
+    const diff = Math.abs(evalRes.value - statedValue);
+    if (diff > 0.015) {
+      mismatches.push({
+        rawMatch,
+        expression: expr,
+        statedRaw,
+        statedValue,
+        expectedValue: evalRes.value,
+        expectedFormatted: evalRes.formatted,
+        index: match.index,
+      });
+    }
+  }
+
+  return {
+    valid: mismatches.length === 0,
+    checkedCount,
+    mismatches,
+    computedValues,
+  };
+}
+
+/**
+ * Deterministically patches any wrong equation results in a reply text with exact calculator output.
+ * Guarantees a wrong arithmetic equation is never shown even if LLM regeneration still slips.
+ */
+export function repairEquationsInText(
+  text: string,
+  mismatches: MathEquationMismatch[],
+): string {
+  if (!text || mismatches.length === 0) return text;
+
+  let updated = text;
+  // Replace from back to front or by exact rawMatch replacement
+  for (const m of mismatches) {
+    // Replace the stated wrong value at the end of the matched equation segment
+    const escapedStated = m.statedRaw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const repairedSegment = m.rawMatch.replace(
+      new RegExp(`(${escapedStated})(\\*{0,2})$`),
+      `${m.expectedFormatted}$2`,
+    );
+    if (repairedSegment !== m.rawMatch) {
+      updated = updated.replace(m.rawMatch, repairedSegment);
+    }
+  }
+  return updated;
+}
+
+export interface WrongUserMathClaim {
+  expression: string;
+  claimedValue: number;
+  claimedRaw: string;
+  actualValue: number;
+  actualFormatted: string;
+  difference: number;
+}
+
+/**
+ * Detects when the user's message contains an arithmetic calculation alongside a stated result
+ * that is mathematically incorrect (e.g., "9,970 + 899 - (3,959 + 1,925) = 5,900 صح؟").
+ */
+export function detectWrongUserMathClaim(userText: string): WrongUserMathClaim | null {
+  if (!userText || !userText.trim()) return null;
+  const normalized = normalizeLocalizedDigits(userText);
+
+  // 1. Direct equation in user prompt: `9,970 + 899 - (3,959 + 1,925) = 5,900`
+  const direct = extractAndValidateEquations(normalized);
+  if (direct.mismatches.length > 0) {
+    const first = direct.mismatches[0];
+    return {
+      expression: first.expression,
+      claimedValue: first.statedValue,
+      claimedRaw: first.statedRaw,
+      actualValue: first.expectedValue,
+      actualFormatted: first.expectedFormatted,
+      difference: roundToTwo(Math.abs(first.statedValue - first.expectedValue)),
+    };
+  }
+
+  // 2. Arithmetic expression followed by prose claim like "يبقى فاضل 5,900 صح؟" or "so that leaves 5,900 right?"
+  const exprMatch = normalized.match(
+    /((?:\(\s*)?-?\d[\d,]*(?:\.\d+)?(?:\s*\))?(?:\s*[+\-*×÷/−–]\s*(?:\(\s*)*-?\d[\d,]*(?:\.\d+)?(?:\s*\))*)+)/,
+  );
+  if (exprMatch) {
+    const expr = exprMatch[1].trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(expr) && !/^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/.test(expr)) {
+      const evalRes = evaluateMathExpression(expr);
+      if (evalRes.ok) {
+        const afterExpr = normalized.slice((exprMatch.index ?? 0) + exprMatch[0].length);
+        const claimMatch = afterExpr.match(
+          /(?:=|≈|يبقى|يعني|الناتج|النتيجة|المتبقي|فاضل|باقي|طلع|تطلع|يطلع|يساوي|equals|is|makes|leaves|left|gives|total|get|result)\D{0,24}(-?\d[\d,]*(?:\.\d+)?)/i,
+        ) || afterExpr.match(/(-?\d[\d,]*(?:\.\d+)?)\s*(?:جنيه|ج\.م|egp)?\s*(?:صح|مظبوط|مزبوط|right|correct)\b/i);
+
+        if (claimMatch) {
+          const claimedRaw = claimMatch[1];
+          const claimedValue = parseFormattedNumberToken(claimedRaw);
+          if (Number.isFinite(claimedValue) && Math.abs(claimedValue - evalRes.value) > 0.015) {
+            return {
+              expression: expr,
+              claimedValue,
+              claimedRaw,
+              actualValue: evalRes.value,
+              actualFormatted: evalRes.formatted,
+              difference: roundToTwo(Math.abs(claimedValue - evalRes.value)),
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Extracts standalone arithmetic expressions from the user's message so we can
+ * pre-evaluate them deterministically and validate the assistant's final answer.
+ */
+export function extractUserArithmeticExpressions(
+  userText: string,
+): Array<{ expression: string; value: number; formatted: string }> {
+  if (!userText || !userText.trim()) return [];
+  const normalized = normalizeLocalizedDigits(userText);
+  const results: Array<{ expression: string; value: number; formatted: string }> = [];
+  const seen = new Set<string>();
+
+  const exprRegex =
+    /((?:\(\s*)?-?\d[\d,]*(?:\.\d+)?(?:\s*\))?(?:\s*[+\-*×÷/−–]\s*(?:\(\s*)*-?\d[\d,]*(?:\.\d+)?(?:\s*\))*)+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = exprRegex.exec(normalized)) !== null) {
+    const expr = match[1].trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(expr) || /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/.test(expr)) {
+      continue;
+    }
+    const evaluated = evaluateMathExpression(expr);
+    if (evaluated.ok && !seen.has(evaluated.normalizedExpression)) {
+      seen.add(evaluated.normalizedExpression);
+      results.push({
+        expression: expr,
+        value: evaluated.value,
+        formatted: evaluated.formatted,
+      });
+    }
+  }
+
+  return results;
+}
+
+function replyContainsNumericValue(replyText: string, targetValue: number): boolean {
+  const normalized = normalizeLocalizedDigits(replyText);
+  const matches = normalized.match(/-?\d[\d,]*(?:\.\d+)?/g) || [];
+  for (const raw of matches) {
+    const val = parseFormattedNumberToken(raw);
+    if (Number.isFinite(val) && Math.abs(val - targetValue) <= 0.015) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if the assistant reply sycophantically agrees with a user's wrong math claim
+ * or omits the verified correct number.
+ */
+export function detectSycophanticAgreement(
+  replyText: string,
+  wrongClaim: WrongUserMathClaim,
+): boolean {
+  if (!replyText || !replyText.trim()) return true;
+  const lower = normalizeLocalizedDigits(replyText).toLowerCase();
+
+  // Unqualified agreement phrases in English & Arabic
+  const sycophanticPatterns: RegExp[] = [
+    /\b(?:exactly right|you(?:'re| are) right|that(?:'s| is) right|spot on|you nailed it|correct!|yes,\s*(?:that(?:'s| is)|it(?:'s| is))\s*(?:right|correct))\b/i,
+    /(?:^|[\s،.!؟])(?:بالظبط|بالضبط|حسابك\s*صح|كلامك\s*صح|إجابتك\s*صح|فعلاً\s*صح|صح\s*جد[ااً]|مظبوط\s*جد[ااً]|تمام\s*مظبوط|مظبوط\s*بالظبط)/i,
+  ];
+
+  // Check if reply explicitly negates / corrects
+  const explicitCorrectionPatterns: RegExp[] = [
+    /\b(?:not right|not correct|incorrect|actually|isn't|is not|doesn't equal|off by|wrong|instead)\b/i,
+    /(?:لأ|لا،|مش\s*صح|مش\s*مظبوط|مش\s*مزبوط|مش\s*دقيق|غلط|الصح|الصحيح|الناتج\s*الصح|الناتج\s*الحقيقي|الفرق)/i,
+  ];
+
+  const hasCorrectValue = replyContainsNumericValue(replyText, wrongClaim.actualValue);
+  if (!hasCorrectValue) {
+    return true;
+  }
+
+  const hasSycophancy = sycophanticPatterns.some((rx) => rx.test(lower));
+  const hasExplicitCorrection = explicitCorrectionPatterns.some((rx) => rx.test(lower));
+
+  // If the model starts with sycophantic praise without correcting, reject it
+  if (hasSycophancy && !hasExplicitCorrection) {
+    return true;
+  }
+  // Even if it mentions the number later, opening with "exactly right" / "بالظبط" is sycophantic
+  const opening = lower.slice(0, 90);
+  if (sycophanticPatterns.some((rx) => rx.test(opening))) {
+    return true;
+  }
+
+  return false;
+}
+
+export function buildDeterministicMathCorrection(
+  wrongClaim: WrongUserMathClaim,
+  language: "ar" | "en",
+  userDisplayName?: string | null,
+): string {
+  const diffFormatted = formatMathResult(wrongClaim.difference);
+  const profile = resolveUserAddressingProfile(userDisplayName);
+  const name = getNameForLanguage(profile, language);
+  if (language === "en") {
+    const prefix = name ? `Hey ${name}, actually` : "Actually";
+    return `${prefix}, ${wrongClaim.claimedRaw} is not right. Calculating ${wrongClaim.expression} gives **${wrongClaim.actualFormatted}** (a difference of ${diffFormatted}).`;
+  }
+  const prefixAr = name ? `يا ${name}، لأ مش` : "لأ، مش";
+  return `${prefixAr} ${wrongClaim.claimedRaw} — الناتج الصح لحسبة (${wrongClaim.expression}) هو **${wrongClaim.actualFormatted}** (الفرق ${diffFormatted}).`;
+}
+
+export interface HypotheticalAccountingSummary {
+  isHypothetical: boolean;
+  liquidityMode: "adds_to_future_income" | "replaces_current_liquidity";
+  actualCurrentLiquidity: number;
+  remainingBudgetsPlannedSpend: number;
+  actualMonthlyObligations: number;
+  actualTotalDebtRemaining: number;
+  promptBlock: string;
+}
+
+/**
+ * Analyzes whether a user prompt is a hypothetical/planning scenario and computes
+ * deterministic Actual vs Assumed accounting rules so hypothetical answers remain
+ * consistent across different phrasings.
+ */
+export function analyzeHypotheticalQuery(
+  userText: string,
+  snapshot: FinancialContextSnapshot,
+): HypotheticalAccountingSummary {
+  const text = normalizeLocalizedDigits(userText || "").trim();
+  const isHypothetical =
+    /\b(?:what\s+if|suppose|assuming|assume|if\s+i\s+(?:get|earn|receive|make|spend|pay|save|add)|hypothetically|next\s+month(?:'s)?\s+(?:salary|income)|future\s+income|scenario|plan\s+if)\b/i.test(
+      text,
+    ) ||
+    /(?:لو\s+(?:جالي|هيجيلي|قبضت|هقبض|معايا|صرفت|دفعت|حطيت|وفرت|زودت)|افترض|نفترض|بافتراض|تخيل|المرتب\s*الجاي|الشهر\s*الجاي|سيناريو|خطة\s*لو)/i.test(
+      text,
+    );
+
+  const replacesLiquidity =
+    /\b(?:ignore\s+(?:my\s+)?current\s+(?:balance|liquidity|cash)|without\s+(?:my\s+)?current\s+(?:balance|liquidity|cash)|from\s+(?:the\s+)?(?:new\s+|future\s+)?(?:salary|income)\s+(?:only|alone)|starting\s+from\s+(?:zero|0)|instead\s+of\s+(?:my\s+)?current)\b/i.test(
+      text,
+    ) ||
+    /(?:من\s*غير\s*(?:الرصيد|السيولة|الكاش)\s*الحالي|بدون\s*(?:الرصيد|السيولة)\s*الحالي|على\s*(?:المرتب|الدخل)\s*(?:الجديد\s*)?(?:بس|فقط|لوحده)|تجاهل\s*(?:الرصيد|السيولة)\s*الحالي|بدل\s*(?:الرصيد|السيولة)\s*الحالي)/i.test(
+      text,
+    );
+
+  const liquidityMode: HypotheticalAccountingSummary["liquidityMode"] =
+    replacesLiquidity ? "replaces_current_liquidity" : "adds_to_future_income";
+
+  const actualCurrentLiquidity = normalizeMoney(snapshot.wallets.totalLiquidBalance);
+  const remainingBudgetsPlannedSpend = sumMoney(
+    snapshot.budgets,
+    (b) => Math.max(0, normalizeMoney(b.remaining)),
+  );
+  const actualMonthlyObligations = normalizeMoney(
+    snapshot.debts.monthlyMinimumObligations,
+  );
+  const actualTotalDebtRemaining = normalizeMoney(
+    snapshot.debts.totalIOweRemaining,
+  );
+
+  const modeDescription =
+    liquidityMode === "adds_to_future_income"
+      ? "Current liquidity ADDS to assumed future income (Total available cash = Actual current liquidity + Assumed future income). State this assumption explicitly."
+      : "User requested calculating from assumed future income ALONE (Current liquidity is EXCLUDED / NOT added). State this assumption explicitly.";
+
+  const promptBlock = isHypothetical
+    ? [
+        "[HYPOTHETICAL_SCENARIO_ACCOUNTING — MANDATORY RULES]",
+        `1. Clearly label every figure as [Actual] vs [Assumed]:`,
+        `   - [Actual] Current liquid balance: ${formatMathResult(actualCurrentLiquidity)} ${snapshot.currency}`,
+        `   - [Actual - Planned Spend, NOT extra cash] Remaining budgets total: ${formatMathResult(remainingBudgetsPlannedSpend)} ${snapshot.currency}`,
+        `   - [Actual - Obligations] Monthly minimum debt obligations: ${formatMathResult(actualMonthlyObligations)} ${snapshot.currency} (Total I owe remaining: ${formatMathResult(actualTotalDebtRemaining)} ${snapshot.currency})`,
+        `   - [Assumed] Any future income, bonus, or hypothetical expense stated by the user.`,
+        `2. Liquidity rule: ${modeDescription}`,
+        `3. CRITICAL BUDGET RULE: Remaining budgets (${formatMathResult(remainingBudgetsPlannedSpend)}) are PLANNED FUTURE SPEND (outflows), NEVER extra cash or income. NEVER add remaining budgets to available cash! Subtract planned spend and obligations from available cash.`,
+        `4. Use the local "calculate" tool for EVERY sum/subtraction in this scenario — NEVER compute in your head.`,
+      ].join("\n")
+    : "";
+
+  return {
+    isHypothetical,
+    liquidityMode,
+    actualCurrentLiquidity,
+    remainingBudgetsPlannedSpend,
+    actualMonthlyObligations,
+    actualTotalDebtRemaining,
+    promptBlock,
+  };
+}
+
+function collectNumbersFromUnknown(value: unknown, out: Set<number>, depth = 0): void {
+  if (depth > 8 || value === null || value === undefined) return;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    out.add(value);
+    out.add(Math.abs(value));
+    out.add(Math.round(value));
+    out.add(Math.round(Math.abs(value)));
+    out.add(roundToTwo(value));
+    out.add(roundToTwo(Math.abs(value)));
+    return;
+  }
+  if (typeof value === "string") {
+    const norm = normalizeLocalizedDigits(value);
+    const nums = norm.match(/-?\d[\d,]*(?:\.\d+)?/g);
+    if (nums) {
+      for (const n of nums) {
+        const parsed = parseFormattedNumberToken(n);
+        if (Number.isFinite(parsed)) {
+          out.add(parsed);
+          out.add(Math.abs(parsed));
+          out.add(Math.round(parsed));
+          out.add(Math.round(Math.abs(parsed)));
+        }
+      }
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectNumbersFromUnknown(item, out, depth + 1);
+    }
+    return;
+  }
+  if (typeof value === "object") {
+    for (const val of Object.values(value as Record<string, unknown>)) {
+      collectNumbersFromUnknown(val, out, depth + 1);
+    }
+  }
+}
+
+export interface GroundedNumberValidationResult {
+  valid: boolean;
+  ungroundedNumbers: Array<{ raw: string; value: number }>;
+}
+
+/**
+ * Strips date/time strings and markdown list markers so they are not mistaken
+ * for ungrounded financial figures.
+ */
+function maskNonFinancialNumericTokens(text: string): string {
+  return normalizeLocalizedDigits(text)
+    // ISO dates: 2026-12-31
+    .replace(/\b\d{4}-\d{1,2}-\d{1,2}\b/g, " ")
+    // Slash dates: 31/12/2026 or 30/12
+    .replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, " ")
+    // Times: 14:30 or 9:05 AM/PM
+    .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm|ص|م)?\b/gi, " ")
+    // Numbered markdown list prefixes at start of line: "1. " "2) "
+    .replace(/^\s*\d{1,2}[.)]\s+/gm, " ")
+    // Years like 2024..2035
+    .replace(/\b20[2-3]\d\b/g, " ");
+}
+
+/**
+ * Validates that every financial/metric number stated in an AI reply (or daily message)
+ * is grounded in the local snapshot, tool outputs, calculator results, or user-provided numbers.
+ */
+export function validateGroundedNumbers(
+  replyText: string,
+  sources: {
+    snapshot?: unknown;
+    toolOutputs?: unknown[];
+    userTexts?: string[];
+    calculatedValues?: number[];
+  },
+): GroundedNumberValidationResult {
+  if (!replyText || !replyText.trim()) {
+    return { valid: true, ungroundedNumbers: [] };
+  }
+
+  const allowed = new Set<number>();
+  collectNumbersFromUnknown(sources.snapshot, allowed);
+  if (sources.toolOutputs) {
+    for (const out of sources.toolOutputs) {
+      collectNumbersFromUnknown(out, allowed);
+    }
+  }
+  if (sources.userTexts) {
+    for (const txt of sources.userTexts) {
+      collectNumbersFromUnknown(txt, allowed);
+    }
+  }
+  if (sources.calculatedValues) {
+    for (const v of sources.calculatedValues) {
+      collectNumbersFromUnknown(v, allowed);
+    }
+  }
+
+  // Also allow intermediate sums/differences from valid equations already verified in the reply
+  const eqCheck = extractAndValidateEquations(replyText);
+  for (const v of eqCheck.computedValues) {
+    collectNumbersFromUnknown(v, allowed);
+  }
+
+  const allowedArray = Array.from(allowed);
+  const isValueAllowed = (val: number): boolean => {
+    const absVal = Math.abs(val);
+    if (allowed.has(val) || allowed.has(absVal)) return true;
+    // Allow rounding tolerance when a snapshot float (e.g. 1234.6) is displayed rounded (1235)
+    for (const candidate of allowedArray) {
+      const diff = Math.abs(candidate - val);
+      const absDiff = Math.abs(Math.abs(candidate) - absVal);
+      if (diff <= 0.02 || absDiff <= 0.02) return true;
+      if (Number.isInteger(val) && (Math.abs(Math.round(candidate) - val) === 0 || Math.abs(Math.round(Math.abs(candidate)) - absVal) === 0)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const masked = maskNonFinancialNumericTokens(replyText);
+  const ungrounded: Array<{ raw: string; value: number }> = [];
+  const seen = new Set<string>();
+
+  const tokenRegex = /(-?\d[\d,]*(?:\.\d+)?)\s*(%|جنيه|ج\.م|جم|egp|le|usd|eur|sar|aed|£|\$)?/gi;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRegex.exec(masked)) !== null) {
+    const rawNum = match[1];
+    const unit = (match[2] || "").trim();
+    const val = parseFormattedNumberToken(rawNum);
+    if (!Number.isFinite(val)) continue;
+
+    // Ignore small non-currency conversational numbers (0..10) like "2 options" or "3 days"
+    // unless explicitly attached to a currency or percent unit
+    if (!unit && Math.abs(val) <= 10 && Number.isInteger(val)) {
+      continue;
+    }
+
+    if (!isValueAllowed(val) && !seen.has(rawNum)) {
+      seen.add(rawNum);
+      ungrounded.push({ raw: rawNum, value: val });
+    }
+  }
+
+  return {
+    valid: ungrounded.length === 0,
+    ungroundedNumbers: ungrounded,
+  };
+}
+
+/**
+ * Validates that an Arabic daily message's title and body contain ONLY numbers
+ * present in the daily SQLite snapshot.
+ */
+export function validateDailyMessageNumbers(
+  title: string,
+  body: string,
+  snapshot: Record<string, unknown>,
+): GroundedNumberValidationResult {
+  return validateGroundedNumbers(`${title}\n${body}`, { snapshot });
+}
+
+/**
+ * Detects claims in AI chat text that a confirmation / proposal card is shown
+ * or ready for the user to tap Confirm.
+ */
+export function detectPhantomCardClaim(text: string): boolean {
+  if (!text || !text.trim()) return false;
+  // Ignore honest negative statements explaining that no card was created / creation failed
+  if (
+    /\b(?:no\s+(?:confirmation|proposal)\s+card|could\s+not\s+create\s+(?:a\s+)?(?:confirmation|proposal)\s+card|failed\s+to\s+create\s+(?:a\s+)?(?:confirmation|proposal)\s+card)\b/i.test(
+      text,
+    ) ||
+    /(?:متعملش\s*كارت\s*تأكيد|مقدرتش\s*أجهّ?ز\s*كارت\s*التأكيد|لم\s*يتم\s*إنشاء\s*(?:كارت|بطاقة)\s*التأكيد)/.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  const patterns: RegExp[] = [
+    /\b(?:confirmation\s+card|confirm\s+card|proposal\s+card|review\s*(?:&|and)\s*confirm\s*(?:card|below)?|tap\s+confirm|press\s+confirm|click\s+confirm|card\s+below|card\s+on\s+screen|below\s+to\s+confirm|ready\s+to\s+confirm)\b/i,
+    /(?:كارت\s*(?:التأكيد|المراجعة|الاقتراح)|بطاقة\s*(?:التأكيد|المراجعة)|دوس\s*(?:على\s*)?تأكيد|اضغط\s*(?:على\s*)?تأكيد|الكارت\s*(?:اللي\s*)?(?:تحت|أسفل|ظاهر|قدامك)|راجع\s*(?:المعاملات|المعاملة|الكارت).{0,25}تأكيد|جهزتلك\s*كارت)/i,
+  ];
+  return patterns.some((rx) => rx.test(text));
+}
+
+/**
+ * Removes sentences containing phantom card/confirm claims when no real proposal
+ * object was created this turn, and appends an honest failure reason if a proposal
+ * attempt failed.
+ */
+export function sanitizeReplyWithoutProposals(
+  replyText: string,
+  language: "ar" | "en",
+  proposalFailureReasons: string[],
+): string {
+  const sentences = replyText
+    .split(/(?<=[.!؟\n])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const cleanedSentences = sentences.filter((s) => !detectPhantomCardClaim(s));
+  let cleaned = cleanedSentences.join(" ").trim();
+
+  if (proposalFailureReasons.length > 0) {
+    const reasonText = Array.from(new Set(proposalFailureReasons)).join("; ");
+    const failureNote =
+      language === "en"
+        ? `Could not create a confirmation card: ${reasonText}.`
+        : `مقدرتش أجهّز كارت التأكيد بسبب: ${reasonText}.`;
+    cleaned = cleaned ? `${cleaned}\n\n${failureNote}` : failureNote;
+  } else if (!cleaned) {
+    cleaned =
+      language === "en"
+        ? "No confirmation card was created for this request. Please clarify the transaction details (amount, type, and description) so I can prepare one."
+        : "متعملش كارت تأكيد للطلب ده. وضّحلي تفاصيل المعاملة (المبلغ والنوع والوصف) عشان أجهزهالك صح.";
+  }
+
+  return cleaned;
+}
+
+/**
+ * Deterministic grounded fallback if the LLM still produces invented numbers after regeneration.
+ */
+export function buildGroundedFallbackReply(
+  snapshot: FinancialContextSnapshot,
+  language: "ar" | "en",
+): string {
+  const cur =
+    snapshot.currency === "GBP" || snapshot.currency === "EGP"
+      ? language === "en"
+        ? "EGP"
+        : "جنيه"
+      : snapshot.currency;
+  const spent = formatMathResult(snapshot.summary.totalExpenses);
+  const income = formatMathResult(snapshot.summary.totalIncome);
+  const net = formatMathResult(snapshot.summary.netCashFlow);
+  const liquid = formatMathResult(snapshot.wallets.totalLiquidBalance);
+
+  if (language === "en") {
+    return `Based on your verified local records for ${snapshot.period.label} (${snapshot.period.startDate} to ${snapshot.period.endDate}): expenses are **${spent} ${cur}**, income is **${income} ${cur}**, net cash flow is **${net} ${cur}**, and total liquid balance is **${liquid} ${cur}**. Any figure not listed in your local records is unavailable.`;
+  }
+  return `بناءً على بياناتك المحلية المؤكدة لفترة ${snapshot.period.label} (${snapshot.period.startDate} إلى ${snapshot.period.endDate}): المصاريف **${spent} ${cur}**، الدخل **${income} ${cur}**، الصافي **${net} ${cur}**، وإجمالي السيولة **${liquid} ${cur}**. أي رقم مش موجود في سجلاتك المحلية غير متاح.`;
+}

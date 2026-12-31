@@ -96,6 +96,17 @@ export interface NotableTransactionSnapshot {
   isAnomaly?: boolean;
 }
 
+export interface RecentTransactionSnapshot {
+  date: string;
+  time?: string;
+  type: "income" | "expense";
+  amount: number;
+  description: string;
+  category: string;
+  wallet?: string;
+  budget?: string;
+}
+
 export interface FinancialContextSnapshot {
   generatedForDate: string;
   currency: string;
@@ -105,6 +116,13 @@ export interface FinancialContextSnapshot {
     incomeTotal: number;
     transactionCount: number;
   };
+  yesterdaySummary: {
+    date: string;
+    expenseTotal: number;
+    incomeTotal: number;
+    transactionCount: number;
+  };
+  recentTransactions: RecentTransactionSnapshot[];
   period: {
     label: AnalysisPeriodFilter;
     startDate: string;
@@ -164,7 +182,9 @@ export interface FinancialContextSnapshot {
 function safeParseDate(value: string): Date | null {
   try {
     const parsed = parseISO(value);
-    return isValid(parsed) ? parsed : null;
+    if (isValid(parsed)) return parsed;
+    const fallback = new Date(value);
+    return isValid(fallback) ? fallback : null;
   } catch {
     return null;
   }
@@ -591,8 +611,14 @@ export function buildFinancialContext(
     const parsed = safeParseDate(raw);
     return parsed ? format(parsed, "yyyy-MM-dd") : raw.slice(0, 10);
   };
+  const formatLocalTime = (raw: string): string | undefined => {
+    const parsed = safeParseDate(raw);
+    return parsed ? format(parsed, "HH:mm") : undefined;
+  };
 
   const todayKey = format(referenceDate, "yyyy-MM-dd");
+  const yesterdayKey = format(subDays(referenceDate, 1), "yyyy-MM-dd");
+
   const todayTransactions = eligibleTransactions.filter(
     (tx) => formatLocalDate(tx.date) === todayKey,
   );
@@ -604,6 +630,75 @@ export function buildFinancialContext(
     todayTransactions.filter((t) => t.type === "income"),
     (t) => t.amount,
   );
+
+  const yesterdayTransactions = eligibleTransactions.filter(
+    (tx) => formatLocalDate(tx.date) === yesterdayKey,
+  );
+  const yesterdayExpenseTotal = sumMoney(
+    yesterdayTransactions.filter((t) => t.type === "expense"),
+    (t) => t.amount,
+  );
+  const yesterdayIncomeTotal = sumMoney(
+    yesterdayTransactions.filter((t) => t.type === "income"),
+    (t) => t.amount,
+  );
+
+  const walletNameMap = new Map(
+    visibleWallets.map((w) => [w.id, w.name]),
+  );
+  const budgetNameMap = new Map(
+    activeBudgets.map((b) => [b.id, b.name]),
+  );
+
+  // Build recent transactions list: ALWAYS include all today + yesterday transactions
+  // plus newest overall transactions up to 25 items so small recent edits are never invisible.
+  const sortedByDateDesc = [...eligibleTransactions].sort((a, b) => {
+    const da = safeParseDate(a.date)?.getTime() ?? 0;
+    const dbTime = safeParseDate(b.date)?.getTime() ?? 0;
+    return dbTime - da;
+  });
+  const recentPicked: Transaction[] = [];
+  const recentPickedIds = new Set<string>();
+  for (const tx of sortedByDateDesc) {
+    const key = formatLocalDate(tx.date);
+    if (key === todayKey || key === yesterdayKey) {
+      recentPicked.push(tx);
+      recentPickedIds.add(tx.id);
+    }
+  }
+  for (const tx of sortedByDateDesc) {
+    if (recentPicked.length >= 25) break;
+    if (!recentPickedIds.has(tx.id)) {
+      recentPicked.push(tx);
+      recentPickedIds.add(tx.id);
+    }
+  }
+  const recentTransactions: RecentTransactionSnapshot[] = recentPicked
+    .sort((a, b) => {
+      const da = safeParseDate(a.date)?.getTime() ?? 0;
+      const dbTime = safeParseDate(b.date)?.getTime() ?? 0;
+      return dbTime - da;
+    })
+    .slice(0, 25)
+    .map((tx) => {
+      const localTime = formatLocalTime(tx.date);
+      const walletName = tx.accountId ? walletNameMap.get(tx.accountId) : undefined;
+      const budgetName = tx.budgetId ? budgetNameMap.get(tx.budgetId) : undefined;
+      return {
+        date: formatLocalDate(tx.date),
+        ...(localTime ? { time: localTime } : {}),
+        type: tx.type === "income" ? "income" : "expense",
+        amount: normalizeMoney(tx.amount),
+        description: (tx.description || (tx.type === "income" ? "Income" : "Expense"))
+          .trim()
+          .slice(0, 60),
+        category:
+          (tx.categoryId ? categoryMap.get(tx.categoryId)?.name : undefined) ??
+          "Uncategorized",
+        ...(walletName ? { wallet: walletName } : {}),
+        ...(budgetName ? { budget: budgetName } : {}),
+      };
+    });
 
   const toNotable = (tx: Transaction): NotableTransactionSnapshot => ({
     description: (tx.description || "Expense").trim().slice(0, 60),
@@ -644,6 +739,13 @@ export function buildFinancialContext(
       incomeTotal: todayIncomeTotal,
       transactionCount: todayTransactions.length,
     },
+    yesterdaySummary: {
+      date: yesterdayKey,
+      expenseTotal: yesterdayExpenseTotal,
+      incomeTotal: yesterdayIncomeTotal,
+      transactionCount: yesterdayTransactions.length,
+    },
+    recentTransactions,
     period: {
       label: periodLabel,
       startDate: format(startDate, "yyyy-MM-dd"),

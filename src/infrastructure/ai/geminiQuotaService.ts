@@ -1,36 +1,46 @@
 /**
  * Gemini Quota & Multi-Model Service
  *
- * Manages daily rate-limit tracking and automatic multi-model fallback for Google Gemini.
- * Uses the exact models and rate limits from Google AI Studio (aistudio.google.com/rate-limit).
+ * Manages daily rate-limit tracking (persisted per local day) and session-only
+ * overload/pressure fallback (in-memory only, resets on app restart) for Google Gemini.
  *
- * Models with active free-tier quota:
- * - gemini-3.5-flash-lite: 500 RPD, 15 RPM (High quota — default Auto workhorse)
- * - gemini-3.1-flash-lite: 500 RPD, 15 RPM (High quota)
- * - gemini-3.6-flash: 20 RPD, 5 RPM
- * - gemini-3.8-flash: 20 RPD, 5 RPM
- * - gemini-3-flash: 20 RPD, 5 RPM
- * - gemini-2.5-flash: 20 RPD, 5 RPM
- * - gemini-2.5-flash-lite: 20 RPD, 10 RPM
- * - gemini-4-hydrogen: 20 RPD, 5 RPM (Flagship smart model, selectable in picker)
- * - gemma-4-31b: 14,400 RPD, 30 RPM (Ultra-high-quota workhorse & final fallback)
- * - gemma-4-26b: 14,400 RPD, 30 RPM (Ultra-high-quota background workhorse)
+ * Canonical model ranking (smartest -> least smart):
+ * 1. gemini-4-hydrogen
+ * 2. gemini-helium
+ * 3. gemini-3.8-flash
+ * 4. gemini-3.6-flash
+ * 5. gemini-3-flash
+ * 6. gemini-3.5-flash-lite
+ * 7. gemini-3.1-flash-lite
+ * 8. gemini-2.5-flash
+ * 9. gemini-2.5-flash-lite
+ * 10. gemma-4-31b
+ * 11. gemma-4-26b
  */
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 
-export const GEMINI_FALLBACK_MODELS = [
+/**
+ * Single canonical ranking from smartest to least smart.
+ * Used for overload and quota fallback routing across the app.
+ */
+export const GEMINI_MODEL_RANKING = [
+  "gemini-4-hydrogen",
+  "gemini-helium",
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3-flash",
   "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
-  "gemini-3.6-flash",
-  "gemini-3.8-flash",
-  "gemini-3-flash",
   "gemini-2.5-flash",
   "gemini-2.5-flash-lite",
   "gemma-4-31b",
+  "gemma-4-26b",
 ] as const;
+
+export const GEMINI_FALLBACK_MODELS = GEMINI_MODEL_RANKING;
 
 export const HIGH_QUOTA_BACKGROUND_MODELS = [
   "gemini-3.5-flash-lite",
@@ -52,9 +62,9 @@ export type GeminiModelName = (typeof GEMINI_FALLBACK_MODELS)[number] | string;
 export interface ModelQuotaMeta {
   name: string;
   label: string;
-  rpm: number;
-  rpd: number;
-  tpm: string;
+  rpm?: number;
+  rpd?: number;
+  tpm?: string;
   isGenerous: boolean;
 }
 
@@ -65,6 +75,11 @@ export const GEMINI_MODEL_METADATA: Record<string, ModelQuotaMeta> = {
     rpm: 5,
     rpd: 20,
     tpm: "250K",
+    isGenerous: false,
+  },
+  "gemini-helium": {
+    name: "gemini-helium",
+    label: "Gemini Helium",
     isGenerous: false,
   },
   "gemini-3.8-flash": {
@@ -78,6 +93,14 @@ export const GEMINI_MODEL_METADATA: Record<string, ModelQuotaMeta> = {
   "gemini-3.6-flash": {
     name: "gemini-3.6-flash",
     label: "Gemini 3.6 Flash",
+    rpm: 5,
+    rpd: 20,
+    tpm: "250K",
+    isGenerous: false,
+  },
+  "gemini-3-flash": {
+    name: "gemini-3-flash",
+    label: "Gemini 3 Flash",
     rpm: 5,
     rpd: 20,
     tpm: "250K",
@@ -99,9 +122,9 @@ export const GEMINI_MODEL_METADATA: Record<string, ModelQuotaMeta> = {
     tpm: "250K",
     isGenerous: true,
   },
-  "gemini-3-flash": {
-    name: "gemini-3-flash",
-    label: "Gemini 3 Flash",
+  "gemini-2.5-flash": {
+    name: "gemini-2.5-flash",
+    label: "Gemini 2.5 Flash",
     rpm: 5,
     rpd: 20,
     tpm: "250K",
@@ -111,14 +134,6 @@ export const GEMINI_MODEL_METADATA: Record<string, ModelQuotaMeta> = {
     name: "gemini-2.5-flash-lite",
     label: "Gemini 2.5 Flash Lite",
     rpm: 10,
-    rpd: 20,
-    tpm: "250K",
-    isGenerous: false,
-  },
-  "gemini-2.5-flash": {
-    name: "gemini-2.5-flash",
-    label: "Gemini 2.5 Flash",
-    rpm: 5,
     rpd: 20,
     tpm: "250K",
     isGenerous: false,
@@ -140,6 +155,80 @@ export const GEMINI_MODEL_METADATA: Record<string, ModelQuotaMeta> = {
     isGenerous: true,
   },
 };
+
+export function getGeminiModelDisplayLabel(modelId: string): string {
+  const normalized = (modelId || "").toLowerCase().trim();
+  return GEMINI_MODEL_METADATA[normalized]?.label || modelId;
+}
+
+// In-memory ONLY session skip list for overloaded/pressured models (503/overload/timeout).
+// Intentionally NEVER persisted to AsyncStorage so an app restart always resets it.
+const sessionOverloadedModels = new Set<string>();
+
+export function markModelOverloadedForSession(model: string): void {
+  const normalized = (model || "").toLowerCase().trim();
+  if (normalized) {
+    sessionOverloadedModels.add(normalized);
+  }
+}
+
+export function isModelOverloadedInSession(model: string): boolean {
+  const normalized = (model || "").toLowerCase().trim();
+  return normalized ? sessionOverloadedModels.has(normalized) : false;
+}
+
+export function getSessionOverloadedModels(): string[] {
+  return Array.from(sessionOverloadedModels);
+}
+
+/**
+ * Resets in-memory session-overloaded flags (represents an app restart in tests).
+ */
+export function resetSessionOverloadedModels(): void {
+  sessionOverloadedModels.clear();
+}
+
+/**
+ * Returns true when an error indicates transient model overload / pressure / timeout
+ * (e.g. HTTP 503, 504, 408, UNAVAILABLE, DEADLINE_EXCEEDED, high demand, timeout)
+ * and is NOT a quota / rate-limit error (429 / RESOURCE_EXHAUSTED).
+ */
+export function isOverloadOrPressureError(
+  status?: number,
+  errorObj?: any,
+  message?: string,
+  code?: string,
+): boolean {
+  if (isRateLimitError(status, errorObj, message)) {
+    return false;
+  }
+  if (status === 503 || status === 504 || status === 408 || status === 529) {
+    return true;
+  }
+  const normCode = (code || "").toLowerCase().trim();
+  if (normCode === "unavailable" || normCode === "deadline-exceeded") {
+    return true;
+  }
+  const errStatus = String(errorObj?.status || "").toUpperCase();
+  if (errStatus === "UNAVAILABLE" || errStatus === "DEADLINE_EXCEEDED") {
+    return true;
+  }
+  const combined = `${message || ""} ${errorObj?.message || ""}`.toLowerCase();
+  return (
+    combined.includes("overloaded") ||
+    combined.includes("overload") ||
+    combined.includes("high demand") ||
+    combined.includes("service unavailable") ||
+    combined.includes("temporarily unavailable") ||
+    combined.includes("deadline exceeded") ||
+    combined.includes("timed out") ||
+    combined.includes("timeout") ||
+    combined.includes("capacity") ||
+    combined.includes("under heavy load") ||
+    /\b503\b/.test(combined) ||
+    /\b504\b/.test(combined)
+  );
+}
 
 export interface ModelUsageRecord {
   requestCount: number;
@@ -298,8 +387,12 @@ export async function recordModelSuccess(
 }
 
 /**
- * Returns the ordered list of Gemini models that have NOT been rate-limited today.
- * The preferredModel (if provided) is prioritized first, followed by the remaining fallback models.
+ * Returns the ordered list of Gemini models that have NOT been rate-limited today
+ * and have NOT been skipped for overload/pressure in this app session.
+ *
+ * Models follow the single canonical smartest -> least smart ranking:
+ * starting at `preferredModel` and stepping downward to the next lower model on failure,
+ * with any remaining higher-ranked available models appended only if all lower models are unavailable.
  */
 export async function getAvailableGeminiModels(
   preferredModel?: string,
@@ -310,18 +403,36 @@ export async function getAvailableGeminiModels(
   // Migrate deprecated 0-quota model selection seamlessly
   const preferred = rawPreferred === "gemini-2.5-pro" ? "gemini-4-hydrogen" : rawPreferred;
 
-  // Build candidate chain without duplicates
+  // Build candidate chain in smartest -> least smart order starting from `preferred`
   const candidateChain: string[] = [];
-  if (preferred) candidateChain.push(preferred);
-  for (const m of GEMINI_FALLBACK_MODELS) {
-    if (!candidateChain.includes(m)) {
-      candidateChain.push(m);
+  const rankedList = GEMINI_MODEL_RANKING as readonly string[];
+  const preferredIdx = rankedList.indexOf(preferred);
+
+  if (preferredIdx >= 0) {
+    // Primary + all lower-ranked models (smartest -> least smart from chosen tier down)
+    for (let i = preferredIdx; i < rankedList.length; i += 1) {
+      candidateChain.push(rankedList[i]);
+    }
+    // Only if all lower models fail/exhaust, fall back to any remaining higher-ranked models
+    for (let i = 0; i < preferredIdx; i += 1) {
+      if (!candidateChain.includes(rankedList[i])) {
+        candidateChain.push(rankedList[i]);
+      }
+    }
+  } else {
+    if (preferred) candidateChain.push(preferred);
+    for (const m of rankedList) {
+      if (!candidateChain.includes(m)) {
+        candidateChain.push(m);
+      }
     }
   }
 
-  // Filter out models that are flagged as rate-limited today or in an active short RPM cooldown
+  // Filter out models that are rate-limited today (persisted), in short RPM cooldown,
+  // or overloaded/pressured in this app session (in-memory only).
   const now = Date.now();
   const available = candidateChain.filter((m) => {
+    if (sessionOverloadedModels.has(m)) return false;
     const record = usage.models[m];
     if (!record) return true;
     if (record.isRateLimited) return false;
@@ -335,7 +446,7 @@ export async function getAvailableGeminiModels(
 }
 
 /**
- * Returns the active Gemini model (first non-rate-limited model in fallback order),
+ * Returns the active Gemini model (first non-rate-limited, non-overloaded model in fallback order),
  * or the preferred model if all have exceeded limits.
  */
 export async function getActiveGeminiModelInfo(
@@ -347,6 +458,7 @@ export async function getActiveGeminiModelInfo(
   availableCount: number;
   totalModels: number;
   rateLimitedModels: string[];
+  overloadedModels: string[];
 }> {
   const usage = await getDailyGeminiUsage(referenceDate);
   const rawPreferred = preferredModel ? preferredModel.toLowerCase().trim() : DEFAULT_GEMINI_MODEL;
@@ -363,6 +475,7 @@ export async function getActiveGeminiModelInfo(
     availableCount: available.length,
     totalModels: GEMINI_FALLBACK_MODELS.length,
     rateLimitedModels: rateLimited,
+    overloadedModels: getSessionOverloadedModels(),
   };
 }
 

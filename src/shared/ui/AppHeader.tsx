@@ -3,6 +3,12 @@ import { View, Text, StyleSheet, StyleProp, ViewStyle } from "react-native";
 import { useNavigation } from "@react-navigation/native";
 import { useAppTheme } from "../theme/ThemeProvider";
 import { IconChip } from "./IconChip";
+import {
+  APP_HEADER_AI_CHAT_CONFIG,
+  APP_HEADER_SETTINGS_CONFIG,
+  resolveAppHeaderActions,
+  triggerHeaderAiChatNavigation,
+} from "./appHeaderActions";
 
 export interface AppHeaderProps {
   title: string;
@@ -11,6 +17,8 @@ export interface AppHeaderProps {
   showBack?: boolean;
   onBackPress?: () => void;
   showSettings?: boolean;
+  showAiChat?: boolean;
+  onAiChatPress?: () => void;
   rightAction?: React.ReactNode;
   style?: StyleProp<ViewStyle>;
 }
@@ -22,12 +30,20 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   showBack = false,
   onBackPress,
   showSettings = true,
+  showAiChat,
+  onAiChatPress,
   rightAction,
   style,
 }) => {
   const { colors, spacing, typography, resolveFontFamily } = useAppTheme();
   const navigation = useNavigation<any>();
   const isArabicTitle = /[\u0600-\u06FF]/.test(title);
+
+  const actions = resolveAppHeaderActions({
+    showSettings,
+    showAiChat,
+    hasCustomRightAction: Boolean(rightAction),
+  });
 
   const handleBack = () => {
     if (onBackPress) {
@@ -37,9 +53,17 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     }
   };
 
+  const handleAiChatPress = () => {
+    try {
+      triggerHeaderAiChatNavigation(navigation, onAiChatPress);
+    } catch (e) {
+      console.warn("Could not navigate to AiChat:", e);
+    }
+  };
+
   const handleSettingsPress = () => {
     try {
-      navigation.navigate("Settings");
+      navigation.navigate(APP_HEADER_SETTINGS_CONFIG.routeName);
     } catch (e) {
       console.warn("Could not navigate to Settings:", e);
     }
@@ -94,19 +118,35 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
       </View>
 
       <View style={styles.rightContainer}>
-        {rightAction ? (
+        {actions.renderCustomRightAction ? (
           rightAction
-        ) : showSettings ? (
-          <IconChip
-            variant="glass"
-            shape="circle"
-            size={40}
-            iconName="settings-outline"
-            iconSize={20}
-            accessibilityLabel="Settings"
-            onPress={handleSettingsPress}
-          />
-        ) : null}
+        ) : (
+          <>
+            {actions.renderAiChatButton ? (
+              <IconChip
+                variant="glass"
+                shape="circle"
+                size={40}
+                iconName={APP_HEADER_AI_CHAT_CONFIG.iconName}
+                iconSize={19}
+                accessibilityLabel={APP_HEADER_AI_CHAT_CONFIG.accessibilityLabel}
+                haptic="key"
+                onPress={handleAiChatPress}
+              />
+            ) : null}
+            {actions.renderSettingsButton ? (
+              <IconChip
+                variant="glass"
+                shape="circle"
+                size={40}
+                iconName={APP_HEADER_SETTINGS_CONFIG.iconName}
+                iconSize={20}
+                accessibilityLabel={APP_HEADER_SETTINGS_CONFIG.accessibilityLabel}
+                onPress={handleSettingsPress}
+              />
+            ) : null}
+          </>
+        )}
       </View>
     </View>
   );

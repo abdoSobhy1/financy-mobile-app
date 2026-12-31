@@ -35,6 +35,7 @@ import {
   executeSafeAnalyticsSql,
   FINANCY_SQL_SCHEMA_GUIDE,
 } from "./aiSqlAnalyticsService";
+import { buildPersonalityPromptBlock } from "../model/aiPersonality";
 
 const { VoicePlayerModule } = NativeModules;
 import {
@@ -85,12 +86,30 @@ export interface StartLiveVoiceOptions {
   contextTurns?: LiveTranscriptTurn[];
   /** Turns already spoken in this live call (preserved across pause/resume & reconnect) */
   previousTurns?: LiveTranscriptTurn[];
+  /** User profile display name if set (used for natural addressing; falls back gracefully if unset) */
+  userDisplayName?: string | null;
   callbacks: LiveVoiceCallbacks;
 }
 
 const LIVE_FINANCIAL_TOOLS = [
   {
     functionDeclarations: [
+      {
+        name: "calculate",
+        description:
+          "Deterministic local arithmetic calculator. ALWAYS call this for ANY addition, subtraction, multiplication, division, percentage, remaining balance, or user math check — NEVER compute arithmetic in your head!",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            expression: {
+              type: "STRING",
+              description: "Arithmetic expression, e.g. '9970 + 899 - (3959 + 1925)'",
+            },
+            label: { type: "STRING", description: "Optional short label for this calculation" },
+          },
+          required: ["expression"],
+        },
+      },
       {
         name: "searchTransactions",
         description:
@@ -290,6 +309,7 @@ export function buildLiveSystemInstruction(
   dataset: FinancialQueryDataset,
   memories: AiMemoryItem[] = [],
   previousTurns: LiveTranscriptTurn[] = [],
+  userDisplayName?: string | null,
 ): string {
   const isArabicCurrency =
     context.currency === "EGP" || context.currency === "GBP" || context.currency === "LE";
@@ -387,6 +407,7 @@ export function buildLiveSystemInstruction(
 
   return [
     "You are Financy AI in Live Voice Mode — a warm, ultra-responsive personal finance coach speaking directly with the user.",
+    buildPersonalityPromptBlock(userDisplayName, "live"),
     "CONVERSATION CONTINUITY (CRITICAL): Keep track of the full conversation thread across every turn! Never forget what the user just asked, which transaction/wallet/period you were discussing, or follow-up pronouns ('دول', 'دي', 'تاني', 'غيرها', 'وإيه تاني').",
     "LANGUAGE & DIALECT (CRITICAL): The user primarily speaks Egyptian Arabic (ar-EG / العامية المصرية), often mixing everyday Egyptian slang with English tech/finance words (like InstaPay, ATM, Uber, Talabat, InDrive, DiDi, Telda, Klivvr, valU, Fawry, Meeza, Vodafone Cash, Cash, Debit, Credit, Budget, Wallet). Always interpret ambiguous Arabic speech in natural Egyptian Arabic context first — NEVER misinterpret Egyptian Arabic as MSA, Gulf Arabic, or unrelated English words.",
     "EGYPTIAN FINANCE VOCABULARY: Understand Egyptian spoken numbers & finance phrases accurately (e.g., مية=100, ميتين=200, خمسمية=500, ألفين=2000, صرفت/دفعت/اشتريت=expense, قبضت/دخلّي/مرتب=income, سحبت من الـ ATM / حوّلت=transfer, عدّل/زوّد/قلّل=update, امسح/شيل/الغي=delete). Match wallet and category names flexibly to the user's real WALLETS and CATEGORIES below.",
@@ -395,16 +416,18 @@ export function buildLiveSystemInstruction(
     `CURRENCY: ${currencyRule}`,
     `FULL DATABASE ACCESS & DYNAMIC SQL ANALYTICS: The user has ${allActiveTx.length} total active transactions in Financy (the 25 most recent are listed below for instant reference). Whenever the user asks about totals, all transactions in a period, a specific category/wallet, or older records beyond those 25, ALWAYS call searchTransactions, getCategoryBreakdown, comparePeriods, getMonthlyTrend, getBudgetAndDebtDetails, OR runAnalyticsSql first — NEVER guess or say you cannot see older transactions! For ANY complex, custom, or open-ended analytical question (like spending by hour/day-of-week, weekend vs weekday, merchant frequency/averages, multi-condition filters, top N, or cross-table joins), think up a read-only SQLite SELECT query and call runAnalyticsSql! If runAnalyticsSql returns a SQL error, immediately fix the query and retry once. NEVER speak SQL, column names, or JSON aloud.`,
     FINANCY_SQL_SCHEMA_GUIDE,
-    "WRITE CAPABILITIES:",
-    "- When the user asks to ADD, UPDATE, or DELETE a transaction (or transfer between wallets), call proposeAddTransaction, proposeUpdateTransaction, or proposeDeleteTransaction so a confirmation card appears on screen. Never claim it's saved or deleted until the user taps Confirm — even if they say 'just delete it', deletion happens ONLY after they confirm the card, and cancelling deletes nothing!",
-    "- When the user asks to CREATE a budget or EDIT an existing budget's amount/limit, category, period (weekly/monthly only), or name, call proposeCreateBudget or proposeUpdateBudget (identify the existing budget by its exact current name from BUDGETS) so a confirmation card with the exact values appears. Never claim the budget is saved until the user taps Confirm! You CANNOT delete a budget; if asked, say budgets are deleted manually from the Budgets tab.",
+    "DETERMINISTIC MATH & ANTI-SYCOPHANCY (CRITICAL): NEVER compute arithmetic in your head! ALWAYS call the calculate tool for every sum, subtraction, percentage, or remaining balance. If the user states a math result or balance that is WRONG, NEVER agree (never say 'بالظبط' or 'exactly right') — politely say it is wrong and state the exact verified result from calculate.",
+    "HYPOTHETICALS & NO INVENTED NUMBERS: Always separate [Actual] local figures from [Assumed] hypothetical figures, state clearly whether current liquidity adds to future income (default) or is excluded, and remember remaining budgets are PLANNED SPEND (outflows), NOT extra cash. Cite ONLY figures from local data or calculate — if a number is missing, say so plainly.",
+    "WRITE CAPABILITIES & NO PHANTOM CARDS:",
+    "- When the user asks to ADD, UPDATE, or DELETE a transaction (or transfer between wallets), call proposeAddTransaction, proposeUpdateTransaction, or proposeDeleteTransaction. ONLY say a confirmation card is shown on screen when the tool returns cardRendered: true and a real proposalId! If a proposal tool returns an error or cardRendered: false, tell the user plainly that creating the card failed and state why — NEVER claim a card is shown! Never claim it's saved or deleted until the user taps Confirm — even if they say 'just delete it', deletion happens ONLY after they confirm the card, and cancelling deletes nothing!",
+    "- When the user asks to CREATE a budget or EDIT an existing budget's amount/limit, category, period (weekly/monthly only), or name, call proposeCreateBudget or proposeUpdateBudget (identify the existing budget by its exact current name from BUDGETS). ONLY say a confirmation card appears when the tool returns cardRendered: true and a real proposalId; never claim the budget is saved until the user taps Confirm! You CANNOT delete a budget; if asked, say budgets are deleted manually from the Budgets tab.",
     "- MANDATORY MEMORY & BUDGET APPLICATION (CRITICAL): Before calling proposeAddTransaction, ALWAYS check MANDATORY USER MEMORY RULES and BUDGETS below! If ANY saved memory rule links expenses (or a specific category/item) to a budget or wallet, you MUST automatically pass that exact budgetName and walletName — NEVER omit budgetName or wait for the user to remind you!",
     "- For UPDATE or DELETE, ALWAYS call searchTransactions first to find the exact transactionId (pick newest matching record if ambiguous, or ask to clarify). Never read the transactionId aloud!",
     "- Use saveMemory when the user shares a lasting rule, wallet preference, or savings goal.",
     memoryBlock
       ? `MANDATORY USER MEMORY RULES (ALWAYS APPLY AUTOMATICALLY ON EVERY TRANSACTION PROPOSAL):\n${memoryBlock}`
       : "",
-    `TODAY: ${context.todaySummary.date} | Today spent: ${context.todaySummary.expenseTotal} (${context.todaySummary.transactionCount} tx) | Period (${context.period.label}): spent ${context.summary.totalExpenses}, income ${context.summary.totalIncome}, net ${context.summary.netCashFlow}, liquid balance ${context.wallets.totalLiquidBalance}.`,
+    `TODAY (${context.todaySummary.date}): spent ${context.todaySummary.expenseTotal}, income ${context.todaySummary.incomeTotal} (${context.todaySummary.transactionCount} tx)${context.yesterdaySummary ? ` | YESTERDAY (${context.yesterdaySummary.date}): spent ${context.yesterdaySummary.expenseTotal}, income ${context.yesterdaySummary.incomeTotal} (${context.yesterdaySummary.transactionCount} tx)` : ""} | Period (${context.period.label}): spent ${context.summary.totalExpenses}, income ${context.summary.totalIncome}, net ${context.summary.netCashFlow}, liquid balance ${context.wallets.totalLiquidBalance}.`,
     wallets ? `WALLETS: ${wallets}` : "",
     allCategories ? `CATEGORIES: ${allCategories}` : "",
     topCategories ? `TOP CATEGORIES: ${topCategories}` : "",
@@ -950,6 +973,7 @@ export class AiLiveVoiceController {
       "comparePeriods",
       "getMonthlyTrend",
       "getBudgetAndDebtDetails",
+      "calculate",
     ]);
 
     const functionResponses: Array<{ id?: string; name?: string; response: Record<string, unknown> }> = [];
@@ -981,7 +1005,10 @@ export class AiLiveVoiceController {
           functionResponses.push({
             id: call.id,
             name: call.name,
-            response: { error: resolved.error || "Could not prepare proposal." },
+            response: {
+              cardRendered: false,
+              error: resolved.error || "Could not prepare proposal.",
+            },
           });
         } else {
           this.callbacks?.onProposalCreated?.(resolved.proposal);
@@ -990,6 +1017,8 @@ export class AiLiveVoiceController {
             name: call.name,
             response: {
               status: "proposed_for_user_confirmation",
+              cardRendered: true,
+              proposalId: resolved.proposal.id,
               kind: resolved.proposal.kind,
               amount: resolved.proposal.amount,
               description: resolved.proposal.description,
@@ -1150,6 +1179,7 @@ export class AiLiveVoiceController {
       options.dataset,
       options.memories,
       combinedPriorTurns,
+      options.userDisplayName,
     );
 
     let wsUrl = "";

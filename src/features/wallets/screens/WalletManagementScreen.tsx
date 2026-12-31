@@ -70,6 +70,7 @@ export const WalletManagementScreen: React.FC = () => {
         <AppHeader
           title="Wallets & Accounts"
           showBack={true}
+          showAiChat={true}
           showSettings={false}
         />
 

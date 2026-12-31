@@ -13,7 +13,7 @@ interface GeminiQuotaPanelProps {
   aiStatus: { provider: AIProvider; hasCustomKey: boolean; hasHostedKey: boolean; activeModel: string; isFallbackModel?: boolean | undefined; availableGeminiModelsCount?: number | undefined; totalGeminiModelsCount?: number | undefined; rateLimitedModels?: string[] | undefined; };
   geminiUsage: GeminiDailyUsage | null;
   geminiFallbackModels: readonly string[];
-  geminiModelMetadata: Record<string, { name: string; label: string; rpm: number; rpd: number; tpm: string; isGenerous: boolean }>;
+  geminiModelMetadata: Record<string, { name: string; label: string; rpm?: number; rpd?: number; tpm?: string; isGenerous: boolean }>;
   handleResetGeminiQuota: () => Promise<void>;
 }
 export function GeminiQuotaPanel({ isOwner, selectedAiProvider, colors, setShowModelChain, showModelChain, aiStatus, geminiUsage, geminiFallbackModels, geminiModelMetadata, handleResetGeminiQuota }: GeminiQuotaPanelProps) {
@@ -37,7 +37,7 @@ export function GeminiQuotaPanel({ isOwner, selectedAiProvider, colors, setShowM
         <View style={{ flexDirection: "row", alignItems: "center" }}>
           <Ionicons name="git-network-outline" size={16} color={colors.primary} style={{ marginRight: 6 }} />
           <Text style={{ fontSize: 12, fontWeight: "700", color: colors.onSurface }}>
-            Multi-Model Fallback Chain ({aiStatus.availableGeminiModelsCount ?? 7}/7) [Owner]
+            Multi-Model Fallback Chain ({aiStatus.availableGeminiModelsCount ?? geminiFallbackModels.length}/{aiStatus.totalGeminiModelsCount ?? geminiFallbackModels.length}) [Owner]
           </Text>
         </View>
         <Ionicons
@@ -80,23 +80,25 @@ export function GeminiQuotaPanel({ isOwner, selectedAiProvider, colors, setShowM
                     }}>
                     {meta?.label || modelName}
                   </Text>
-                  <View
-                    style={{
-                      marginLeft: 6,
-                      paddingHorizontal: 4,
-                      paddingVertical: 1,
-                      borderRadius: 4,
-                      backgroundColor: meta?.isGenerous ? colors.primaryContainer : colors.surface,
-                    }}>
-                    <Text
+                  {typeof meta?.rpd === "number" ? (
+                    <View
                       style={{
-                        fontSize: 9,
-                        fontWeight: "700",
-                        color: meta?.isGenerous ? colors.primary : colors.onSurfaceVariant,
+                        marginLeft: 6,
+                        paddingHorizontal: 4,
+                        paddingVertical: 1,
+                        borderRadius: 4,
+                        backgroundColor: meta?.isGenerous ? colors.primaryContainer : colors.surface,
                       }}>
-                      {meta?.rpd} RPD
-                    </Text>
-                  </View>
+                      <Text
+                        style={{
+                          fontSize: 9,
+                          fontWeight: "700",
+                          color: meta?.isGenerous ? colors.primary : colors.onSurfaceVariant,
+                        }}>
+                        {meta.rpd} RPD
+                      </Text>
+                    </View>
+                  ) : null}
                   {count > 0 ? (
                     <Text style={{ fontSize: 10, color: colors.onSurfaceVariant, marginLeft: 4 }}>
                       ({count} used)

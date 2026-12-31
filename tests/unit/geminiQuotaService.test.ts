@@ -78,29 +78,29 @@ async function runGeminiQuotaTests() {
     console.log("✓ Test 4: Rate limit flagging and error message persistence passed");
   }
 
-  // Test 5: getAvailableGeminiModels excludes rate-limited models and promotes next in chain
+  // Test 5: getAvailableGeminiModels excludes rate-limited models and promotes next lower ranked model
   {
     const after36 = await getAvailableGeminiModels("gemini-3.6-flash", day1);
     assert(!after36.includes("gemini-3.6-flash"), "Test 5: 3.6-flash must be excluded");
-    assertStrictEqual(after36[0], "gemini-3.5-flash-lite", "Test 5: 3.5-flash-lite should be next candidate");
-    assertStrictEqual(after36[1], "gemini-3.1-flash-lite", "Test 5: 3.1-flash-lite should be 2nd candidate");
+    assertStrictEqual(after36[0], "gemini-3-flash", "Test 5: 3-flash should be next lower ranked candidate");
+    assertStrictEqual(after36[1], "gemini-3.5-flash-lite", "Test 5: 3.5-flash-lite should be 2nd lower candidate");
 
-    // Also rate-limit 3.5-flash-lite
-    await markModelRateLimited("gemini-3.5-flash-lite", "429", day1);
-    const after35 = await getAvailableGeminiModels("gemini-3.6-flash", day1);
-    assert(!after35.includes("gemini-3.6-flash"), "Test 5: 3.6-flash excluded");
-    assert(!after35.includes("gemini-3.5-flash-lite"), "Test 5: 3.5-flash-lite excluded");
-    assertStrictEqual(after35[0], "gemini-3.1-flash-lite", "Test 5: 3.1-flash-lite promoted to candidate");
-    console.log("✓ Test 5: Fallback promotion (3.6 -> 3.5-lite -> 3.1-lite) passed");
+    // Also rate-limit 3-flash
+    await markModelRateLimited("gemini-3-flash", "429", day1);
+    const after3Flash = await getAvailableGeminiModels("gemini-3.6-flash", day1);
+    assert(!after3Flash.includes("gemini-3.6-flash"), "Test 5: 3.6-flash excluded");
+    assert(!after3Flash.includes("gemini-3-flash"), "Test 5: 3-flash excluded");
+    assertStrictEqual(after3Flash[0], "gemini-3.5-flash-lite", "Test 5: 3.5-flash-lite promoted to candidate");
+    console.log("✓ Test 5: Ranked fallback promotion (3.6 -> 3-flash -> 3.5-lite) passed");
   }
 
   // Test 6: getActiveGeminiModelInfo returns status
   {
     const info = await getActiveGeminiModelInfo("gemini-3.6-flash", day1);
-    assertStrictEqual(info.activeModel, "gemini-3.1-flash-lite", "Test 6: Active model mismatch");
+    assertStrictEqual(info.activeModel, "gemini-3.5-flash-lite", "Test 6: Active model mismatch");
     assertStrictEqual(info.isFallback, true, "Test 6: Should indicate fallback");
     assert(info.rateLimitedModels.includes("gemini-3.6-flash"), "Test 6: rateLimitedModels missing 3.6");
-    assert(info.rateLimitedModels.includes("gemini-3.5-flash-lite"), "Test 6: rateLimitedModels missing 3.5");
+    assert(info.rateLimitedModels.includes("gemini-3-flash"), "Test 6: rateLimitedModels missing 3-flash");
     assertStrictEqual(info.availableCount, GEMINI_FALLBACK_MODELS.length - 2, "Test 6: Count mismatch");
     console.log("✓ Test 6: getActiveGeminiModelInfo passed");
   }

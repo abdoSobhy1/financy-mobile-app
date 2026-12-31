@@ -160,6 +160,7 @@ function useLiveVoiceControllerState() {
   const debts = useSelector(selectDebts);
   const debtPayments = useSelector(selectDebtPayments);
   const settingsData = useSelector((state: RootState) => state.settings?.data);
+  const authDisplayName = useSelector((state: RootState) => state.auth?.user?.displayName);
 
   useEffect(() => {
     let active = true;
@@ -396,6 +397,7 @@ function useLiveVoiceControllerState() {
           memories,
           contextTurns: params.contextTurns,
           previousTurns,
+          userDisplayName: params.userDisplayName ?? authDisplayName,
           callbacks: {
             onStatusChange: (nextStatus) => {
               if (sessionSeqRef.current !== mySeq) return;
@@ -506,6 +508,7 @@ function useLiveVoiceControllerState() {
       }
     },
     [
+      authDisplayName,
       billingPeriodStartDay,
       budgets,
       categories,
@@ -734,7 +737,17 @@ function useLiveVoiceControllerState() {
         );
 
         setPendingProposals((prev) => prev.filter((p) => p.id !== proposalId));
-        walletService.getWallets().then(setWallets).catch(() => {});
+        // Immediately refresh the live controller's dataset from SQLite so in-session
+        // confirmed edits are visible on the very next voice turn.
+        loadFreshAiDataset(liveDataset)
+          .then((fresh) => {
+            setTransactions(fresh.transactions);
+            setWallets(fresh.wallets);
+            controllerRef.current?.updateDataset(fresh);
+          })
+          .catch(() => {
+            walletService.getWallets({ includeArchived: true, includeDeleted: true }).then(setWallets).catch(() => {});
+          });
       } catch (err: any) {
         showError(err?.message || "Could not apply change.");
       } finally {

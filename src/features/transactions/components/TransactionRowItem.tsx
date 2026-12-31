@@ -1,10 +1,14 @@
-import { TransactionSummary } from "./TransactionSummary";
 import React, { useCallback, useEffect, useRef } from "react";
-import { View, TouchableOpacity, Animated, StyleSheet } from "react-native";
+import { View, Animated, StyleSheet } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { Category, Transaction, WalletAccount } from "../../../shared/types";
 import { IconChip } from "../../../shared/ui";
+import { getTransactionPresentation } from "../model/transactionPresentation";
+import {
+  TRANSACTION_CARD_TOKENS,
+  TransactionItemCard,
+} from "./TransactionItemCard";
 
 export interface TransactionRowItemProps {
   tx: Transaction;
@@ -29,11 +33,10 @@ export interface TransactionRowItemProps {
 }
 
 /**
- * Memoized single-transaction row optimized for 60 FPS scrolling:
- * - Opaque card surface + crisp border (no blur/glass views inside list rows)
- * - Precomputed `timeLabel` (no `date-fns` formatting during render)
- * - Native-driver-only animations (`useNativeDriver: true`)
- * - Stable callbacks keyed by transaction object (no per-row inline closures)
+ * Memoized transaction row for All Transactions screen.
+ * Reuses the exact same TransactionItemCard component & styling tokens as Dashboard
+ * (radius, padding, colors, typography, spacing, rounded-square 42px IconChip)
+ * while adding multi-select highlight & checkmark overlay when in selection mode.
  */
 export const TransactionRowItem: React.FC<TransactionRowItemProps> = React.memo(
   ({
@@ -48,14 +51,9 @@ export const TransactionRowItem: React.FC<TransactionRowItemProps> = React.memo(
     isSelectionMode,
     onPressItem,
     onLongPressItem,
-    surfaceBg,
-    borderColor,
     accentVibrant,
     accentGlowSoft,
     onAccentVibrant,
-    onSurfaceVariant,
-    primaryColor,
-    iconBadgeStyle,
   }) => {
     const selectedActive = isSelectionMode && isSelected;
     const anim = useRef(new Animated.Value(selectedActive ? 1 : 0)).current;
@@ -76,122 +74,116 @@ export const TransactionRowItem: React.FC<TransactionRowItemProps> = React.memo(
       onLongPressItem(tx);
     }, [onLongPressItem, tx]);
 
-    const isTransfer = tx.type === "transfer";
+    const presentation = getTransactionPresentation(
+      tx,
+      cat,
+      fromWallet,
+      toWallet,
+      timeLabel,
+      isSecret,
+      isAdjustment,
+    );
+    const iconName = (
+      presentation.icon in Ionicons.glyphMap
+        ? presentation.icon
+        : "receipt-outline"
+    ) as React.ComponentProps<typeof Ionicons>["name"];
 
-    return (
-      <View
-        style={[
-          rowStyles.card,
-          {
-            backgroundColor: surfaceBg,
-            borderColor: isSelected ? accentVibrant : borderColor,
-            borderWidth: isSelected ? 1.5 : 1,
-          },
-        ]}>
+    const selectionLeading = isSelectionMode ? (
+      <View style={rowStyles.leadingWrap}>
         <Animated.View
-          pointerEvents="none"
+          style={{
+            position: "absolute",
+            opacity: anim.interpolate({
+              inputRange: [0, 1],
+              outputRange: [1, 0],
+            }),
+          }}>
+          <IconChip
+            icon={iconName}
+            color={presentation.color}
+            shape={TRANSACTION_CARD_TOKENS.iconShape}
+            size={TRANSACTION_CARD_TOKENS.iconSize}
+          />
+        </Animated.View>
+
+        <Animated.View
           style={[
-            StyleSheet.absoluteFill,
+            rowStyles.selectedCheckBadge,
             {
-              backgroundColor: accentGlowSoft,
+              backgroundColor: accentVibrant,
               opacity: anim,
+              transform: [
+                {
+                  scale: anim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0.65, 1],
+                  }),
+                },
+              ],
             },
           ]}
-        />
-        <TouchableOpacity
-          style={rowStyles.touchable}
-          onPress={handlePress}
-          onLongPress={handleLongPress}
-          activeOpacity={0.75}
-          accessibilityRole="button"
-          accessibilityLabel={tx.description || cat?.name || "Transaction"}>
-          <TransactionSummary
-            transaction={tx}
-            category={cat}
-            fromWallet={fromWallet}
-            toWallet={toWallet}
-            dateLabel={timeLabel}
-            secret={isSecret}
-            adjustment={isAdjustment}
-            leading={
-              <View style={rowStyles.leadingWrap}>
-                <Animated.View
-                  style={{
-                    position: "absolute",
-                    opacity: anim.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [1, 0],
-                    }),
-                  }}>
-                  <IconChip
-                    icon={
-                      (isTransfer
-                        ? "swap-horizontal-outline"
-                        : isAdjustment
-                          ? "wallet-outline"
-                          : cat?.icon || "receipt-outline") as React.ComponentProps<
-                        typeof Ionicons
-                      >["name"]
-                    }
-                    color={
-                      isTransfer
-                        ? onSurfaceVariant
-                        : isAdjustment
-                          ? "teal"
-                          : cat?.color || primaryColor
-                    }
-                    size="md"
-                  />
-                </Animated.View>
-
-                <Animated.View
-                  style={[
-                    iconBadgeStyle,
-                    {
-                      position: "absolute",
-                      marginRight: 0,
-                      backgroundColor: accentVibrant,
-                      opacity: anim,
-                      transform: [
-                        {
-                          scale: anim.interpolate({
-                            inputRange: [0, 1],
-                            outputRange: [0.65, 1],
-                          }),
-                        },
-                      ],
-                    },
-                  ]}
-                  pointerEvents={isSelected ? "auto" : "none"}>
-                  <Ionicons name="checkmark" size={22} color={onAccentVibrant} />
-                </Animated.View>
-              </View>
-            }
-          />
-        </TouchableOpacity>
+          pointerEvents={isSelected ? "auto" : "none"}>
+          <Ionicons name="checkmark" size={20} color={onAccentVibrant} />
+        </Animated.View>
       </View>
+    ) : undefined;
+
+    const selectionOverlay = isSelectionMode ? (
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          StyleSheet.absoluteFill,
+          {
+            backgroundColor: accentGlowSoft,
+            opacity: anim,
+          },
+        ]}
+      />
+    ) : undefined;
+
+    return (
+      <TransactionItemCard
+        transaction={tx}
+        category={cat}
+        fromWallet={fromWallet}
+        toWallet={toWallet}
+        dateLabel={timeLabel}
+        secret={isSecret}
+        adjustment={isAdjustment}
+        leading={selectionLeading}
+        overlay={selectionOverlay}
+        onPress={handlePress}
+        onLongPress={handleLongPress}
+        style={[
+          rowStyles.cardMargin,
+          isSelected && {
+            borderColor: accentVibrant,
+            borderWidth: 1.5,
+          },
+        ]}
+      />
     );
   },
 );
 
 const rowStyles = StyleSheet.create({
-  card: {
-    marginHorizontal: 16,
-    marginBottom: 10,
-    borderRadius: 18,
-    overflow: "hidden",
-  },
-  touchable: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 14,
-    paddingVertical: 13,
-    minHeight: 68,
+  cardMargin: {
+    marginHorizontal: TRANSACTION_CARD_TOKENS.horizontalMargin,
+    marginBottom: TRANSACTION_CARD_TOKENS.cardGap,
   },
   leadingWrap: {
-    width: 44,
-    height: 44,
-    marginRight: 14,
+    width: TRANSACTION_CARD_TOKENS.iconSize,
+    height: TRANSACTION_CARD_TOKENS.iconSize,
+    marginRight: TRANSACTION_CARD_TOKENS.iconMarginRight,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  selectedCheckBadge: {
+    position: "absolute",
+    width: TRANSACTION_CARD_TOKENS.iconSize,
+    height: TRANSACTION_CARD_TOKENS.iconSize,
+    borderRadius: TRANSACTION_CARD_TOKENS.iconBorderRadius,
     justifyContent: "center",
     alignItems: "center",
   },

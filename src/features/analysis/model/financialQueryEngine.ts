@@ -31,6 +31,7 @@ import {
   isSecretWallet,
 } from "../../wallets/model/walletVisibility";
 import { walletService } from "../../wallets/services/walletService";
+import { evaluateMathExpression } from "./aiMathAndVerification";
 
 export interface FinancialQueryDataset {
   transactions: Transaction[];
@@ -51,7 +52,8 @@ export type FinancialQueryToolName =
   | "comparePeriods"
   | "getMonthlyTrend"
   | "getBudgetAndDebtDetails"
-  | "runAnalyticsSql";
+  | "runAnalyticsSql"
+  | "calculate";
 
 export interface FinancialQueryRequest {
   tool: FinancialQueryToolName;
@@ -67,7 +69,9 @@ function safeParseDate(value: unknown): Date | null {
   if (typeof value !== "string" || !value.trim()) return null;
   try {
     const parsed = parseISO(value.trim());
-    return isValid(parsed) ? parsed : null;
+    if (isValid(parsed)) return parsed;
+    const fallback = new Date(value.trim());
+    return isValid(fallback) ? fallback : null;
   } catch {
     return null;
   }
@@ -645,6 +649,59 @@ export function executeFinancialQuery(
       };
     }
 
+    case "calculate": {
+      if (Array.isArray(args.expressions) && args.expressions.length > 0) {
+        const items = args.expressions.slice(0, 12).map((entry: any) => {
+          const expr =
+            typeof entry === "string"
+              ? entry
+              : typeof entry?.expression === "string"
+                ? entry.expression
+                : "";
+          const label =
+            typeof entry === "object" && typeof entry?.label === "string"
+              ? entry.label.trim()
+              : undefined;
+          const res = evaluateMathExpression(expr);
+          return res.ok
+            ? {
+                ...(label ? { label } : {}),
+                expression: expr,
+                result: res.value,
+                formatted: res.formatted,
+              }
+            : {
+                ...(label ? { label } : {}),
+                expression: expr,
+                error: res.error,
+              };
+        });
+        return {
+          tool: "calculate",
+          data: { results: items },
+        };
+      }
+
+      const expression = typeof args.expression === "string" ? args.expression : "";
+      const label = typeof args.label === "string" ? args.label.trim() : undefined;
+      const res = evaluateMathExpression(expression);
+      return {
+        tool: "calculate",
+        data: res.ok
+          ? {
+              ...(label ? { label } : {}),
+              expression,
+              result: res.value,
+              formatted: res.formatted,
+            }
+          : {
+              ...(label ? { label } : {}),
+              expression,
+              error: res.error,
+            },
+      };
+    }
+
     case "runAnalyticsSql": {
       return {
         tool: "runAnalyticsSql",
@@ -663,6 +720,7 @@ export function isValidQueryToolName(value: unknown): value is FinancialQueryToo
     value === "comparePeriods" ||
     value === "getMonthlyTrend" ||
     value === "getBudgetAndDebtDetails" ||
-    value === "runAnalyticsSql"
+    value === "runAnalyticsSql" ||
+    value === "calculate"
   );
 }

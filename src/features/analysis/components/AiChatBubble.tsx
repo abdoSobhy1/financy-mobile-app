@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  type GestureResponderEvent,
   Image,
   Pressable,
   StyleSheet,
@@ -13,6 +14,10 @@ import { RADIUS, SPACING, useAppTheme } from "../../../shared/theme/ThemeProvide
 import { concentricRadius } from "../../../shared/utils/colors";
 import { formatCurrency } from "../../../shared/utils";
 import type { AiChatMessage } from "../services/aiChatService";
+import {
+  formatModelDisplayLabel,
+  getMessageVersionMeta,
+} from "../model/chatMessageActions";
 import { FormattedAiText } from "./FormattedAiText";
 import { VoiceNotePlayer } from "./VoiceNotePlayer";
 
@@ -22,6 +27,8 @@ interface AiChatBubbleProps {
   showFollowUps: boolean;
   disabled?: boolean;
   isStreamingText?: boolean;
+  isRegenerating?: boolean;
+  regeneratingStatusText?: string;
   isStreamingVoice?: boolean;
   isPlayingAudio?: boolean;
   isLoadingSpeech?: boolean;
@@ -32,9 +39,17 @@ interface AiChatBubbleProps {
   onSeekVoice?: (message: AiChatMessage, positionMs: number) => void;
   onSkipVoice?: (message: AiChatMessage, deltaMs: number) => void;
   onRetry?: (message: AiChatMessage) => void;
+  onSwitchVersion?: (messageId: string, direction: "prev" | "next") => void;
   onLongPress?: (
     message: AiChatMessage,
-    anchor: { x: number; y: number; width: number; height: number },
+    anchor: {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      pressX?: number;
+      pressY?: number;
+    },
   ) => void;
   onEditProposalAction?: (messageId: string, actionId: string) => void;
   onConfirmProposal?: (messageId: string, selectedActionIds: string[]) => void;
@@ -52,6 +67,8 @@ export function AiChatBubble({
   showFollowUps,
   disabled = false,
   isStreamingText = false,
+  isRegenerating = false,
+  regeneratingStatusText,
   isStreamingVoice = false,
   isPlayingAudio = false,
   isLoadingSpeech = false,
@@ -62,6 +79,7 @@ export function AiChatBubble({
   onSeekVoice,
   onSkipVoice,
   onRetry,
+  onSwitchVersion,
   onLongPress,
   onEditProposalAction,
   onConfirmProposal,
@@ -105,22 +123,56 @@ export function AiChatBubble({
     isPlayingAudio || playbackPositionMs > 0 ? playbackPositionMs : 0;
 
   const bubbleRef = useRef<View | null>(null);
-  const handleBubbleLongPress = useCallback(() => {
-    if (!onLongPress) return;
-    const node = bubbleRef.current;
-    if (node && typeof node.measureInWindow === "function") {
-      node.measureInWindow((x, y, width, height) => {
-        onLongPress(message, {
-          x: Number.isFinite(x) ? x : 20,
-          y: Number.isFinite(y) ? y : 120,
-          width: Number.isFinite(width) && width > 0 ? width : 220,
-          height: Number.isFinite(height) && height > 0 ? height : 56,
+  const handleBubbleLongPress = useCallback(
+    (event?: GestureResponderEvent) => {
+      if (!onLongPress) return;
+      const rawPressX = event?.nativeEvent?.pageX;
+      const rawPressY = event?.nativeEvent?.pageY;
+      const pressX =
+        typeof rawPressX === "number" && Number.isFinite(rawPressX)
+          ? rawPressX
+          : undefined;
+      const pressY =
+        typeof rawPressY === "number" && Number.isFinite(rawPressY)
+          ? rawPressY
+          : undefined;
+
+      const node = bubbleRef.current;
+      if (node && typeof node.measureInWindow === "function") {
+        node.measureInWindow((x, y, width, height) => {
+          onLongPress(message, {
+            x: Number.isFinite(x) ? x : pressX ?? 20,
+            y: Number.isFinite(y) ? y : pressY ?? 120,
+            width: Number.isFinite(width) && width > 0 ? width : 220,
+            height: Number.isFinite(height) && height > 0 ? height : 56,
+            ...(pressX !== undefined ? { pressX } : {}),
+            ...(pressY !== undefined ? { pressY } : {}),
+          });
         });
-      });
-    } else {
-      onLongPress(message, { x: 20, y: 120, width: 220, height: 56 });
-    }
-  }, [message, onLongPress]);
+      } else {
+        onLongPress(message, {
+          x: pressX ?? 20,
+          y: pressY ?? 120,
+          width: 220,
+          height: 56,
+          ...(pressX !== undefined ? { pressX } : {}),
+          ...(pressY !== undefined ? { pressY } : {}),
+        });
+      }
+    },
+    [message, onLongPress],
+  );
+
+  const versionMeta = useMemo(() => getMessageVersionMeta(message), [message]);
+  const hideOldReplyWhileRegenerating = isRegenerating && !isStreamingText;
+  const fallbackModelBadgeText =
+    !message.isError &&
+    !hideOldReplyWhileRegenerating &&
+    message.fallbackFromModel &&
+    message.modelUsed &&
+    message.fallbackFromModel !== message.modelUsed
+      ? `Answered by ${formatModelDisplayLabel(message.modelUsed)} (fallback)`
+      : null;
 
   if (isUser) {
     if (message.audioUri || message.isVoiceMessage) {
@@ -282,20 +334,36 @@ export function AiChatBubble({
       <View style={styles.assistantColumn}>
         <Pressable
           ref={bubbleRef}
-          onLongPress={handleBubbleLongPress}
+          onLongPress={hideOldReplyWhileRegenerating ? undefined : handleBubbleLongPress}
           delayLongPress={260}
           style={[
             styles.assistantBubble,
             {
-              backgroundColor: message.isError
-                ? colors.errorContainer
-                : colors.surface,
-              borderColor: message.isError
-                ? colors.error
-                : colors.outlineVariant,
+              backgroundColor:
+                message.isError && !hideOldReplyWhileRegenerating
+                  ? colors.errorContainer
+                  : colors.surface,
+              borderColor:
+                message.isError && !hideOldReplyWhileRegenerating
+                  ? colors.error
+                  : colors.outlineVariant,
             },
           ]}
         >
+          {hideOldReplyWhileRegenerating ? (
+            <View style={styles.regeneratingRow}>
+              <ActivityIndicator size="small" color={colors.primary} />
+              <Text
+                style={[
+                  styles.regeneratingText,
+                  { color: colors.onSurfaceVariant },
+                ]}
+              >
+                {regeneratingStatusText || "Regenerating reply..."}
+              </Text>
+            </View>
+          ) : (
+            <>
           {/* Top badges + Listen button (for text-only AI messages) */}
           {(message.toolsUsed && message.toolsUsed.length > 0) ||
           (!message.isError && !hasVoicePlayer && !isStreamingText && onTogglePlayVoice) ? (
@@ -910,9 +978,93 @@ export function AiChatBubble({
               </Text>
             </View>
           ) : null}
+          {/* Fallback Model Notice */}
+          {fallbackModelBadgeText ? (
+            <View
+              style={[
+                styles.fallbackBadge,
+                {
+                  backgroundColor: colors.surfaceVariant,
+                  borderColor: colors.outlineVariant,
+                },
+              ]}
+            >
+              <Ionicons
+                name="swap-horizontal-outline"
+                size={12}
+                color={colors.onSurfaceVariant}
+              />
+              <Text
+                style={[
+                  styles.fallbackBadgeText,
+                  { color: colors.onSurfaceVariant },
+                ]}
+                numberOfLines={1}
+              >
+                {fallbackModelBadgeText}
+              </Text>
+            </View>
+          ) : null}
+            </>
+          )}
         </Pressable>
 
-        {showFollowUps && message.followUps && message.followUps.length > 0 ? (
+        {/* Version Switcher (< 1/2 >) under message after successful retry/regenerate */}
+        {versionMeta && !isRegenerating && !isStreamingText && onSwitchVersion ? (
+          <View style={styles.versionRow}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Previous reply version"
+              disabled={disabled || !versionMeta.canPrev}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              onPress={() => onSwitchVersion(message.id, "prev")}
+              style={[
+                styles.versionArrowBtn,
+                {
+                  backgroundColor: colors.surfaceVariant,
+                  opacity: disabled || !versionMeta.canPrev ? 0.35 : 1,
+                },
+              ]}
+            >
+              <Ionicons
+                name="chevron-back"
+                size={13}
+                color={colors.onSurfaceVariant}
+              />
+            </TouchableOpacity>
+            <Text
+              accessibilityLabel={`Version ${versionMeta.current} of ${versionMeta.total}`}
+              style={[
+                styles.versionIndicatorText,
+                { color: colors.onSurfaceVariant },
+              ]}
+            >
+              {versionMeta.current}/{versionMeta.total}
+            </Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Next reply version"
+              disabled={disabled || !versionMeta.canNext}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              onPress={() => onSwitchVersion(message.id, "next")}
+              style={[
+                styles.versionArrowBtn,
+                {
+                  backgroundColor: colors.surfaceVariant,
+                  opacity: disabled || !versionMeta.canNext ? 0.35 : 1,
+                },
+              ]}
+            >
+              <Ionicons
+                name="chevron-forward"
+                size={13}
+                color={colors.onSurfaceVariant}
+              />
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
+        {!hideOldReplyWhileRegenerating && showFollowUps && message.followUps && message.followUps.length > 0 ? (
           <View style={styles.followUpsWrap}>
             {message.followUps.map((prompt, idx) => {
               const promptRtl = containsArabic(prompt);
@@ -1119,6 +1271,50 @@ const styles = StyleSheet.create({
   streamingLabel: {
     fontSize: 12,
     fontWeight: "500",
+  },
+  regeneratingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 6,
+  },
+  regeneratingText: {
+    fontSize: 13.5,
+    fontWeight: "500",
+  },
+  fallbackBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: 5,
+    marginTop: 10,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: RADIUS.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  fallbackBadgeText: {
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  versionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 6,
+    paddingLeft: 4,
+  },
+  versionArrowBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  versionIndicatorText: {
+    fontSize: 11.5,
+    fontWeight: "700",
+    fontVariant: ["tabular-nums"],
   },
   retryBtn: {
     flexDirection: "row",

@@ -105,6 +105,7 @@ export const AiChatScreen: React.FC = () => {
     isSending,
     statusText,
     streamingMessageId,
+    regeneratingMessageId,
     starterPrompts,
     isRecording,
     recordingSeconds,
@@ -121,6 +122,7 @@ export const AiChatScreen: React.FC = () => {
     playbackDurationMs,
     sendMessage,
     handleRetryMessage,
+    handleSwitchMessageVersion,
     attachedImage,
     isPreparingImage,
     showImageSourceModal,
@@ -639,10 +641,15 @@ export const AiChatScreen: React.FC = () => {
                     message={item}
                     isLastMessage={isLast}
                     showFollowUps={
-                      isLast && !isSending && !isStreamingThisText
+                      isLast &&
+                      !isSending &&
+                      !isStreamingThisText &&
+                      regeneratingMessageId !== item.id
                     }
                     disabled={isSending}
                     isStreamingText={isStreamingThisText}
+                    isRegenerating={regeneratingMessageId === item.id}
+                    regeneratingStatusText={statusText}
                     isStreamingVoice={isStreamingThisVoice}
                     isPlayingAudio={isPlayingThis}
                     isLoadingSpeech={loadingSpeechMessageId === item.id}
@@ -661,6 +668,7 @@ export const AiChatScreen: React.FC = () => {
                     onSeekVoice={handleSeekVoice}
                     onSkipVoice={handleSkipVoice}
                     onRetry={handleRetryMessage}
+                    onSwitchVersion={handleSwitchMessageVersion}
                     onLongPress={handleOpenMessageMenu}
                     onEditProposalAction={handleEditProposedAction}
                     onConfirmProposal={handleConfirmProposedActions}
@@ -751,7 +759,7 @@ export const AiChatScreen: React.FC = () => {
                 </View>
               }
               ListFooterComponent={
-                isSending && !streamingMessageId ? (
+                isSending && !streamingMessageId && !regeneratingMessageId ? (
                   <View style={styles.thinkingRow}>
                     <View
                       style={[

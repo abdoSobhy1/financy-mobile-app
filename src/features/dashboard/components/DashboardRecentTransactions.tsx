@@ -1,4 +1,7 @@
-import { TransactionSummary } from "../../transactions/components/TransactionSummary";
+import {
+  TRANSACTION_CARD_TOKENS,
+  TransactionItemCard,
+} from "../../transactions/components/TransactionItemCard";
 import { styles } from "./DashboardSections.styles";
 import type { DashboardScreenController } from "../hooks/useDashboardScreen";
 
@@ -66,31 +69,25 @@ export function DashboardRecentTransactions({
         </TouchableOpacity>
       </View>
 
-      <View style={{ gap: 10 }}>
+      <View style={{ gap: TRANSACTION_CARD_TOKENS.cardGap }}>
         {recentTransactions.map((tx) => (
-          <Card
+          <TransactionItemCard
             key={tx.id}
-            variant="glass"
-            padding="none"
-            borderRadius={20}
+            transaction={tx}
+            category={tx.categoryId ? categoriesMap[tx.categoryId] : undefined}
+            fromWallet={wallets.find((w) => w.id === tx.accountId)}
+            toWallet={wallets.find((w) => w.id === tx.toAccountId)}
+            dateLabel={formatDate(tx.date)}
             onPress={() => handleTransactionPress(tx)}
-            contentStyle={{ paddingHorizontal: 14, paddingVertical: 13 }}>
-            <TransactionSummary
-              transaction={tx}
-              category={tx.categoryId ? categoriesMap[tx.categoryId] : undefined}
-              fromWallet={wallets.find((w) => w.id === tx.accountId)}
-              toWallet={wallets.find((w) => w.id === tx.toAccountId)}
-              dateLabel={formatDate(tx.date)}
-              amountLabel={maskCurrency(
-                tx.amount,
-                tx.type === "transfer" || tx.description === "Balance adjustment"
-                  ? ""
-                  : tx.type === "income"
-                    ? "+"
-                    : "-",
-              )}
-            />
-          </Card>
+            amountLabel={maskCurrency(
+              tx.amount,
+              tx.type === "transfer" || tx.description === "Balance adjustment"
+                ? ""
+                : tx.type === "income"
+                  ? "+"
+                  : "-",
+            )}
+          />
         ))}
 
         {recentTransactions.length === 0 && (

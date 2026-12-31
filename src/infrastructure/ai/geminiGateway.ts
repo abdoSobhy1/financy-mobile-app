@@ -8,6 +8,7 @@ interface GatewayErrorBody {
   upstreamStatus?: number;
   rateLimitedModels?: string[];
   rateLimitReasons?: Record<string, string>;
+  overloadedModels?: string[];
 }
 
 export interface GeminiGatewayErrorDetails {
@@ -15,12 +16,14 @@ export interface GeminiGatewayErrorDetails {
   upstreamStatus?: number;
   rateLimitedModels?: string[];
   rateLimitReasons?: Record<string, string>;
+  overloadedModels?: string[];
 }
 
 export interface HostedGeminiGenerateResponse {
   text: string;
   model?: string;
   rateLimitedModels?: string[];
+  overloadedModels?: string[];
 }
 
 export interface HostedGeminiTestResponse {
@@ -28,6 +31,7 @@ export interface HostedGeminiTestResponse {
   message: string;
   model?: string;
   rateLimitedModels?: string[];
+  overloadedModels?: string[];
 }
 
 export interface HostedGeminiTtsResponse {
@@ -115,6 +119,9 @@ async function callWorker<T>(body: object, timeoutMs = 50000): Promise<T> {
     if (result.rateLimitReasons && typeof result.rateLimitReasons === "object") {
       details.rateLimitReasons = result.rateLimitReasons;
     }
+    if (Array.isArray(result.overloadedModels) && result.overloadedModels.length > 0) {
+      details.overloadedModels = result.overloadedModels;
+    }
     throw new GeminiGatewayError(
       result.message || `Hosted Gemini request failed (HTTP ${response.status}).`,
       result.error || (response.status === 504 ? "deadline-exceeded" : "unavailable"),
@@ -201,6 +208,7 @@ export async function streamWithHostedGemini(
     let fullText = "";
     let resolvedModel: string | undefined = modelList[0];
     let rateLimitedModels: string[] = [];
+    let overloadedModels: string[] = [];
     let settled = false;
 
     const timer = setTimeout(() => {
@@ -222,6 +230,7 @@ export async function streamWithHostedGemini(
         text: fullText,
         model: resolvedModel,
         rateLimitedModels,
+        overloadedModels,
       });
     };
 
@@ -248,6 +257,9 @@ export async function streamWithHostedGemini(
             if (typeof parsed.meta.model === "string") resolvedModel = parsed.meta.model;
             if (Array.isArray(parsed.meta.rateLimitedModels)) {
               rateLimitedModels = parsed.meta.rateLimitedModels;
+            }
+            if (Array.isArray(parsed.meta.overloadedModels)) {
+              overloadedModels = parsed.meta.overloadedModels;
             }
           }
           if (typeof parsed?.text === "string" && parsed.text.length > 0) {
@@ -300,6 +312,9 @@ export async function streamWithHostedGemini(
         }
         if (parsedErr.rateLimitReasons && typeof parsedErr.rateLimitReasons === "object") {
           details.rateLimitReasons = parsedErr.rateLimitReasons;
+        }
+        if (Array.isArray(parsedErr.overloadedModels) && parsedErr.overloadedModels.length > 0) {
+          details.overloadedModels = parsedErr.overloadedModels;
         }
         finishError(
           new GeminiGatewayError(

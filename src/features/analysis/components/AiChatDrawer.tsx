@@ -20,8 +20,9 @@ export interface DrawerModelQuotaItem {
   name: string;
   shortLabel: string;
   used: number;
-  rpd: number;
+  rpd?: number;
   isRateLimited: boolean;
+  isSessionOverloaded?: boolean;
 }
 
 export interface DrawerQuotaSummary {
@@ -508,12 +509,22 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
           </View>
           <View style={styles.modelBarsGrid}>
             {quota.models.map((m) => {
-              const ratio = m.rpd > 0 ? Math.min(1, m.used / m.rpd) : 0;
+              const hasRpd = typeof m.rpd === "number" && m.rpd > 0;
+              const ratio = hasRpd ? Math.min(1, m.used / m.rpd!) : 0;
               const barColor = m.isRateLimited
                 ? colors.error
-                : ratio >= 0.8
+                : m.isSessionOverloaded
                   ? categoryPalette.orange.iconLight
-                  : colors.primary;
+                  : ratio >= 0.8
+                    ? categoryPalette.orange.iconLight
+                    : colors.primary;
+              const countLabel = m.isRateLimited
+                ? "429"
+                : m.isSessionOverloaded
+                  ? "Busy"
+                  : hasRpd
+                    ? `${m.used}/${m.rpd}`
+                    : `${m.used} req`;
               return (
                 <View key={m.name} style={styles.modelBarItem}>
                   <View style={styles.modelLabelRow}>
@@ -532,25 +543,27 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({
                         },
                       ]}
                     >
-                      {m.isRateLimited ? "429" : `${m.used}/${m.rpd}`}
+                      {countLabel}
                     </Text>
                   </View>
-                  <View
-                    style={[
-                      styles.miniTrack,
-                      { backgroundColor: colors.surfaceVariant },
-                    ]}
-                  >
+                  {hasRpd ? (
                     <View
                       style={[
-                        styles.miniFill,
-                        {
-                          width: `${Math.max(m.used > 0 ? 6 : 0, Math.round(ratio * 100))}%`,
-                          backgroundColor: barColor,
-                        },
+                        styles.miniTrack,
+                        { backgroundColor: colors.surfaceVariant },
                       ]}
-                    />
-                  </View>
+                    >
+                      <View
+                        style={[
+                          styles.miniFill,
+                          {
+                            width: `${Math.max(m.used > 0 ? 6 : 0, Math.round(ratio * 100))}%`,
+                            backgroundColor: barColor,
+                          },
+                        ]}
+                      />
+                    </View>
+                  ) : null}
                 </View>
               );
             })}

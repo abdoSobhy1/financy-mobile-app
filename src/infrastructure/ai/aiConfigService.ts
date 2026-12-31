@@ -15,8 +15,10 @@ import {
   getActiveGeminiModelInfo,
   getAvailableGeminiModels,
   markModelRateLimited,
+  markModelOverloadedForSession,
   recordModelSuccess,
   isRateLimitError,
+  isOverloadOrPressureError,
 } from "./geminiQuotaService";
 import { isInfiniteOcrUserSync } from "../../features/receipts/services/ocrRateLimitService";
 
@@ -190,6 +192,11 @@ export async function testAIConnection(
             await markModelRateLimited(limited, "Quota exceeded (429)");
           }
         }
+        if (Array.isArray(res.overloadedModels)) {
+          for (const overloaded of res.overloadedModels) {
+            markModelOverloadedForSession(overloaded);
+          }
+        }
         const activeModel = res.model || currentModel;
         await recordModelSuccess(activeModel);
         const isDevOwner = isInfiniteOcrUserSync();
@@ -216,6 +223,8 @@ export async function testAIConnection(
         const isModelRateLimit = err.code === "resource-exhausted" && err.details?.model === currentModel;
         if (isModelRateLimit) {
           await markModelRateLimited(currentModel, err.message);
+        } else if (isOverloadOrPressureError(err.details?.upstreamStatus, err.details, err.message, err.code)) {
+          markModelOverloadedForSession(err.details?.model || currentModel);
         }
         if (err.code === "unauthenticated") {
           return {
@@ -292,6 +301,9 @@ export async function testAIConnection(
               await markModelRateLimited(model, err);
               lastErr = `${model} quota reached`;
               continue; // Try next fallback model
+            }
+            if (isOverloadOrPressureError(res.status, data.error, err)) {
+              markModelOverloadedForSession(model);
             }
             lastErr = `${model} error (${res.status}): ${err}`;
             continue;

@@ -11,6 +11,7 @@ interface CardProps {
   style?: StyleProp<ViewStyle>;
   contentStyle?: StyleProp<ViewStyle>;
   onPress?: () => void;
+  onLongPress?: () => void;
   variant?: CardVariant;
   padding?: "none" | "small" | "medium" | "large";
   borderRadius?: number;
@@ -28,6 +29,7 @@ const Card: React.FC<CardProps> = ({
   style,
   contentStyle,
   onPress,
+  onLongPress,
   variant = "default",
   padding = "medium",
   borderRadius,
@@ -109,7 +111,7 @@ const Card: React.FC<CardProps> = ({
     </>
   );
 
-  if (onPress) {
+  if (onPress || onLongPress) {
     return (
       <AnimatedPressable
         scaleTo={0.975}
@@ -117,7 +119,8 @@ const Card: React.FC<CardProps> = ({
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel}
         style={containerStyle}
-        onPress={onPress}>
+        onPress={onPress}
+        onLongPress={onLongPress}>
         {innerContent}
       </AnimatedPressable>
     );

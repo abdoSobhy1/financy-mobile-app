@@ -16,14 +16,17 @@ import type { FinancialQueryDataset } from "../model/financialQueryEngine";
 export async function loadFreshAiDataset(
   fallback: FinancialQueryDataset,
 ): Promise<FinancialQueryDataset> {
-  const [transactions, categories, budgets, debts, debtPayments, wallets] =
+  const [transactions, categories, budgets, debts, debtPayments, wallets, settings] =
     await Promise.all([
       db.transactions.getAllTransactions().catch(() => fallback.transactions),
       db.categories.getAllCategories().catch(() => fallback.categories),
       db.budgets.getAllBudgets().catch(() => fallback.budgets),
       db.debts.getAllDebts().catch(() => fallback.debts),
       db.debts.getPaymentHistory().catch(() => fallback.debtPayments),
-      db.wallets.getAllWallets().catch(() => fallback.wallets),
+      db.wallets
+        .getAllWallets({ includeArchived: true, includeDeleted: true })
+        .catch(() => fallback.wallets),
+      db.settings.getSettings().catch(() => null),
     ]);
   return {
     ...fallback,
@@ -33,5 +36,10 @@ export async function loadFreshAiDataset(
     debts,
     debtPayments,
     wallets,
+    currency: settings?.currency || fallback.currency,
+    billingPeriodStartDay:
+      typeof settings?.billingPeriodStartDay === "number"
+        ? settings.billingPeriodStartDay
+        : fallback.billingPeriodStartDay,
   };
 }

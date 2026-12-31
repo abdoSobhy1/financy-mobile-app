@@ -185,7 +185,7 @@ export const CategoriesScreen: React.FC = () => {
       <AmbientGlowBackground variant="minimal" />
       <StatusBar barStyle={isDark ? "light-content" : "dark-content"} backgroundColor="transparent" translucent />
       <SafeAreaView style={{ flex: 1 }} edges={["top"]}>
-        <AppHeader title="Categories" showBack={true} showSettings={false} />
+        <AppHeader title="Categories" showBack={true} showAiChat={true} showSettings={false} />
 
         <FlatList
           key={viewMode}

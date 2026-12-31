@@ -270,8 +270,10 @@ if (process.argv.includes("--login-sync-test")) {
   require("../tests/unit/aiBudgetProposals.test.ts").runAiBudgetProposalsTests();
 } else if (process.argv.includes("--native-nudge-claims-test")) {
   require("../tests/unit/nativeNudgeAndClaimValidation.test.ts").runNativeNudgeAndClaimValidationTests();
+} else if (process.argv.includes("--twelve-items-test")) {
+  require("../tests/unit/twelveItemsBehavior.test.ts").runTwelveItemsBehaviorTests();
 } else {
-for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test", "--three-items-test", "--chat-media-menu-test", "--pending-quick-reply-test", "--blocker-handlers-test", "--direct-reply-hidden-test", "--learned-rules-grouping-test", "--learned-rule-proposals-test", "--no-auto-save-test", "--ai-budget-proposals-test", "--native-nudge-claims-test"]) {
+for (const flag of ["--login-sync-test", "--restore-batches-test", "--toast-lifecycle-test", "--sqlite-perf-test", "--widget-test", "--ai-privacy-test", "--parity-test", "--group0-test", "--groupA-test", "--groupB-test", "--groupC-test", "--three-items-test", "--chat-media-menu-test", "--pending-quick-reply-test", "--blocker-handlers-test", "--direct-reply-hidden-test", "--learned-rules-grouping-test", "--learned-rule-proposals-test", "--no-auto-save-test", "--ai-budget-proposals-test", "--native-nudge-claims-test", "--twelve-items-test"]) {
   const regression = require("node:child_process").spawnSync(
     process.execPath, [__filename, flag], { stdio: "inherit" },
   );

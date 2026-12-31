@@ -1,4 +1,7 @@
-import type { AiChatMessage } from "../services/aiChatService";
+import type {
+  AiChatMessage,
+  AiChatMessageVersion,
+} from "../services/aiChatService";
 
 export type ChatMessageMenuActionId = "copy" | "edit" | "retry";
 
@@ -338,11 +341,207 @@ export async function executeGuardedEditSubmission(params: {
 }
 
 /**
- * Clamps a floating anchored menu inside the visible viewport so it never
- * overflows top, bottom, left, or right screen edges.
+ * Formats a Gemini/Gemma model ID into a clean human-readable display label
+ * for fallback badges without importing infrastructure services into UI views.
+ */
+export function formatModelDisplayLabel(modelId?: string): string {
+  const normalized = (modelId || "").toLowerCase().trim();
+  const labels: Record<string, string> = {
+    "gemini-4-hydrogen": "Gemini 4 Hydrogen",
+    "gemini-helium": "Gemini Helium",
+    "gemini-3.8-flash": "Gemini 3.8 Flash",
+    "gemini-3.6-flash": "Gemini 3.6 Flash",
+    "gemini-3-flash": "Gemini 3 Flash",
+    "gemini-3.5-flash-lite": "Gemini 3.5 Flash Lite",
+    "gemini-3.1-flash-lite": "Gemini 3.1 Flash Lite",
+    "gemini-2.5-flash": "Gemini 2.5 Flash",
+    "gemini-2.5-flash-lite": "Gemini 2.5 Flash Lite",
+    "gemma-4-31b": "Gemma 4 31B",
+    "gemma-4-26b": "Gemma 4 26B",
+  };
+  return labels[normalized] || modelId || "";
+}
+
+function toMessageVersion(msg: AiChatMessage): AiChatMessageVersion {
+  return {
+    text: msg.text,
+    language: msg.language,
+    highlights: msg.highlights,
+    followUps: msg.followUps,
+    toolsUsed: msg.toolsUsed,
+    modelUsed: msg.modelUsed,
+    fallbackFromModel: msg.fallbackFromModel,
+    proposedActions: msg.proposedActions,
+    proposalIds: msg.proposalIds,
+    proposalStatus: msg.proposalStatus,
+    savedCount: msg.savedCount,
+    memoriesSaved: msg.memoriesSaved,
+    audioUri: msg.audioUri,
+    audioDurationMs: msg.audioDurationMs,
+    isVoiceMessage: msg.isVoiceMessage,
+    createdAt: msg.createdAt,
+  };
+}
+
+function applyVersionToMessage(
+  base: AiChatMessage,
+  version: AiChatMessageVersion,
+  versions: AiChatMessageVersion[],
+  activeVersionIndex: number,
+): AiChatMessage {
+  return {
+    ...base,
+    text: version.text,
+    language: version.language,
+    highlights: version.highlights,
+    followUps: version.followUps,
+    toolsUsed: version.toolsUsed,
+    modelUsed: version.modelUsed,
+    fallbackFromModel: version.fallbackFromModel,
+    proposedActions: version.proposedActions,
+    proposalIds: version.proposalIds,
+    proposalStatus: version.proposalStatus,
+    savedCount: version.savedCount,
+    memoriesSaved: version.memoriesSaved,
+    audioUri: version.audioUri,
+    audioDurationMs: version.audioDurationMs,
+    isVoiceMessage: version.isVoiceMessage,
+    createdAt: version.createdAt,
+    isError: false,
+    retryPrompt: undefined,
+    retryImageUri: undefined,
+    versions,
+    activeVersionIndex,
+  };
+}
+
+/**
+ * Merges a newly regenerated successful assistant reply with the original message:
+ * - If original was an error (or missing): replaces it cleanly — error versions are NEVER kept navigable.
+ * - If original was a non-error reply: preserves all prior non-error versions and appends the new one,
+ *   selecting the newest version as active.
+ */
+export function mergeRegeneratedAssistantReply(
+  original: AiChatMessage | null,
+  nextReply: AiChatMessage,
+): AiChatMessage {
+  if (!original || original.isError) {
+    return {
+      ...nextReply,
+      isError: false,
+      retryPrompt: undefined,
+      retryImageUri: undefined,
+      versions: undefined,
+      activeVersionIndex: undefined,
+    };
+  }
+
+  const priorVersions: AiChatMessageVersion[] =
+    Array.isArray(original.versions) && original.versions.length > 0
+      ? original.versions
+      : [toMessageVersion(original)];
+  const nextVersion = toMessageVersion(nextReply);
+  const allVersions = [...priorVersions, nextVersion];
+  const activeIdx = allVersions.length - 1;
+
+  return applyVersionToMessage(
+    { ...nextReply, id: original.id },
+    nextVersion,
+    allVersions,
+    activeIdx,
+  );
+}
+
+/**
+ * Switches the displayed version of an assistant message (prev / next / index).
+ */
+export function switchMessageVersion(
+  message: AiChatMessage,
+  target: "prev" | "next" | number,
+): AiChatMessage {
+  if (
+    message.isError ||
+    !Array.isArray(message.versions) ||
+    message.versions.length <= 1
+  ) {
+    return message;
+  }
+
+  const total = message.versions.length;
+  const currentIdx =
+    typeof message.activeVersionIndex === "number"
+      ? Math.min(total - 1, Math.max(0, message.activeVersionIndex))
+      : total - 1;
+
+  const nextIdx =
+    target === "prev"
+      ? Math.max(0, currentIdx - 1)
+      : target === "next"
+        ? Math.min(total - 1, currentIdx + 1)
+        : Math.min(total - 1, Math.max(0, target));
+
+  if (nextIdx === currentIdx && message.text === message.versions[nextIdx].text) {
+    return message;
+  }
+
+  // Keep any in-place edits (e.g. proposalStatus confirmed/cancelled or cached audioUri) on the outgoing version
+  const syncedVersions = message.versions.map((v, idx) =>
+    idx === currentIdx ? toMessageVersion(message) : v,
+  );
+
+  return applyVersionToMessage(
+    message,
+    syncedVersions[nextIdx],
+    syncedVersions,
+    nextIdx,
+  );
+}
+
+export interface MessageVersionMeta {
+  current: number;
+  total: number;
+  canPrev: boolean;
+  canNext: boolean;
+}
+
+export function getMessageVersionMeta(
+  message: AiChatMessage,
+): MessageVersionMeta | null {
+  if (
+    message.role !== "assistant" ||
+    message.isError ||
+    !Array.isArray(message.versions) ||
+    message.versions.length <= 1
+  ) {
+    return null;
+  }
+  const total = message.versions.length;
+  const idx =
+    typeof message.activeVersionIndex === "number"
+      ? Math.min(total - 1, Math.max(0, message.activeVersionIndex))
+      : total - 1;
+  return {
+    current: idx + 1,
+    total,
+    canPrev: idx > 0,
+    canNext: idx < total - 1,
+  };
+}
+
+/**
+ * Anchors a floating long-press menu at the exact press point when space allows,
+ * flipping above/inward and clamping cleanly to screen edges when near boundaries.
+ * Never jumps to center-screen.
  */
 export function computeClampedMenuPosition(params: {
-  anchor: { x: number; y: number; width: number; height: number };
+  anchor: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    pressX?: number;
+    pressY?: number;
+  };
   menuWidth: number;
   menuHeight: number;
   viewportWidth: number;
@@ -354,23 +553,71 @@ export function computeClampedMenuPosition(params: {
   const margin = 12;
   const minLeft = margin;
   const maxLeft = Math.max(margin, params.viewportWidth - params.menuWidth - margin);
-  const preferredLeft = params.alignRight
-    ? params.anchor.x + params.anchor.width - params.menuWidth
-    : params.anchor.x;
-  const left = Math.min(maxLeft, Math.max(minLeft, preferredLeft));
-
   const minTop = params.insetTop + margin;
   const maxTop = Math.max(
     minTop,
     params.viewportHeight - params.insetBottom - params.menuHeight - margin,
   );
 
-  // Prefer placing below the bubble; flip above if it would overflow the bottom
+  const hasPressPoint =
+    typeof params.anchor.pressX === "number" &&
+    Number.isFinite(params.anchor.pressX) &&
+    typeof params.anchor.pressY === "number" &&
+    Number.isFinite(params.anchor.pressY);
+
+  if (hasPressPoint) {
+    const pressX = params.anchor.pressX!;
+    const pressY = params.anchor.pressY!;
+    const offset = 8;
+
+    // Horizontal: anchor at pressX (opening right when space allows, or left for right-aligned / near right edge)
+    const rightOpenLeft = pressX;
+    const leftOpenLeft = pressX - params.menuWidth;
+    let chosenLeft: number;
+    if (params.alignRight) {
+      chosenLeft =
+        leftOpenLeft >= minLeft
+          ? leftOpenLeft
+          : rightOpenLeft <= maxLeft
+            ? rightOpenLeft
+            : Math.min(maxLeft, Math.max(minLeft, leftOpenLeft));
+    } else {
+      chosenLeft =
+        rightOpenLeft <= maxLeft
+          ? rightOpenLeft
+          : leftOpenLeft >= minLeft
+            ? leftOpenLeft
+            : Math.min(maxLeft, Math.max(minLeft, rightOpenLeft));
+    }
+    const left = Math.min(maxLeft, Math.max(minLeft, chosenLeft));
+
+    // Vertical: open directly below pressY when space allows; flip above pressY when near bottom; clamp to edges
+    const belowPressTop = pressY + offset;
+    const abovePressTop = pressY - params.menuHeight - offset;
+    const chosenTop =
+      belowPressTop <= maxTop
+        ? Math.max(minTop, belowPressTop)
+        : abovePressTop >= minTop
+          ? abovePressTop
+          : Math.min(maxTop, Math.max(minTop, belowPressTop));
+
+    return {
+      left: Math.round(left),
+      top: Math.round(chosenTop),
+    };
+  }
+
+  // Fallback when only bubble bounds are available
+  const preferredLeft = params.alignRight
+    ? params.anchor.x + params.anchor.width - params.menuWidth
+    : params.anchor.x;
+  const left = Math.min(maxLeft, Math.max(minLeft, preferredLeft));
+
   const belowTop = params.anchor.y + params.anchor.height + 6;
   const aboveTop = params.anchor.y - params.menuHeight - 6;
   const chosenTop =
     belowTop <= maxTop
-      ? belowTop
+      ? Math.max(minTop, belowTop)
       : aboveTop >= minTop
         ? aboveTop
         : Math.min(maxTop, Math.max(minTop, belowTop));

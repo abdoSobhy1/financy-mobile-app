@@ -12,7 +12,6 @@ import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import {
   AmbientGlowBackground,
   FilterChips,
-  IconChip,
   useTabBarHeight,
 } from "../../../shared/ui";
 import { AppHeader } from "../../../shared/ui/AppHeader";
@@ -38,33 +37,11 @@ export const AnalysisScreen: React.FC = () => {
 
       <View style={{ flex: 1, paddingTop: insets.top }}>
         <AppHeader
-        title="Analytics"
-        rightAction={
-          aiAnalysis.isAvailable ? (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <IconChip
-                variant="glass"
-                shape="circle"
-                size={40}
-                iconName="chatbubble-ellipses-outline"
-                iconSize={19}
-                accessibilityLabel="Open AI assistant chat"
-                haptic="key"
-                onPress={handleOpenAiChat}
-              />
-              <IconChip
-                variant="glass"
-                shape="circle"
-                size={40}
-                iconName="settings-outline"
-                iconSize={19}
-                accessibilityLabel="Open settings"
-                onPress={() => navigation.navigate("Settings")}
-              />
-            </View>
-          ) : undefined
-        }
-      />
+          title="Analytics"
+          showAiChat={true}
+          onAiChatPress={handleOpenAiChat}
+          showSettings={true}
+        />
 
       <ScrollView
         refreshControl={

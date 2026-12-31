@@ -24,6 +24,8 @@ export interface MessageMenuAnchor {
   y: number;
   width: number;
   height: number;
+  pressX?: number;
+  pressY?: number;
 }
 
 interface AiMessageMenuModalProps {

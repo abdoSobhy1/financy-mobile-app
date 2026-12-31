@@ -29,8 +29,10 @@ import {
 } from "../../../shared/services/permissionPriming";
 import { getAIConfig, getAIConfigStatus } from "../../../infrastructure/ai/aiConfigService";
 import {
+  GEMINI_FALLBACK_MODELS,
   GEMINI_MODEL_METADATA,
   getDailyGeminiUsage,
+  isModelOverloadedInSession,
   resetDailyGeminiUsage,
   type GeminiDailyUsage,
 } from "../../../infrastructure/ai/geminiQuotaService";
@@ -102,8 +104,10 @@ import {
   executeGuardedEditSubmission,
   formatMessageForCopy,
   hasFollowingAiReplies,
+  mergeRegeneratedAssistantReply,
   resolveMessageRetryPlan,
   resolveRegenerateFailureMessages,
+  switchMessageVersion,
   type ChatMessageMenuActionId,
   type EditApplyMode,
 } from "../model/chatMessageActions";
@@ -169,18 +173,19 @@ export interface AiChatRouteParams {
 
 const KEY_DRAWER_MODELS = [
   { name: "gemini-4-hydrogen", shortLabel: "4 Hydrogen" },
+  { name: "gemini-helium", shortLabel: "Helium" },
   { name: "gemini-3.8-flash", shortLabel: "3.8 Flash" },
   { name: "gemini-3.5-flash-lite", shortLabel: "3.5 Lite" },
   { name: "gemini-3.1-flash-lite", shortLabel: "3.1 Lite" },
   { name: "gemma-4-31b", shortLabel: "Gemma 4" },
 ];
 
-const CHAT_MODEL_CATALOG: Omit<AiChatModelChoice, "used" | "rpd" | "isRateLimited">[] = [
+const CHAT_MODEL_CATALOG: Omit<AiChatModelChoice, "used" | "rpd" | "isRateLimited" | "isSessionOverloaded">[] = [
   {
     id: "auto",
     label: "Auto",
     shortLabel: "Auto",
-    tagline: "Automatic routing across high-quota models (500/day, 14.4K fallback)",
+    tagline: "Automatic routing across available Gemini models",
     badge: "Recommended",
     icon: "git-branch-outline",
   },
@@ -191,6 +196,14 @@ const CHAT_MODEL_CATALOG: Omit<AiChatModelChoice, "used" | "rpd" | "isRateLimite
     tagline: "Deep reasoning for complex financial analysis and plans",
     badge: "Smartest",
     icon: "bulb-outline",
+  },
+  {
+    id: "gemini-helium",
+    label: "Gemini Helium",
+    shortLabel: "Helium",
+    tagline: "Next-gen smart reasoning with fast multimodal responses",
+    badge: "New",
+    icon: "sparkles-outline",
   },
   {
     id: "gemini-3.8-flash",
@@ -220,7 +233,7 @@ const CHAT_MODEL_CATALOG: Omit<AiChatModelChoice, "used" | "rpd" | "isRateLimite
     id: "gemma-4-31b",
     label: "Gemma 4 31B",
     shortLabel: "Gemma 4",
-    tagline: "Massive 14,400/day quota — practically unlimited chat",
+    tagline: "Massive 14,400/day quota — high-capacity chat fallback",
     badge: "14.4K/day",
     icon: "infinite-outline",
   },
@@ -282,6 +295,7 @@ export function useAiChatScreen() {
   const debts = useSelector(selectDebtsArray);
   const debtPayments = useSelector(selectDebtPaymentsArray);
   const settingsData = useSelector((state: RootState) => state.settings?.data);
+  const authDisplayName = useSelector((state: RootState) => state.auth?.user?.displayName);
 
   useEffect(() => {
     let active = true;
@@ -346,6 +360,9 @@ export function useAiChatScreen() {
   const [isSending, setIsSending] = useState(false);
   const [statusText, setStatusText] = useState("Thinking...");
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(
+    null,
+  );
+  const [regeneratingMessageId, setRegeneratingMessageId] = useState<string | null>(
     null,
   );
   const [historyLoaded, setHistoryLoaded] = useState(false);
@@ -439,8 +456,9 @@ export function useAiChatScreen() {
           name: m.name,
           shortLabel: m.shortLabel,
           used: rec?.requestCount || 0,
-          rpd: meta?.rpd || 20,
+          rpd: meta?.rpd,
           isRateLimited: Boolean(rec?.isRateLimited),
+          isSessionOverloaded: isModelOverloadedInSession(m.name),
         };
       });
       setQuotaSummary({
@@ -448,8 +466,10 @@ export function useAiChatScreen() {
         provider: status.provider,
         hasCustomKey: status.hasCustomKey,
         activeModel: status.activeModel,
-        availableModelsCount: status.availableGeminiModelsCount ?? 7,
-        totalModelsCount: status.totalGeminiModelsCount ?? 7,
+        availableModelsCount:
+          status.availableGeminiModelsCount ?? GEMINI_FALLBACK_MODELS.length,
+        totalModelsCount:
+          status.totalGeminiModelsCount ?? GEMINI_FALLBACK_MODELS.length,
         totalRequestsToday: totalToday,
         models,
       });
@@ -768,6 +788,7 @@ export function useAiChatScreen() {
         used: rec?.requestCount || 0,
         rpd: meta?.rpd,
         isRateLimited: Boolean(rec?.isRateLimited),
+        isSessionOverloaded: isModelOverloadedInSession(item.id),
       };
     });
   }, [dailyUsageSnapshot]);
@@ -1179,6 +1200,9 @@ export function useAiChatScreen() {
 
         activeSessionRef.current = sessionWithUser;
         setActiveSession(sessionWithUser);
+        if (isRegenerateInPlace) {
+          setRegeneratingMessageId(draftAssistantId);
+        }
         if (rawText === undefined && !hasAudio) {
           setInputText("");
         }
@@ -1255,10 +1279,16 @@ export function useAiChatScreen() {
           setTransactions(freshDataset.transactions);
           setWallets(freshDataset.wallets);
           setMemories(freshMemories);
+          const now = new Date();
+          const freshDateRange = getBillingCycleRangeForFilter(
+            periodFilter,
+            freshDataset.billingPeriodStartDay ?? billingPeriodStartDay,
+            now,
+          );
           const freshSnapshot = buildFinancialContext({
             periodLabel: periodFilter,
-            startDate: dateRange.startDate,
-            endDate: dateRange.endDate,
+            startDate: freshDateRange.startDate,
+            endDate: freshDateRange.endDate,
             transactions: freshDataset.transactions,
             categories: freshDataset.categories,
             budgets: freshDataset.budgets,
@@ -1268,6 +1298,7 @@ export function useAiChatScreen() {
             currency: freshDataset.currency,
             billingPeriodStartDay: freshDataset.billingPeriodStartDay,
             includeSecretVaults: freshDataset.includeSecretVaults,
+            referenceDate: now,
           });
           const result = await sendAiChatMessage({
             history: historyBeforeSend,
@@ -1280,6 +1311,7 @@ export function useAiChatScreen() {
             memories: freshMemories,
             language: "auto",
             preferredModel: selectedModelIdRef.current,
+            userDisplayName: authDisplayName,
             onStatusChange: setStatusText,
             onResetDraft: () => {
               if (draftInserted && activeSessionRef.current.id === currentSession.id) {
@@ -1382,7 +1414,7 @@ export function useAiChatScreen() {
           }
 
           const savedAudio = savedAudioBox.current;
-          const finalAssistant: AiChatMessage = {
+          const rawFinalAssistant: AiChatMessage = {
             ...result.assistantMessage,
             id: draftAssistantId,
             isVoiceMessage: wantVoiceReply || result.assistantMessage.isVoiceMessage,
@@ -1394,6 +1426,9 @@ export function useAiChatScreen() {
               : {}),
             ...(newlySavedMemoryTexts ? { memoriesSaved: newlySavedMemoryTexts } : {}),
           };
+          const finalAssistant: AiChatMessage = isRegenerateInPlace
+            ? mergeRegeneratedAssistantReply(originalAssistantMsg, rawFinalAssistant)
+            : rawFinalAssistant;
 
           const baseMessagesForFinish =
             activeSessionRef.current.id === currentSession.id
@@ -1436,6 +1471,7 @@ export function useAiChatScreen() {
             setActiveSession(completedSession);
           }
           setStreamingMessageId(null);
+          setRegeneratingMessageId(null);
           saveAiChatSession(completedSession)
             .then((updatedList) => setSessions(updatedList))
             .catch(() => {});
@@ -1448,6 +1484,7 @@ export function useAiChatScreen() {
           turnFailedOrCancelled = true;
           liveVoiceStreamer?.cancel();
           setStreamingMessageId(null);
+          setRegeneratingMessageId(null);
           setStreamingVoiceMessageId(null);
           setLoadingSpeechMessageId(null);
 
@@ -1535,6 +1572,7 @@ export function useAiChatScreen() {
       snapshot,
       dataset,
       dateRange,
+      authDisplayName,
       updateSessionMessage,
       refreshQuotaSummary,
       showError,
@@ -1939,6 +1977,20 @@ export function useAiChatScreen() {
     [isSending, executeSendTurn],
   );
 
+  const handleSwitchMessageVersion = useCallback(
+    (messageId: string, direction: "prev" | "next") => {
+      if (isSendingRef.current || isSending) return;
+      const sessionId = activeSessionRef.current.id;
+      updateSessionMessage(
+        sessionId,
+        messageId,
+        (m) => switchMessageVersion(m, direction),
+        true,
+      );
+    },
+    [isSending, updateSessionMessage],
+  );
+
   const handleOpenMessageMenu = useCallback(
     (message: AiChatMessage, anchor: MessageMenuAnchor) => {
       triggerHaptic("medium");
@@ -2328,6 +2380,10 @@ export function useAiChatScreen() {
         if (didTransfer) {
           dispatch(invalidateTransactions());
         }
+        db.transactions
+          .getAllTransactions()
+          .then((freshTxs) => setTransactions(freshTxs))
+          .catch(() => {});
         walletService
           .refreshCache()
           .then((freshWallets) => setWallets(freshWallets))
@@ -2585,6 +2641,7 @@ export function useAiChatScreen() {
       language,
       periodFilter,
       includeSecretVaults,
+      userDisplayName: authDisplayName,
       chatSessionId: targetSessionId,
       contextTurns,
       onMemorySaved: () => {
@@ -2650,6 +2707,7 @@ export function useAiChatScreen() {
     liveVoice,
     periodFilter,
     selectedVoiceName,
+    authDisplayName,
   ]);
 
   const handleGoBack = useCallback(() => {
@@ -2715,6 +2773,7 @@ export function useAiChatScreen() {
     isSending,
     statusText,
     streamingMessageId,
+    regeneratingMessageId,
     starterPrompts,
     isRecording,
     recordingSeconds,
@@ -2731,6 +2790,7 @@ export function useAiChatScreen() {
     playbackDurationMs,
     sendMessage,
     handleRetryMessage,
+    handleSwitchMessageVersion,
     attachedImage,
     isPreparingImage,
     showImageSourceModal,

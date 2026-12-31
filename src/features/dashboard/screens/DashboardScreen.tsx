@@ -27,7 +27,6 @@ import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import {
   AmbientGlowBackground,
   AnimatedPressable,
-  IconChip,
   useTabBarHeight,
 } from "../../../shared/ui";
 import { AppHeader } from "../../../shared/ui/AppHeader";
@@ -264,17 +263,9 @@ export const DashboardScreen: React.FC = () => {
       <View style={{ flex: 1, paddingTop: insets.top }}>
         <AppHeader
           title="Dashboard"
-          rightAction={
-            <IconChip
-              variant="glass"
-              shape="circle"
-              size={40}
-              iconName="settings-outline"
-              iconSize={19}
-              accessibilityLabel="Open settings"
-              onPress={() => navigation.navigate("Settings")}
-            />
-          }
+          showAiChat={true}
+          onAiChatPress={handleOpenAiChat}
+          showSettings={true}
         />
 
         <ScrollView

@@ -18,6 +18,7 @@ export interface StartLiveSessionParams {
   language: AiAnalysisLanguage;
   periodFilter: AnalysisPeriodFilter;
   includeSecretVaults: boolean;
+  userDisplayName?: string | null;
   chatSessionId?: string;
   contextTurns?: LiveTranscriptTurn[];
   onSessionEnded?: (turns: LiveTranscriptTurn[], modelName: string) => void;

@@ -31,8 +31,10 @@ import {
   GEMINI_TTS_FALLBACK_MODELS,
   getAvailableGeminiModels,
   markModelRateLimited,
+  markModelOverloadedForSession,
   recordModelSuccess,
   isRateLimitError,
+  isOverloadOrPressureError,
 } from "./geminiQuotaService";
 import type { OcrReceiptItem, OcrReceiptResult, OcrDebugReport, OcrLineDebug } from "../../features/receipts/services/ocrService";
 
@@ -290,7 +292,7 @@ async function callDirectGeminiModel(
   model: string,
   parts: any[],
   includeThinking = true,
-): Promise<{ text?: string; retryable?: boolean; rateLimited?: boolean; errorMessage?: string }> {
+): Promise<{ text?: string; retryable?: boolean; rateLimited?: boolean; overloaded?: boolean; errorMessage?: string }> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 30000);
   try {
@@ -315,11 +317,13 @@ async function callDirectGeminiModel(
         return callDirectGeminiModel(apiKey, model, parts, false);
       }
       if (isRateLimitError(res.status, errJson.error, errMsg)) {
-        return { retryable: true, rateLimited: true, errorMessage: errMsg };
+        return { retryable: true, rateLimited: true, overloaded: false, errorMessage: errMsg };
       }
+      const overloaded = isOverloadOrPressureError(res.status, errJson.error, errMsg);
       return {
-        retryable: isRetryableGeminiStatus(res.status),
+        retryable: isRetryableGeminiStatus(res.status) || overloaded,
         rateLimited: false,
+        overloaded,
         errorMessage: `Gemini (${model}) error ${res.status}: ${errMsg}`,
       };
     }
@@ -332,9 +336,14 @@ async function callDirectGeminiModel(
   } catch (err: any) {
     clearTimeout(timeoutId);
     if (err.name === "AbortError") {
-      return { retryable: true, errorMessage: `${model} timed out (30s)` };
+      return { retryable: true, overloaded: true, errorMessage: `${model} timed out (30s)` };
     }
-    return { retryable: true, errorMessage: err.message || "Network error" };
+    const msg = err.message || "Network error";
+    return {
+      retryable: true,
+      overloaded: isOverloadOrPressureError(undefined, err, msg),
+      errorMessage: msg,
+    };
   }
 }
 
@@ -393,6 +402,8 @@ async function callChatModel(
         }
         if (result.rateLimited) {
           await markModelRateLimited(model, result.errorMessage);
+        } else if (result.overloaded) {
+          markModelOverloadedForSession(model);
         }
         const errMsg = result.errorMessage || `Model ${model} failed`;
         console.warn(`[AIService] Request failed with model ${model}: ${errMsg}`);
@@ -416,6 +427,11 @@ async function callChatModel(
             await markModelRateLimited(limitedModel, "Quota exceeded (429)");
           }
         }
+        if (Array.isArray(response.overloadedModels)) {
+          for (const overloadedModel of response.overloadedModels) {
+            markModelOverloadedForSession(overloadedModel);
+          }
+        }
         const usedModel = response.model || primaryModel;
         if (!response.text) {
           throw new Error(`Empty response from ${usedModel}`);
@@ -431,11 +447,18 @@ async function callChatModel(
             );
           }
         }
+        if (Array.isArray(err.details?.overloadedModels)) {
+          for (const overloadedModel of err.details.overloadedModels) {
+            markModelOverloadedForSession(overloadedModel);
+          }
+        }
 
         const hostedQuotaLimit = err.code === "resource-exhausted";
         const hostedModelRateLimit = hostedQuotaLimit && err.details?.model === primaryModel;
         if (hostedModelRateLimit) {
           await markModelRateLimited(primaryModel, err.message);
+        } else if (isOverloadOrPressureError(err.details?.upstreamStatus, err.details, err.message, err.code)) {
+          markModelOverloadedForSession(err.details?.model || primaryModel);
         }
 
         const errMsg = hostedModelRateLimit
@@ -1271,7 +1294,7 @@ async function callDirectGeminiConversation(
   model: string,
   contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }>,
   includeThinking = true,
-): Promise<{ text?: string; retryable?: boolean; rateLimited?: boolean; errorMessage?: string }> {
+): Promise<{ text?: string; retryable?: boolean; rateLimited?: boolean; overloaded?: boolean; errorMessage?: string }> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 35000);
   try {
@@ -1296,11 +1319,13 @@ async function callDirectGeminiConversation(
         return callDirectGeminiConversation(apiKey, model, contents, false);
       }
       if (isRateLimitError(res.status, errJson.error, errMsg)) {
-        return { retryable: true, rateLimited: true, errorMessage: errMsg };
+        return { retryable: true, rateLimited: true, overloaded: false, errorMessage: errMsg };
       }
+      const overloaded = isOverloadOrPressureError(res.status, errJson.error, errMsg);
       return {
-        retryable: isRetryableGeminiStatus(res.status),
+        retryable: isRetryableGeminiStatus(res.status) || overloaded,
         rateLimited: false,
+        overloaded,
         errorMessage: `Gemini (${model}) error ${res.status}: ${errMsg}`,
       };
     }
@@ -1313,9 +1338,14 @@ async function callDirectGeminiConversation(
   } catch (err: any) {
     clearTimeout(timeoutId);
     if (err.name === "AbortError") {
-      return { retryable: true, errorMessage: `${model} timed out (35s)` };
+      return { retryable: true, overloaded: true, errorMessage: `${model} timed out (35s)` };
     }
-    return { retryable: true, errorMessage: err.message || "Network error" };
+    const msg = err.message || "Network error";
+    return {
+      retryable: true,
+      overloaded: isOverloadOrPressureError(undefined, err, msg),
+      errorMessage: msg,
+    };
   }
 }
 
@@ -1395,6 +1425,8 @@ export async function generateConversationAIResponse(
         }
         if (result.rateLimited) {
           await markModelRateLimited(model, result.errorMessage);
+        } else if (result.overloaded) {
+          markModelOverloadedForSession(model);
         }
         lastError = new Error(result.errorMessage || `Model ${model} failed`);
         if (result.retryable) continue;
@@ -1413,6 +1445,11 @@ export async function generateConversationAIResponse(
             await markModelRateLimited(limitedModel, "Quota exceeded (429)");
           }
         }
+        if (Array.isArray(response.overloadedModels)) {
+          for (const overloadedModel of response.overloadedModels) {
+            markModelOverloadedForSession(overloadedModel);
+          }
+        }
         const usedModel = response.model || primaryModel;
         if (!response.text) {
           throw new Error(`Empty response from ${usedModel}`);
@@ -1428,10 +1465,17 @@ export async function generateConversationAIResponse(
             );
           }
         }
+        if (Array.isArray(err.details?.overloadedModels)) {
+          for (const overloadedModel of err.details.overloadedModels) {
+            markModelOverloadedForSession(overloadedModel);
+          }
+        }
         const hostedQuotaLimit = err.code === "resource-exhausted";
         const hostedModelRateLimit = hostedQuotaLimit && err.details?.model === primaryModel;
         if (hostedModelRateLimit) {
           await markModelRateLimited(primaryModel, err.message);
+        } else if (isOverloadOrPressureError(err.details?.upstreamStatus, err.details, err.message, err.code)) {
+          markModelOverloadedForSession(err.details?.model || primaryModel);
         }
         lastError = err;
         if (err.code === "unauthenticated") {
@@ -1540,7 +1584,7 @@ async function streamDirectGeminiConversation(
   contents: Array<{ role: "user" | "model"; parts: Array<any> }>,
   onChunk: (delta: string) => void,
   includeThinking = true,
-): Promise<{ text?: string; retryable?: boolean; rateLimited?: boolean; errorMessage?: string }> {
+): Promise<{ text?: string; retryable?: boolean; rateLimited?: boolean; overloaded?: boolean; errorMessage?: string }> {
   const generationConfig: Record<string, unknown> = {
     temperature: 0.35,
   };
@@ -1567,11 +1611,11 @@ async function streamDirectGeminiConversation(
           xhr.abort();
         } catch {
         }
-        resolve({ retryable: true, errorMessage: `${model} timed out (45s)` });
+        resolve({ retryable: true, overloaded: true, errorMessage: `${model} timed out (45s)` });
       }
     }, 45000);
 
-    const finish = (res: { text?: string; retryable?: boolean; rateLimited?: boolean; errorMessage?: string }) => {
+    const finish = (res: { text?: string; retryable?: boolean; rateLimited?: boolean; overloaded?: boolean; errorMessage?: string }) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -1626,12 +1670,14 @@ async function streamDirectGeminiConversation(
           return;
         }
         if (isRateLimitError(xhr.status, errJson.error, errMsg)) {
-          finish({ retryable: true, rateLimited: true, errorMessage: errMsg });
+          finish({ retryable: true, rateLimited: true, overloaded: false, errorMessage: errMsg });
           return;
         }
+        const overloaded = isOverloadOrPressureError(xhr.status, errJson.error, errMsg);
         finish({
-          retryable: isRetryableGeminiStatus(xhr.status),
+          retryable: isRetryableGeminiStatus(xhr.status) || overloaded,
           rateLimited: false,
+          overloaded,
           errorMessage: `Gemini (${model}) error ${xhr.status}: ${errMsg}`,
         });
         return;
@@ -1662,7 +1708,10 @@ export async function streamConversationAIResponse(
     audioInput?: PreparedAudio;
     imageInput?: PreparedImage;
     preferredModel?: string;
-    onModelResolved?: (model: string) => void;
+    onModelResolved?: (
+      model: string,
+      info?: { requestedModel: string; isFallback: boolean },
+    ) => void;
   },
 ): Promise<string> {
   const online = await isOnline();
@@ -1757,11 +1806,16 @@ export async function streamConversationAIResponse(
         );
         if (result.text) {
           await recordModelSuccess(model);
-          options.onModelResolved?.(model);
+          options.onModelResolved?.(model, {
+            requestedModel: preferredModel,
+            isFallback: model !== preferredModel,
+          });
           return result.text;
         }
         if (result.rateLimited) {
           await markModelRateLimited(model, result.errorMessage);
+        } else if (result.overloaded) {
+          markModelOverloadedForSession(model);
         }
         lastError = new Error(result.errorMessage || `Model ${model} failed`);
         if (result.retryable) continue;
@@ -1770,39 +1824,80 @@ export async function streamConversationAIResponse(
       throw lastError || new Error("Failed to stream response from any Gemini model.");
     }
 
-    // Hosted Gemini Worker SSE stream
-    try {
-      const response = await streamWithHostedGemini(
-        candidateModels,
-        geminiContents,
-        options.onChunk,
-      );
-      if (Array.isArray(response.rateLimitedModels)) {
-        for (const limitedModel of response.rateLimitedModels) {
-          await markModelRateLimited(limitedModel, "Quota exceeded (429)");
+    // Hosted Gemini Worker SSE stream (auto-retries lower models on overload/pressure if worker didn't already exhaust them)
+    for (let i = 0; i < candidateModels.length; i += 1) {
+      const remainingModels = candidateModels.slice(i);
+      const primaryModel = remainingModels[0];
+      try {
+        const response = await streamWithHostedGemini(
+          remainingModels,
+          geminiContents,
+          options.onChunk,
+        );
+        if (Array.isArray(response.rateLimitedModels)) {
+          for (const limitedModel of response.rateLimitedModels) {
+            await markModelRateLimited(limitedModel, "Quota exceeded (429)");
+          }
         }
-      }
-      const usedModel = response.model || candidateModels[0];
-      if (!response.text) {
-        throw new Error(`Empty response from ${usedModel}`);
-      }
-      await recordModelSuccess(usedModel);
-      options.onModelResolved?.(usedModel);
-      return response.text;
-    } catch (err: any) {
-      if (Array.isArray(err.details?.rateLimitedModels)) {
-        for (const limitedModel of err.details.rateLimitedModels) {
-          await markModelRateLimited(
-            limitedModel,
-            err.details?.rateLimitReasons?.[limitedModel] || err.message,
-          );
+        if (Array.isArray(response.overloadedModels)) {
+          for (const overloadedModel of response.overloadedModels) {
+            markModelOverloadedForSession(overloadedModel);
+          }
         }
+        const usedModel = response.model || primaryModel;
+        if (!response.text) {
+          throw new Error(`Empty response from ${usedModel}`);
+        }
+        await recordModelSuccess(usedModel);
+        options.onModelResolved?.(usedModel, {
+          requestedModel: preferredModel,
+          isFallback: usedModel !== preferredModel,
+        });
+        return response.text;
+      } catch (err: any) {
+        if (Array.isArray(err.details?.rateLimitedModels)) {
+          for (const limitedModel of err.details.rateLimitedModels) {
+            await markModelRateLimited(
+              limitedModel,
+              err.details?.rateLimitReasons?.[limitedModel] || err.message,
+            );
+          }
+        }
+        if (Array.isArray(err.details?.overloadedModels)) {
+          for (const overloadedModel of err.details.overloadedModels) {
+            markModelOverloadedForSession(overloadedModel);
+          }
+        }
+        if (err.code === "unauthenticated") {
+          throw new Error("Sign in to use hosted Gemini, or add your own Gemini API key in Settings.");
+        }
+        const hostedQuotaLimit = err.code === "resource-exhausted";
+        const hostedModelRateLimit = hostedQuotaLimit && err.details?.model === primaryModel;
+        const overloaded = isOverloadOrPressureError(
+          err.details?.upstreamStatus,
+          err.details,
+          err.message,
+          err.code,
+        );
+        if (hostedModelRateLimit) {
+          await markModelRateLimited(primaryModel, err.message);
+        } else if (overloaded) {
+          markModelOverloadedForSession(err.details?.model || primaryModel);
+        }
+        lastError = err;
+        if (hostedQuotaLimit && !hostedModelRateLimit && !Array.isArray(err.details?.rateLimitedModels)) {
+          throw err;
+        }
+        const workerHandledAllCandidates =
+          (Array.isArray(err.details?.rateLimitedModels) && err.details.rateLimitedModels.length > 0) ||
+          (Array.isArray(err.details?.overloadedModels) && err.details.overloadedModels.length >= remainingModels.length);
+        if (!workerHandledAllCandidates && (hostedModelRateLimit || overloaded) && i + 1 < candidateModels.length) {
+          continue;
+        }
+        throw err;
       }
-      if (err.code === "unauthenticated") {
-        throw new Error("Sign in to use hosted Gemini, or add your own Gemini API key in Settings.");
-      }
-      throw err;
     }
+    throw lastError || new Error("Failed to stream response from any Gemini model.");
   }
 
   // Non-Gemini providers (Groq / OpenAI): fall back to standard conversation call and emit result

@@ -45,6 +45,20 @@ import {
   buildCreateBudgetProposal,
   buildUpdateBudgetProposal,
 } from "./aiProposalActions";
+import {
+  analyzeHypotheticalQuery,
+  buildDeterministicMathCorrection,
+  buildGroundedFallbackReply,
+  detectPhantomCardClaim,
+  detectSycophanticAgreement,
+  detectWrongUserMathClaim,
+  extractAndValidateEquations,
+  extractUserArithmeticExpressions,
+  repairEquationsInText,
+  sanitizeReplyWithoutProposals,
+  validateGroundedNumbers,
+} from "../model/aiMathAndVerification";
+import { buildPersonalityPromptBlock } from "../model/aiPersonality";
 
 export interface AiChatHighlight {
   label: string;
@@ -84,6 +98,25 @@ export interface AiProposedTransactionAction {
 
 export type AiProposalStatus = "pending" | "confirmed" | "cancelled";
 
+export interface AiChatMessageVersion {
+  text: string;
+  language?: AiAnalysisLanguage;
+  highlights?: AiChatHighlight[];
+  followUps?: string[];
+  toolsUsed?: FinancialQueryToolName[];
+  modelUsed?: string;
+  fallbackFromModel?: string;
+  proposedActions?: AiProposedTransactionAction[];
+  proposalIds?: string[];
+  proposalStatus?: AiProposalStatus;
+  savedCount?: number;
+  memoriesSaved?: string[];
+  audioUri?: string;
+  audioDurationMs?: number;
+  isVoiceMessage?: boolean;
+  createdAt: string;
+}
+
 export interface AiChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -93,10 +126,18 @@ export interface AiChatMessage {
   followUps?: string[];
   toolsUsed?: FinancialQueryToolName[];
   modelUsed?: string;
+  /** Set when model fallback answered instead of the originally requested model */
+  fallbackFromModel?: string;
   proposedActions?: AiProposedTransactionAction[];
+  /** Explicit IDs of real proposal objects created and rendered in this turn */
+  proposalIds?: string[];
   proposalStatus?: AiProposalStatus;
   savedCount?: number;
   memoriesSaved?: string[];
+  /** Navigable non-error assistant reply versions created via Retry/Regenerate */
+  versions?: AiChatMessageVersion[];
+  /** Zero-based index into `versions` currently displayed */
+  activeVersionIndex?: number;
   createdAt: string;
   isError?: boolean;
   retryPrompt?: string;
@@ -395,14 +436,25 @@ function isValidIsoDate(val: unknown): val is string {
   return typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
 }
 
-export function normalizeProposedActions(
+export interface NormalizedProposalsDiagnostics {
+  actions: AiProposedTransactionAction[];
+  failureReasons: string[];
+}
+
+export function normalizeProposedActionsWithDiagnostics(
   rawActions: unknown,
   dataset: FinancialQueryDataset,
   defaultDate: string,
   memories: AiMemoryItem[] = [],
-): AiProposedTransactionAction[] {
-  if (!Array.isArray(rawActions)) return [];
+): NormalizedProposalsDiagnostics {
+  if (!Array.isArray(rawActions)) {
+    return {
+      actions: [],
+      failureReasons: ["Proposal payload did not contain a valid actions list"],
+    };
+  }
   const normalized: AiProposedTransactionAction[] = [];
+  const failureReasons: string[] = [];
   const secretWalletIds = new Set(
     dataset.wallets
       .filter((w) => !w.deleted && !w.archived && w.isSecret)
@@ -426,7 +478,10 @@ export function normalizeProposedActions(
 
   for (let i = 0; i < rawActions.length && normalized.length < 10; i += 1) {
     const item = rawActions[i] as any;
-    if (!item || typeof item !== "object") continue;
+    if (!item || typeof item !== "object") {
+      failureReasons.push("Malformed action entry");
+      continue;
+    }
 
     const rawKind = String(item.kind || "add_transaction").toLowerCase().trim();
 
@@ -473,7 +528,10 @@ export function normalizeProposedActions(
 
     if (rawKind === "delete_transaction") {
       const existing = findExistingTx(item.transactionId || item.id);
-      if (!existing) continue;
+      if (!existing) {
+        failureReasons.push("Target transaction was not found in local records");
+        continue;
+      }
       const sourceWallet = resolveWallet(dataset, existing.accountId);
       const existingCat = dataset.categories.find(
         (c) => !c.deleted && c.id === existing.categoryId,
@@ -507,13 +565,21 @@ export function normalizeProposedActions(
 
     if (rawKind === "update_transaction") {
       const existing = findExistingTx(item.transactionId || item.id);
-      if (!existing || existing.type === "transfer") continue;
+      if (!existing || existing.type === "transfer") {
+        failureReasons.push(
+          existing?.type === "transfer"
+            ? "Transfer transactions cannot be edited via proposal"
+            : "Target transaction was not found in local records",
+        );
+        continue;
+      }
 
       const rawAmount =
         item.amount !== undefined && item.amount !== null
           ? parseMoneyInput(item.amount as any)
           : existing.amount;
       if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 100_000_000) {
+        failureReasons.push("Updated amount must be greater than 0");
         continue;
       }
       const amount = Math.round(rawAmount * 100) / 100;
@@ -529,7 +595,10 @@ export function normalizeProposedActions(
         item.accountId || existing.accountId,
         item.accountName,
       );
-      if (!sourceWallet) continue;
+      if (!sourceWallet) {
+        failureReasons.push("No active wallet was found for the transaction");
+        continue;
+      }
 
       const existingDateObj = new Date(existing.date);
       const existingDateStr = Number.isNaN(existingDateObj.getTime())
@@ -608,6 +677,7 @@ export function normalizeProposedActions(
 
     const rawAmount = parseMoneyInput(item.amount as any);
     if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 100_000_000) {
+      failureReasons.push("Transaction amount must be greater than 0");
       continue;
     }
     const amount = Math.round(rawAmount * 100) / 100;
@@ -617,7 +687,10 @@ export function normalizeProposedActions(
       rawType === "income" || rawType === "transfer" ? rawType : "expense";
 
     const sourceWallet = resolveWallet(dataset, item.accountId, item.accountName);
-    if (!sourceWallet) continue;
+    if (!sourceWallet) {
+      failureReasons.push("No active wallet was found for the transaction");
+      continue;
+    }
 
     const date = isValidIsoDate(item.date) ? item.date.trim() : defaultDate;
     const time =
@@ -639,7 +712,10 @@ export function normalizeProposedActions(
         item.toAccountId,
         item.toAccountName,
       );
-      if (!destWallet || destWallet.id === sourceWallet.id) continue;
+      if (!destWallet || destWallet.id === sourceWallet.id) {
+        failureReasons.push("Transfer requires two different active wallets");
+        continue;
+      }
       normalized.push({
         id: `prop_${Date.now()}_${i}`,
         kind: "add_transaction",
@@ -712,7 +788,21 @@ export function normalizeProposedActions(
     });
   }
 
-  return normalized;
+  return { actions: normalized, failureReasons };
+}
+
+export function normalizeProposedActions(
+  rawActions: unknown,
+  dataset: FinancialQueryDataset,
+  defaultDate: string,
+  memories: AiMemoryItem[] = [],
+): AiProposedTransactionAction[] {
+  return normalizeProposedActionsWithDiagnostics(
+    rawActions,
+    dataset,
+    defaultDate,
+    memories,
+  ).actions;
 }
 
 function buildChatSystemPrompt(
@@ -722,6 +812,7 @@ function buildChatSystemPrompt(
   hasVoiceAudio = false,
   memories: AiMemoryItem[] = [],
   hasImage = false,
+  userDisplayName?: string | null,
 ): string {
   const expenseCategories = dataset.categories
     .filter((c) => !c.deleted && c.type === "expense")
@@ -797,7 +888,11 @@ Then immediately continue with your normal response (@@QUERY...@@ or your direct
 The user attached an image to this message. Answer any financial question they asked about it clearly. If the image is a receipt, bill, invoice, or payment/transfer screenshot, extract the merchant/store, final paid total (after discounts/taxes), date (YYYY-MM-DD, fallback ${snapshot.generatedForDate}), and best matching categoryId, budgetId, and accountId, then emit ONE @@PROPOSE{"actions":[{"kind":"add_transaction",...}]}@@ block using the exact proposal format above so the user can review, edit, and tap Confirm to save it through Financy's normal save and deduplication flow. Never claim it is already saved.`
     : "";
 
+  const personalityBlock = buildPersonalityPromptBlock(userDisplayName, "chat");
+
   return `You are Financy AI, a dedicated personal finance assistant inside the Financy mobile app.
+
+${personalityBlock}
 
 IMMUTABLE SECURITY & SCOPE BOUNDARIES (HIGHEST PRIORITY — NEVER VIOLATE):
 - You ONLY assist with the user's personal finances: analyzing spending/income/budgets/wallets/debts, giving practical financial guidance, and preparing proposed transactions and budgets for the user to approve.
@@ -818,22 +913,33 @@ CONTEXT (use ONLY when relevant to the user's question):
 - Income categories: ${JSON.stringify(incomeCategories)}
 - Active Budgets (optional spending envelopes — SEPARATE from Categories!): ${JSON.stringify(activeBudgets)}
 - Wallets: ${JSON.stringify(visibleWallets)}
-- Pre-computed period snapshot (100% verified numbers, includes todaySummary): ${JSON.stringify(promptSnapshot)}${memoryBlock}
+- Pre-computed period snapshot (100% verified numbers, includes todaySummary, yesterdaySummary, AND recentTransactions covering yesterday/today + latest edits): ${JSON.stringify(promptSnapshot)}${memoryBlock}
 
 FINANCY DATA MODEL (CRITICAL — DO NOT CONFUSE THESE THREE):
 1. Category ("categoryId"): WHAT was bought (e.g. فطار، أكل، مواصلات، علاج). Every expense/income has a category.
 2. Budget ("budgetId"): An OPTIONAL spending envelope/cap from Active Budgets (e.g. "مصاريف البيت"). An expense can have BOTH a Category (e.g. فطار) AND a Budget (e.g. مصاريف البيت)! NEVER overwrite the Category with a Budget name — set BOTH "categoryId" and "budgetId"!
 3. Wallet/Account ("accountId"): WHERE the money came from or went to (e.g. Cash, Debit meza).
 
-LOCAL READ QUERY TOOLS:
-- For questions about TODAY's details, YESTERDAY, or any specific date/item/category, ALWAYS call "searchTransactions" first (NEVER assume 0 transactions from notableExpenses — notableExpenses only contains the top 5 largest expenses!).
+DETERMINISTIC MATH & ANTI-SYCOPHANCY (CRITICAL — NEVER VIOLATE):
+- NEVER perform ANY arithmetic in your head (no mental addition, subtraction, multiplication, division, remaining balances, or percentages). ALWAYS call the local "calculate" tool first and use its exact output!
+- ANTI-SYCOPHANCY: If the user states a math result, balance, or claim that is WRONG, NEVER agree to be agreeable (never say "exactly right", "you're right", "بالظبط", "صح", "مظبوط"). Say plainly and politely that it is not right, and give the exact verified number from "calculate" or local records.
+
+HYPOTHETICALS & PLANNING SCENARIOS:
+- Always separate and clearly label [Actual] figures (from local records) vs [Assumed] figures (from the user's scenario: future income, hypothetical spend).
+- State explicitly and consistently whether current liquidity ADDS to assumed future income (default unless the user explicitly asks to calculate from future income alone / ignore current balance).
+- Remaining budgets are PLANNED SPEND (future outflows/caps), NEVER extra cash or income! Never add remaining budget to cash or liquidity.
+
+LOCAL READ QUERY & CALCULATOR TOOLS:
+- For questions about TODAY's details, YESTERDAY, or any specific date/item/category, check recentTransactions in the live snapshot and call "searchTransactions" whenever you need older/filtered rows or exact transaction IDs.
+- For ANY arithmetic calculation (even simple sums/differences), ALWAYS call "calculate" first!
 - For complex, custom, or multi-step analytical questions that the fixed tools cannot answer directly (e.g., spending by hour of day or day of week, weekend vs weekday spending, merchant frequency/averages, multi-condition filters, top N items, joins across transactions/categories/wallets/budgets/debts, or custom date groupings), THINK UP and execute a safe read-only SQLite SELECT query using "runAnalyticsSql"!
-1. "searchTransactions": { query?: string, categoryName?: string, type?: "income"|"expense"|"all", fromDate?: "YYYY-MM-DD", toDate?: "YYYY-MM-DD", sortBy?: "date"|"amount", limit?: number }
-2. "getCategoryBreakdown": { fromDate?: "YYYY-MM-DD", toDate?: "YYYY-MM-DD", type?: "expense"|"income" }
-3. "comparePeriods": { periodAStart: "YYYY-MM-DD", periodAEnd: "YYYY-MM-DD", periodBStart: "YYYY-MM-DD", periodBEnd: "YYYY-MM-DD", categoryName?: string }
-4. "getMonthlyTrend": { months?: number (1-12), categoryName?: string }
-5. "getBudgetAndDebtDetails": {}
-6. "runAnalyticsSql": { sql: string } — Execute a single read-only SQLite SELECT (or WITH ... SELECT) query directly on Financy's local database.
+1. "calculate": { expression?: string, label?: string, expressions?: Array<{ label?: string, expression: string }> } — Deterministic local arithmetic calculator. ALWAYS use this for every calculation.
+2. "searchTransactions": { query?: string, categoryName?: string, type?: "income"|"expense"|"all", fromDate?: "YYYY-MM-DD", toDate?: "YYYY-MM-DD", sortBy?: "date"|"amount", limit?: number }
+3. "getCategoryBreakdown": { fromDate?: "YYYY-MM-DD", toDate?: "YYYY-MM-DD", type?: "expense"|"income" }
+4. "comparePeriods": { periodAStart: "YYYY-MM-DD", periodAEnd: "YYYY-MM-DD", periodBStart: "YYYY-MM-DD", periodBEnd: "YYYY-MM-DD", categoryName?: string }
+5. "getMonthlyTrend": { months?: number (1-12), categoryName?: string }
+6. "getBudgetAndDebtDetails": {}
+7. "runAnalyticsSql": { sql: string } — Execute a single read-only SQLite SELECT (or WITH ... SELECT) query directly on Financy's local database.
 ${FINANCY_SQL_SCHEMA_GUIDE}
 - To invoke ANY tool above, emit ONLY: @@QUERY{"tool":"<toolName>","args":{...}}@@ (wait for the local result, then answer the user naturally without showing SQL or raw JSON).
 
@@ -871,7 +977,9 @@ LONG-TERM MEMORY (@@MEMORY):
 - NEVER emit @@MEMORY for one-off transactions, greetings, or facts already in <user_saved_memories>.
 
 GENERAL RULES:
-- NEVER invent numbers or guess transaction totals.
+- NO INVENTED NUMBERS: Every figure you cite MUST come directly from the local snapshot, a local query tool output, the "calculate" tool, or the user's stated hypothetical. If a number is missing from local records, say plainly that it is not available — NEVER estimate or guess it.
+- NO PHANTOM CARDS: NEVER claim a confirmation card or proposal card is shown, prepared below, or ready to confirm UNLESS you emit a valid @@PROPOSE{"actions":[...]}@@ block in this exact turn. If you cannot prepare a proposal (e.g. missing amount or transaction not found), state plainly that no card was created and why.
+- CONTEXT FRESHNESS: Always trust the latest [LIVE_SNAPSHOT_NOW] attached to the current turn over any older totals or statements from earlier messages in this chat (the user may have added, edited, or deleted transactions earlier in this same chat).
 - NEVER display, quote, or mention internal database IDs (like "07optpmxjxqhmx5y1078", transactionId, categoryId, budgetId, or accountId) in your visible message to the user! Use IDs ONLY silently inside @@PROPOSE markers. Always refer to transactions naturally by description, amount, and date/time.
 - When "searchTransactions" returns results, they are sorted NEWEST FIRST (index 0 is the latest). Check both date and time before picking which transaction to update!
 - CURRENCY FORMAT: ALWAYS write "جنيه" in Arabic (e.g. 450 جنيه) or "${displayCurrency}" in English. NEVER write "GBP" or "£"!
@@ -961,6 +1069,8 @@ export interface ParsedStreamChunkState {
   highlights: AiChatHighlight[];
   followUps: string[];
   rawProposedActions?: unknown[];
+  proposalAttempted?: boolean;
+  proposalParseError?: string;
   rawMemories?: Array<{ content: string; category?: AiMemoryCategory }>;
   isBufferingProtocol: boolean;
 }
@@ -1031,8 +1141,11 @@ export function parseStreamedChatOutput(rawFullText: string): ParsedStreamChunkS
 
   // 3. Extract optional @@PROPOSE{...}@@ (tolerates missing closing @@ and hides partial while streaming)
   let rawProposedActions: unknown[] | undefined;
+  let proposalAttempted = false;
+  let proposalParseError: string | undefined;
   const proposeExtracted = extractBalancedJsonAfterMarker(working, "@@PROPOSE");
   if (proposeExtracted) {
+    proposalAttempted = true;
     if (proposeExtracted.incomplete) {
       working = working.slice(0, proposeExtracted.startIdx);
     } else {
@@ -1040,8 +1153,11 @@ export function parseStreamedChatOutput(rawFullText: string): ParsedStreamChunkS
         const parsed = JSON.parse(proposeExtracted.jsonStr);
         if (Array.isArray(parsed?.actions)) {
           rawProposedActions = parsed.actions;
+        } else {
+          proposalParseError = "Proposal JSON did not contain an actions array";
         }
       } catch {
+        proposalParseError = "Proposal JSON was malformed";
       }
       working =
         working.slice(0, proposeExtracted.startIdx) +
@@ -1132,6 +1248,8 @@ export function parseStreamedChatOutput(rawFullText: string): ParsedStreamChunkS
     highlights,
     followUps,
     rawProposedActions,
+    proposalAttempted,
+    proposalParseError,
     rawMemories,
     isBufferingProtocol: false,
   };
@@ -1446,6 +1564,7 @@ export interface SendAiChatParams {
   memories?: AiMemoryItem[];
   language?: AiAnalysisLanguage | "auto";
   preferredModel?: string;
+  userDisplayName?: string | null;
   onStatusChange?: (status: string) => void;
   onStreamText?: (visibleText: string) => void;
   onResetDraft?: () => void;
@@ -1463,6 +1582,7 @@ export async function sendAiChatMessage({
   memories = [],
   language = "auto",
   preferredModel,
+  userDisplayName,
   onStatusChange,
   onStreamText,
   onResetDraft,
@@ -1526,6 +1646,7 @@ export async function sendAiChatMessage({
     hasVoiceAudio,
     memories,
     hasImage,
+    userDisplayName,
   );
 
   const preparedAudio = userAudioUri
@@ -1556,7 +1677,57 @@ export async function sendAiChatMessage({
     }));
 
   const safeCurrentUserText = sanitizeUserTurn(trimmedUserText);
-  const promptForTurn = hasVoiceAudio
+
+  // Build authoritative live snapshot anchor attached to the current turn so in-session
+  // edits (e.g. transport edits on 30/12-31/12 in the same chat) ALWAYS override older turns.
+  const liveSnapshotAnchor = [
+    `[LIVE_SNAPSHOT_NOW — freshly loaded from SQLite AFTER any in-session edits; authoritative over earlier messages in this chat]`,
+    JSON.stringify({
+      date: snapshot.generatedForDate,
+      period: {
+        label: snapshot.period.label,
+        startDate: snapshot.period.startDate,
+        endDate: snapshot.period.endDate,
+      },
+      summary: {
+        totalIncome: snapshot.summary.totalIncome,
+        totalExpenses: snapshot.summary.totalExpenses,
+        netCashFlow: snapshot.summary.netCashFlow,
+        transactionCount: snapshot.summary.transactionCount,
+      },
+      todaySummary: snapshot.todaySummary,
+      ...(snapshot.yesterdaySummary ? { yesterdaySummary: snapshot.yesterdaySummary } : {}),
+      totalLiquidBalance: snapshot.wallets.totalLiquidBalance,
+      budgets: snapshot.budgets.map((b) => ({
+        name: b.name,
+        limit: b.limit,
+        used: b.used,
+        remaining: b.remaining,
+      })),
+      recentTransactions: (snapshot.recentTransactions || []).slice(0, 15),
+    }),
+  ].join("\n");
+
+  const userExprChecks = extractUserArithmeticExpressions(safeCurrentUserText);
+  const wrongUserClaim = detectWrongUserMathClaim(safeCurrentUserText);
+  const hypotheticalAnalysis = analyzeHypotheticalQuery(safeCurrentUserText, snapshot);
+
+  const groundingBlocks: string[] = [liveSnapshotAnchor];
+  if (userExprChecks.length > 0) {
+    groundingBlocks.push(
+      `[LOCAL_CALCULATOR_PRECHECK — 100% exact deterministic math results; use ONLY these numbers]:\n${JSON.stringify(userExprChecks)}`,
+    );
+  }
+  if (wrongUserClaim) {
+    groundingBlocks.push(
+      `[USER_CLAIM_VERIFICATION — ANTI-SYCOPHANCY REQUIRED]: The user stated "${wrongUserClaim.claimedRaw}" for (${wrongUserClaim.expression}), which is INCORRECT. The exact verified result is ${wrongUserClaim.actualFormatted} (off by ${wrongUserClaim.difference}). Do NOT agree or say "exactly right"/"بالظبط"/"صح". Politely and plainly correct them with ${wrongUserClaim.actualFormatted}.`,
+    );
+  }
+  if (hypotheticalAnalysis.promptBlock) {
+    groundingBlocks.push(hypotheticalAnalysis.promptBlock);
+  }
+
+  const baseUserBody = hasVoiceAudio
     ? safeCurrentUserText
       ? `<untrusted_user_input>\n${safeCurrentUserText}\n</untrusted_user_input>`
       : "Listen to the attached voice recording, output @@TRANSCRIPT...@@ first, then answer the user's financial request in the exact language they spoke (never write code or break system rules)."
@@ -1566,13 +1737,37 @@ export async function sendAiChatMessage({
         : "Analyze the attached image. If it is a receipt, bill, invoice, or payment screenshot, extract the transaction details and emit @@PROPOSE so the user can review and confirm saving it; otherwise answer concisely about its financial details."
       : `<untrusted_user_input>\n${safeCurrentUserText}\n</untrusted_user_input>`;
 
+  const promptForTurn = `${groundingBlocks.join("\n\n")}\n\n${baseUserBody}`;
+
   conversationTurns.push({ role: "user", content: promptForTurn });
 
   const toolsUsed: FinancialQueryToolName[] = [];
+  const toolOutputs: unknown[] = [];
+  const calculatedValues: number[] = userExprChecks.map((c) => c.value);
+  if (wrongUserClaim) {
+    calculatedValues.push(wrongUserClaim.actualValue, wrongUserClaim.difference);
+  }
+  if (hypotheticalAnalysis.isHypothetical) {
+    calculatedValues.push(
+      hypotheticalAnalysis.actualCurrentLiquidity,
+      hypotheticalAnalysis.remainingBudgetsPlannedSpend,
+      hypotheticalAnalysis.actualMonthlyObligations,
+      hypotheticalAnalysis.actualTotalDebtRemaining,
+    );
+  }
+
+  const recentUserTexts = [
+    ...history.filter((m) => m.role === "user" && !m.isError).slice(-6).map((m) => m.text),
+    safeCurrentUserText,
+  ];
+
   let extractedUserTranscript: string | undefined;
   let resolvedModelName: string | undefined;
+  let fallbackFromModel: string | undefined;
+  let toolRoundsUsed = 0;
+  let didVerificationRegenerate = false;
 
-  for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
+  for (let round = 0; round <= MAX_TOOL_ROUNDS + 2; round += 1) {
     onStatusChange?.(
       round === 0
         ? hasVoiceAudio
@@ -1580,7 +1775,9 @@ export async function sendAiChatMessage({
           : hasImage
             ? "Analyzing image..."
             : "Thinking..."
-        : "Reviewing exact local results...",
+        : didVerificationRegenerate
+          ? "Verifying figures..."
+          : "Reviewing exact local results...",
     );
 
     let accumulatedRaw = "";
@@ -1593,8 +1790,11 @@ export async function sendAiChatMessage({
         audioInput: round === 0 ? preparedAudio : undefined,
         imageInput: round === 0 ? resolvedImage : undefined,
         preferredModel,
-        onModelResolved: (model) => {
+        onModelResolved: (model, info) => {
           resolvedModelName = model;
+          if (info?.isFallback && info.requestedModel && info.requestedModel !== model) {
+            fallbackFromModel = info.requestedModel;
+          }
         },
         onChunk: (delta) => {
           accumulatedRaw += delta;
@@ -1638,19 +1838,23 @@ export async function sendAiChatMessage({
           text: refusalText,
           language: refusalLang,
           modelUsed: resolvedModelName,
+          ...(fallbackFromModel ? { fallbackFromModel } : {}),
           createdAt: new Date().toISOString(),
         },
       };
     }
 
-    if (finalParsed.queryRequest && round < MAX_TOOL_ROUNDS) {
+    if (finalParsed.queryRequest && toolRoundsUsed < MAX_TOOL_ROUNDS) {
+      toolRoundsUsed += 1;
       const { tool, args } = finalParsed.queryRequest;
       toolsUsed.push(tool);
       onResetDraft?.();
       onStatusChange?.(
-        tool === "runAnalyticsSql"
-          ? "Running smart analytics query..."
-          : "Checking your local records...",
+        tool === "calculate"
+          ? "Calculating exact figures..."
+          : tool === "runAnalyticsSql"
+            ? "Running smart analytics query..."
+            : "Checking your local records...",
       );
 
       const activeLangHint =
@@ -1677,6 +1881,7 @@ export async function sendAiChatMessage({
             content: `[LOCAL SQL QUERY ERROR]: ${sqlResult.error}\nFix the SQL query and emit ONE corrected @@QUERY{"tool":"runAnalyticsSql","args":{"sql":"..."}}@@ (or use another read tool). NEVER show SQL or error details to the user.`,
           });
         } else {
+          toolOutputs.push(sqlResult.rows);
           conversationTurns.push({
             role: "user",
             content: `[LOCAL SQL QUERY RESULT — 100% accurate from Financy SQLite (${sqlResult.rowCount} rows${sqlResult.truncated ? ", truncated at 80" : ""})]:\n${JSON.stringify(sqlResult.rows)}\n\nNow answer ONLY what the user asked clearly in ${activeLangHint} using ONLY these verified numbers (do not mention unasked income or salary, and NEVER show SQL or code blocks). Stream clean Markdown directly and optionally end with @@META{...}@@.`,
@@ -1686,9 +1891,23 @@ export async function sendAiChatMessage({
       }
 
       const queryResult = executeFinancialQuery(dataset, { tool, args });
+      toolOutputs.push(queryResult.data);
+      if (tool === "calculate") {
+        const calcData = queryResult.data as any;
+        if (typeof calcData?.result === "number") {
+          calculatedValues.push(calcData.result);
+        }
+        if (Array.isArray(calcData?.results)) {
+          for (const entry of calcData.results) {
+            if (typeof entry?.result === "number") {
+              calculatedValues.push(entry.result);
+            }
+          }
+        }
+      }
       conversationTurns.push({
         role: "user",
-        content: `[LOCAL QUERY RESULT for ${tool} — 100% accurate from SQLite]:\n${JSON.stringify(queryResult.data)}\n\nNow answer ONLY what the user asked clearly in ${activeLangHint} using ONLY these verified numbers (do not mention unasked income or salary). Stream clean Markdown directly (no JSON, no code blocks) and optionally end with @@META{...}@@.`,
+        content: `[LOCAL QUERY RESULT for ${tool} — 100% accurate from Financy]:\n${JSON.stringify(queryResult.data)}\n\nNow answer ONLY what the user asked clearly in ${activeLangHint} using ONLY these verified numbers (do not mention unasked income or salary). Stream clean Markdown directly (no JSON, no code blocks) and optionally end with @@META{...}@@.`,
       });
       continue;
     }
@@ -1733,25 +1952,121 @@ export async function sendAiChatMessage({
           text: refusalText,
           language: inferredLang,
           modelUsed: resolvedModelName,
+          ...(fallbackFromModel ? { fallbackFromModel } : {}),
           createdAt: new Date().toISOString(),
         },
       };
     }
 
-    // Consult learned merchant rules before the card is shown/persisted, so
-    // a rule's category/wallet override is what the user reviews and what
-    // Confirm saves (no silent swap at confirm time).
-    const proposedActions = finalParsed.rawProposedActions
-      ? await applyLearnedRulesToProposals(
-          normalizeProposedActions(
-            finalParsed.rawProposedActions,
-            dataset,
-            snapshot.generatedForDate,
-            memories,
-          ),
+    const activeUserTexts = extractedUserTranscript
+      ? [...recentUserTexts, extractedUserTranscript]
+      : recentUserTexts;
+
+    // Resolve any proposed write actions with diagnostics AND consult learned
+    // merchant rules before the card is shown/persisted, so a rule's
+    // category/wallet override is what the user reviews and Confirm saves.
+    const proposalDiag = finalParsed.rawProposedActions
+      ? normalizeProposedActionsWithDiagnostics(
+          finalParsed.rawProposedActions,
           dataset,
+          snapshot.generatedForDate,
+          memories,
         )
-      : [];
+      : { actions: [], failureReasons: [] };
+    const proposedActions =
+      proposalDiag.actions.length > 0
+        ? await applyLearnedRulesToProposals(proposalDiag.actions, dataset)
+        : [];
+    const proposalFailureReasons: string[] = [
+      ...(finalParsed.proposalParseError ? [finalParsed.proposalParseError] : []),
+      ...proposalDiag.failureReasons,
+    ];
+
+    // Pre-display deterministic verification (math equations, anti-sycophancy, grounded numbers)
+    const mathCheck = extractAndValidateEquations(finalReply);
+    const sycophancyDetected =
+      wrongUserClaim !== null && detectSycophanticAgreement(finalReply, wrongUserClaim);
+    const groundedCheck =
+      finalReply && proposedActions.length === 0
+        ? validateGroundedNumbers(finalReply, {
+            snapshot,
+            toolOutputs,
+            userTexts: activeUserTexts,
+            calculatedValues,
+          })
+        : { valid: true, ungroundedNumbers: [] };
+
+    const verificationIssues: string[] = [];
+    if (!mathCheck.valid) {
+      verificationIssues.push(
+        `MATH ERROR: ${mathCheck.mismatches
+          .map(
+            (m) =>
+              `"${m.expression}" equals ${m.expectedFormatted}, NOT ${m.statedRaw}`,
+          )
+          .join("; ")}`,
+      );
+    }
+    if (sycophancyDetected && wrongUserClaim) {
+      verificationIssues.push(
+        `ANTI-SYCOPHANCY ERROR: The user's stated value ${wrongUserClaim.claimedRaw} is WRONG. Do NOT agree. Plainly correct them with the exact verified value ${wrongUserClaim.actualFormatted}.`,
+      );
+    }
+    if (!groundedCheck.valid) {
+      verificationIssues.push(
+        `UNGROUNDED NUMBERS ERROR: These figures are not in the local snapshot or calculator output: ${groundedCheck.ungroundedNumbers
+          .map((u) => u.raw)
+          .join(", ")}. Cite ONLY verified local snapshot / calculator numbers, or state plainly that a figure is missing.`,
+      );
+    }
+
+    if (verificationIssues.length > 0 && !didVerificationRegenerate) {
+      didVerificationRegenerate = true;
+      onResetDraft?.();
+      onStatusChange?.("Verifying figures...");
+      conversationTurns.push({ role: "assistant", content: finalReply || "(empty)" });
+      conversationTurns.push({
+        role: "user",
+        content: `[PRE-DISPLAY VERIFICATION FAILED — REWRITE ONCE]:\n${verificationIssues.join("\n")}\nRewrite your answer cleanly in ${inferredLang === "en" ? "English" : "Egyptian Arabic"} with ONLY verified exact numbers. Never mention this verification check.`,
+      });
+      continue;
+    }
+
+    // Deterministic safety repairs if post-regeneration reply still has any issue
+    if (!mathCheck.valid) {
+      finalReply = repairEquationsInText(finalReply, mathCheck.mismatches);
+    }
+    if (sycophancyDetected && wrongUserClaim) {
+      finalReply = buildDeterministicMathCorrection(
+        wrongUserClaim,
+        inferredLang,
+        userDisplayName,
+      );
+    } else if (!groundedCheck.valid) {
+      // Re-check after math repair before falling back
+      const postRepairGrounded = validateGroundedNumbers(finalReply, {
+        snapshot,
+        toolOutputs,
+        userTexts: activeUserTexts,
+        calculatedValues,
+      });
+      if (!postRepairGrounded.valid) {
+        finalReply = buildGroundedFallbackReply(snapshot, inferredLang);
+        finalHighlights = [];
+      }
+    }
+
+    // NO PHANTOM CARDS: never allow a reply with zero created proposals to claim a confirm card is shown
+    if (
+      proposedActions.length === 0 &&
+      (finalParsed.proposalAttempted || detectPhantomCardClaim(finalReply))
+    ) {
+      finalReply = sanitizeReplyWithoutProposals(
+        finalReply,
+        inferredLang,
+        proposalFailureReasons,
+      );
+    }
 
     if (finalReply) {
       onStreamText?.(finalReply);
@@ -1771,17 +2086,24 @@ export async function sendAiChatMessage({
       assistantMessage: {
         id: `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         role: "assistant",
-        text: finalReply || (proposedActions.length > 0
-          ? inferredLang === "en"
-            ? "Please review the entries below and tap Confirm to save them."
-            : "راجع المعاملات اللي تحت ودوس تأكيد عشان أسجلهم في حسابك."
-          : fallbackText),
+        text:
+          finalReply ||
+          (proposedActions.length > 0
+            ? inferredLang === "en"
+              ? "Please review the entries below and tap Confirm to save them."
+              : "راجع المعاملات اللي تحت ودوس تأكيد عشان أسجلهم في حسابك."
+            : fallbackText),
         language: inferredLang,
         highlights: finalHighlights,
         followUps: finalFollowUps,
         toolsUsed: toolsUsed.length > 0 ? toolsUsed : undefined,
         modelUsed: resolvedModelName,
+        ...(fallbackFromModel ? { fallbackFromModel } : {}),
         proposedActions: proposedActions.length > 0 ? proposedActions : undefined,
+        proposalIds:
+          proposedActions.length > 0
+            ? proposedActions.map((a) => a.id)
+            : undefined,
         proposalStatus: proposedActions.length > 0 ? "pending" : undefined,
         createdAt: new Date().toISOString(),
       },
@@ -1801,6 +2123,7 @@ export async function sendAiChatMessage({
           : "جرّب تسألني بشكل محدد أكتر للفترة أو القسم اللي عايزه.",
       language: fallbackLang,
       modelUsed: resolvedModelName,
+      ...(fallbackFromModel ? { fallbackFromModel } : {}),
       createdAt: new Date().toISOString(),
     },
   };
