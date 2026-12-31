@@ -578,9 +578,9 @@ export async function runTwelveItemsBehaviorTests(): Promise<void> {
     const heliumMeta = GEMINI_MODEL_METADATA["gemini-helium"];
     assert.ok(heliumMeta, "gemini-helium metadata must exist");
     assert.equal(heliumMeta.name, "gemini-helium");
-    assert.equal(heliumMeta.rpd, 20, "gemini-helium uses owner-confirmed Hydrogen-approx RPD");
-    assert.equal(heliumMeta.rpm, 5, "gemini-helium uses owner-confirmed Hydrogen-approx RPM");
-    assert.equal(heliumMeta.isApproximateQuota, true, "gemini-helium quota must be marked approximate");
+    assert.equal(heliumMeta.rpd, 20, "gemini-helium uses Hydrogen RPD (20)");
+    assert.equal(heliumMeta.rpm, 5, "gemini-helium uses Hydrogen RPM (5)");
+    assert.ok(!heliumMeta.isApproximateQuota, "gemini-helium quota is not marked approximate");
     assert.equal(
       checkModelSupportsImages("gemini", "gemini-helium").supported,
       true,

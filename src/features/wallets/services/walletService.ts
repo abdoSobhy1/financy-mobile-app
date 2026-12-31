@@ -257,7 +257,36 @@ export const walletService = {
     updates: Partial<Omit<WalletAccount, "id" | "createdAt">>,
   ): Promise<WalletAccount[]> {
     const db = await getDb();
+    const before = await db.wallets.getWalletById(id).catch(() => null);
     await db.wallets.updateWallet(id, updates);
+
+    // Newly-secret wallet: old AI chat/memory cloud copies may still hold
+    // its name, transactions, and amounts. Run the AI sync cleanup now;
+    // if it cannot complete, queue it durably instead of forgetting.
+    const becameSecret =
+      Boolean(updates.isSecret) &&
+      !this.isSecretWallet(before as WalletAccount | null);
+    if (becameSecret) {
+      try {
+        const {
+          syncAiStateWithCloud,
+          queueSecretCloudCleanup,
+          notifyAiCloudSyncError,
+        } = require("../../analysis/services/aiCloudSyncService");
+        void syncAiStateWithCloud()
+          .then(async (res: any) => {
+            if (!res || (Array.isArray(res.errors) && res.errors.length > 0)) {
+              await queueSecretCloudCleanup(id);
+            }
+          })
+          .catch(async (err: any) => {
+            await queueSecretCloudCleanup(id);
+            notifyAiCloudSyncError(
+              `Secret wallet cloud cleanup failed (${err?.message || "sync error"}). It is queued for the next sync.`,
+            );
+          });
+      } catch {}
+    }
 
     return this.getWallets();
   },

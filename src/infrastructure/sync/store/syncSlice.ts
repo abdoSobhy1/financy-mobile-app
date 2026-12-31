@@ -28,9 +28,17 @@ let lastSyncToastTimestamp = 0;
 // Full bidirectional sync with Firebase database
 export const syncWithFirebase = createAsyncThunk(
   "sync/syncWithFirebase",
-  async (options: { showToast?: boolean } | undefined, { dispatch }) => {
+  async (
+    options:
+      | { showToast?: boolean; silent?: boolean; automatic?: boolean }
+      | undefined,
+    { dispatch },
+  ) => {
     try {
-      const result = await offlineFirstSync.syncWithFirebase(true);
+      const result = await offlineFirstSync.syncWithFirebase(true, {
+        silent: options?.silent,
+        automatic: options?.automatic,
+      });
 
       // Refresh wallet cache and all Redux slices so UI updates immediately with restored cloud data
       walletService.clearCache();
@@ -85,8 +93,23 @@ export const syncWithFirebase = createAsyncThunk(
 
 // Async thunks for sync operations
 export const initializeSync = createAsyncThunk("sync/initialize", async (_, { dispatch }) => {
-  // Use conflicts-only sync to avoid pulling all data on startup
-  await offlineFirstSync.syncConflictsOnly();
+  // Master startup behavior: light pending+listeners sync, escalating to
+  // silent full restore only when ownership/restore state requires it
+  // (first login, account switch, mismatch). Never a full-collection
+  // re-read on ordinary open.
+  const mode = await offlineFirstSync.automaticSyncOnOpen();
+  if (mode === "full") {
+    walletService.clearCache();
+    await walletService.getWallets({ includeArchived: true }).catch(() => {});
+    dispatch(invalidateTransactions());
+    await Promise.all([
+      dispatch(fetchCategories({ force: true })),
+      dispatch(fetchBudgets({ force: true })),
+      dispatch(fetchDebts()),
+      dispatch(fetchSettings({ force: true })),
+    ]);
+    dispatch(setLastSync(Date.now()));
+  }
   return await offlineFirstSync.getSyncStatus();
 });
 
@@ -102,11 +125,15 @@ export const refreshSyncStatus = createAsyncThunk("sync/refreshStatus", async ()
 });
 
 export const forceSyncAll = createAsyncThunk("sync/forceSync", async (_, { dispatch }) => {
-  return await dispatch(syncWithFirebase({ showToast: false })).unwrap();
+  return await dispatch(
+    syncWithFirebase({ showToast: false, silent: true, automatic: true }),
+  ).unwrap();
 });
 
 export const initialCloudRestore = createAsyncThunk("sync/initialCloudRestore", async (_, { dispatch }) => {
-  return await dispatch(syncWithFirebase({ showToast: false })).unwrap();
+  return await dispatch(
+    syncWithFirebase({ showToast: false, silent: true, automatic: true }),
+  ).unwrap();
 });
 
 export const syncConflictsOnly = createAsyncThunk("sync/conflictsOnly", async () => {

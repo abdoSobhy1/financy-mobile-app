@@ -1524,7 +1524,12 @@ export async function saveAiChatSession(
           reportDirectAiUploadFailure,
         } = require("./aiCloudSyncService");
         void pushAiChatSessionToCloud(updatedSession).catch((err: unknown) => {
-          void reportDirectAiUploadFailure("chat", updatedSession.id, err);
+          void reportDirectAiUploadFailure(
+            "chat",
+            updatedSession.id,
+            err,
+            updatedSession,
+          );
         });
       } catch {}
     }
@@ -1582,41 +1587,62 @@ async function deleteMediaFilesForSessions(
 export async function deleteAiChatSession(
   sessionId: string,
 ): Promise<AiChatSession[]> {
+  const existing = await getAiChatSessions();
+  const removed = existing.filter((session) => session.id === sessionId);
+  if (removed.length === 0) return existing;
+  const remaining = existing.filter((session) => session.id !== sessionId);
+
+  // Durable tombstone BEFORE any local deletion. If recording it fails, the
+  // session stays local and the error surfaces: deleting locally first
+  // would resurrect the conversation from its cloud copy on the next sync.
   try {
-    const existing = await getAiChatSessions();
-    const removed = existing.filter((s) => s.id === sessionId);
-    const remaining = existing.filter((s) => s.id !== sessionId);
-    await writeSessions(remaining);
-    await deleteMediaFilesForSessions(removed);
+    const {
+      deleteAiChatSessionFromCloud,
+      notifyAiCloudSyncError,
+    } = require("./aiCloudSyncService");
     try {
-      const { deleteAiChatSessionFromCloud } = require("./aiCloudSyncService");
-      await deleteAiChatSessionFromCloud(sessionId).catch(() => {});
-    } catch {}
-    return remaining;
-  } catch (error) {
-    console.warn("[AiChatService] Failed to delete chat session:", error);
-    return [];
+      await deleteAiChatSessionFromCloud(sessionId);
+    } catch (err: any) {
+      notifyAiCloudSyncError(
+        `Could not delete the conversation safely (${err?.message || "storage error"}). It was kept on this device.`,
+      );
+      return existing;
+    }
+  } catch {
+    return existing;
   }
+
+  await writeSessions(remaining);
+  await deleteMediaFilesForSessions(removed);
+  return remaining;
 }
 
 export async function clearAllAiChatSessions(options?: {
   syncToCloud?: boolean;
 }): Promise<void> {
-  try {
-    const existing = await getAiChatSessions();
-    await Promise.all([
-      AsyncStorage.removeItem(CHAT_SESSIONS_KEY),
-      AsyncStorage.removeItem(LEGACY_CHAT_HISTORY_KEY),
-    ]);
-    await deleteMediaFilesForSessions(existing);
-    await clearAllChatImages();
-    if (options?.syncToCloud) {
-      const { clearAllAiChatSessionsInCloud } = require("./aiCloudSyncService");
-      await clearAllAiChatSessionsInCloud(existing.map((s) => s.id)).catch(() => {});
+  const existing = await getAiChatSessions();
+  if (options?.syncToCloud) {
+    // Tombstones for every session are recorded durably before local data
+    // is removed; a storage failure aborts the clear and surfaces.
+    const {
+      clearAllAiChatSessionsInCloud,
+      notifyAiCloudSyncError,
+    } = require("./aiCloudSyncService");
+    try {
+      await clearAllAiChatSessionsInCloud(existing.map((session) => session.id));
+    } catch (err: any) {
+      notifyAiCloudSyncError(
+        `Could not clear conversations safely (${err?.message || "storage error"}). They were kept on this device.`,
+      );
+      throw err;
     }
-  } catch {
-    // Ignore storage errors
   }
+  await Promise.all([
+    AsyncStorage.removeItem(CHAT_SESSIONS_KEY),
+    AsyncStorage.removeItem(LEGACY_CHAT_HISTORY_KEY),
+  ]);
+  await deleteMediaFilesForSessions(existing);
+  await clearAllChatImages();
 }
 
 export async function getAiChatHistory(): Promise<AiChatMessage[]> {

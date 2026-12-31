@@ -2545,13 +2545,19 @@ export function useAiChatScreen() {
     if (isSending) return;
     await handleStopSpeaking();
     clearComposerDraftState();
-    await clearAllAiChatSessions({ syncToCloud: true });
+    try {
+      await clearAllAiChatSessions({ syncToCloud: true });
+    } catch {
+      // Error already surfaced; conversations were kept, do not claim cleared.
+      setSessions(await getAiChatSessions().catch(() => sessions));
+      return;
+    }
     setSessions([]);
     const fresh = createEmptyChatSession(periodFilter, language);
     activeSessionRef.current = fresh;
     setActiveSession(fresh);
     setShowDrawer(false);
-  }, [isSending, handleStopSpeaking, clearComposerDraftState, periodFilter, language]);
+  }, [isSending, handleStopSpeaking, clearComposerDraftState, periodFilter, language, sessions]);
 
   const handleResetQuota = useCallback(async () => {
     await resetDailyGeminiUsage();
@@ -2578,10 +2584,15 @@ export function useAiChatScreen() {
   }, []);
 
   const handleClearAllMemories = useCallback(async () => {
-    await clearAllAiMemories({ syncToCloud: true });
+    try {
+      await clearAllAiMemories({ syncToCloud: true });
+    } catch {
+      setMemories(await getAiMemories().catch(() => memories));
+      return;
+    }
     setMemories([]);
     showSuccess("AI Memory cleared.");
-  }, [showSuccess]);
+  }, [showSuccess, memories]);
 
   const handleConfirmProposedActions = useCallback(
     async (messageId: string, selectedActionIds: string[]) => {

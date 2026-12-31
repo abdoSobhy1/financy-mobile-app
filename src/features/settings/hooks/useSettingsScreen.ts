@@ -35,6 +35,8 @@ import {
   restoreAllDismissedInsights,
 } from "../../analysis/services/proactiveInsightService";
 import { useAiSettings } from "./useAiSettings";
+import { offlineFirstSync } from "../../../infrastructure/sync/OfflineFirstSync";
+import { getUnsyncedAiSummary } from "../../analysis/services/aiCloudSyncService";
 import {
   confirmPermissionPriming,
   NOTIFICATION_PERMISSION_PRIMING,
@@ -320,7 +322,7 @@ export function useSettingsScreen() {
     setSyncing(true);
     try {
       showSuccess("Syncing…");
-      await dispatch(syncWithFirebase({ showToast: false })).unwrap();
+      await dispatch(syncWithFirebase({ showToast: false, silent: false, automatic: false })).unwrap();
       showSuccess("Synced with cloud!");
     } catch (e: any) {
       showError(
@@ -468,9 +470,71 @@ export function useSettingsScreen() {
     ]);
   };
 
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
     if (isGuest) {
       confirmLeaveGuestMode();
+      return;
+    }
+    // Warn before sign-out wipes local data while work is still unsynced.
+    // Owner-bound AI uploads/deletes are preserved on device for the same
+    // account; other pending sync operations are discarded by the wipe.
+    try {
+      const uid = user?.uid;
+      const [aiSummary, pendingOps] = await Promise.all([
+        uid ? getUnsyncedAiSummary(uid) : Promise.resolve({ pendingUploads: 0, pendingDeletes: 0 }),
+        offlineFirstSync.getPendingOperationsCount().catch(() => 0),
+      ]);
+      const aiPending = aiSummary.pendingUploads + aiSummary.pendingDeletes;
+      if (aiPending > 0 || pendingOps > 0) {
+        const parts: string[] = [];
+        if (aiSummary.pendingUploads > 0) {
+          parts.push(`${aiSummary.pendingUploads} AI upload(s)`);
+        }
+        if (aiSummary.pendingDeletes > 0) {
+          parts.push(`${aiSummary.pendingDeletes} AI delete(s)`);
+        }
+        if (pendingOps > 0) {
+          parts.push(`${pendingOps} pending sync operation(s)`);
+        }
+        showAlert(
+          "Unsynced changes",
+          `You have ${parts.join(", ")} that have not reached the cloud yet. ` +
+            "AI uploads and deletes stay preserved on this device for your account and will retry when you sign back in. " +
+            "Other pending sync operations will be discarded if you sign out now.",
+          [
+            { text: "Cancel", style: "cancel" },
+            {
+              text: "Sync Now",
+              onPress: () => {
+                void handleSyncNow();
+              },
+            },
+            {
+              text: "Sign Out Anyway",
+              style: "destructive",
+              onPress: () => {
+                void executeSignOut();
+              },
+            },
+          ],
+        );
+        return;
+      }
+    } catch {
+      showAlert(
+        "Unsynced changes unknown",
+        "Financy could not check for unsynced changes. Signing out now may discard work that has not reached the cloud yet.",
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Sign Out Anyway",
+            style: "destructive",
+            onPress: () => {
+              void executeSignOut();
+            },
+          },
+        ],
+      );
       return;
     }
     void executeSignOut();

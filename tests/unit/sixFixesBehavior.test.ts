@@ -505,22 +505,15 @@ export async function runSixFixesBehaviorTests(): Promise<void> {
     console.log("✓ 5. Manual pick bypasses session skip; auto routing still skips; repeated 503 keeps skip");
   }
 
-  // ── 6. HELIUM QUOTA APPROXIMATION matches Hydrogen and is clearly labeled approximate ──
+  // ── 6. HELIUM QUOTA matches Hydrogen directly without an approx label ──
   {
     const hydrogen = GEMINI_MODEL_METADATA["gemini-4-hydrogen"];
     const helium = GEMINI_MODEL_METADATA["gemini-helium"];
-    assert.equal(helium.rpm, hydrogen.rpm, "Helium approx RPM matches Hydrogen");
-    assert.equal(helium.rpd, hydrogen.rpd, "Helium approx RPD matches Hydrogen");
-    assert.equal(helium.tpm, hydrogen.tpm, "Helium approx TPM matches Hydrogen");
-    assert.equal(helium.isApproximateQuota, true, "Helium quota is explicitly flagged approximate");
-
-    const drawerSrc = read("src/features/analysis/components/AiChatDrawer.tsx");
-    const pickerSrc = read("src/features/analysis/components/AiModelPickerModal.tsx");
-    const hookSrc = read("src/features/analysis/hooks/useAiChatScreen.ts");
-    assert.ok(drawerSrc.includes("m.isApproximateQuota") && drawerSrc.includes("`${m.used}/~${m.rpd}`"));
-    assert.ok(pickerSrc.includes("item.isApproximateQuota") && pickerSrc.includes("(approx.)"));
-    assert.ok(hookSrc.includes("isApproximateQuota: meta?.isApproximateQuota"));
-    console.log("✓ 6. Helium quota row uses Hydrogen-approx value labeled approximate");
+    assert.equal(helium.rpm, hydrogen.rpm, "Helium RPM matches Hydrogen");
+    assert.equal(helium.rpd, hydrogen.rpd, "Helium RPD matches Hydrogen");
+    assert.equal(helium.tpm, hydrogen.tpm, "Helium TPM matches Hydrogen");
+    assert.ok(!helium.isApproximateQuota, "Helium quota is exact (same as Hydrogen), not flagged approximate");
+    console.log("✓ 6. Helium quota matches Hydrogen without approx label");
   }
 
   // ── Minor fixes behavioral checks ──

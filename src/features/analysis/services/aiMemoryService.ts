@@ -191,7 +191,7 @@ export async function addAiMemory(
         reportDirectAiUploadFailure,
       } = require("./aiCloudSyncService");
       void pushAiMemoryToCloud(item).catch((err: unknown) => {
-        void reportDirectAiUploadFailure("memory", item.id, err);
+        void reportDirectAiUploadFailure("memory", item.id, err, item);
       });
     } catch {}
   }
@@ -243,7 +243,7 @@ export async function addAiMemoriesBatch(
       } = require("./aiCloudSyncService");
       void pushAiMemoriesBatchToCloud(addedItems).catch((err: unknown) => {
         for (const item of addedItems) {
-          void reportDirectAiUploadFailure("memory", item.id, err);
+          void reportDirectAiUploadFailure("memory", item.id, err, item);
         }
       });
     } catch {}
@@ -253,27 +253,51 @@ export async function addAiMemoriesBatch(
 
 export async function deleteAiMemory(id: string): Promise<AiMemoryItem[]> {
   const existing = await getAiMemories();
+  if (!existing.some((m) => m.id === id)) return existing;
   const remaining = existing.filter((m) => m.id !== id);
-  await writeMemories(remaining);
+
+  // Durable tombstone BEFORE local deletion; on failure keep the memory
+  // and surface the error instead of resurrecting it from cloud later.
   try {
-    const { deleteAiMemoryFromCloud } = require("./aiCloudSyncService");
-    await deleteAiMemoryFromCloud(id).catch(() => {});
-  } catch {}
+    const {
+      deleteAiMemoryFromCloud,
+      notifyAiCloudSyncError,
+    } = require("./aiCloudSyncService");
+    try {
+      await deleteAiMemoryFromCloud(id);
+    } catch (err: any) {
+      notifyAiCloudSyncError(
+        `Could not delete the memory safely (${err?.message || "storage error"}). It was kept on this device.`,
+      );
+      return existing;
+    }
+  } catch {
+    return existing;
+  }
+
+  await writeMemories(remaining);
   return remaining;
 }
 
 export async function clearAllAiMemories(options?: {
   syncToCloud?: boolean;
 }): Promise<void> {
-  try {
-    const existing = options?.syncToCloud ? await getAiMemories() : [];
-    await AsyncStorage.removeItem(AI_MEMORY_STORAGE_KEY);
-    if (options?.syncToCloud) {
-      const { clearAllAiMemoriesInCloud } = require("./aiCloudSyncService");
-      await clearAllAiMemoriesInCloud(existing.map((m) => m.id)).catch(() => {});
+  const existing = options?.syncToCloud ? await getAiMemories() : [];
+  if (options?.syncToCloud) {
+    const {
+      clearAllAiMemoriesInCloud,
+      notifyAiCloudSyncError,
+    } = require("./aiCloudSyncService");
+    try {
+      await clearAllAiMemoriesInCloud(existing.map((m) => m.id));
+    } catch (err: any) {
+      notifyAiCloudSyncError(
+        `Could not clear memories safely (${err?.message || "storage error"}). They were kept on this device.`,
+      );
+      throw err;
     }
-  } catch {
   }
+  await AsyncStorage.removeItem(AI_MEMORY_STORAGE_KEY);
 }
 
 const RULE_STOP_WORDS = new Set([

@@ -54,7 +54,7 @@ async function run() {
   await reopened.forceSyncAll();
   await reopened.initializeFirebaseListeners();
   assert.equal(repeatedRestores, 0, "Reopening the same local account must not trigger a full refresh");
-  assert.deepEqual(events, ["listeners", "delta"], "Normal startup only starts listeners and fetches changes");
+  assert.deepEqual(events, ["listeners"], "Normal startup only starts marker listeners (they fetch changes since marker; no duplicate delta query round burning Firestore reads)");
   await invalidateCloudRestore();
   await assert.rejects(reopened.forceSyncAll(), /Unexpected full restore/);
   assert.equal(repeatedRestores, 1, "Clearing the local database requires a fresh restore");

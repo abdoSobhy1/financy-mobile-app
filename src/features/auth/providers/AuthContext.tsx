@@ -3,7 +3,7 @@ import React, { createContext, useContext, useEffect, useRef, ReactNode } from "
 import { useDispatch, useSelector } from "react-redux";
 import { RootState, AppDispatch } from "../../../app/store";
 import { setUser, initializeAuth } from "../store/authSlice";
-import { syncWithFirebase, stopSync } from "../../../infrastructure/sync/store/syncSlice";
+import { initializeSync, stopSync } from "../../../infrastructure/sync/store/syncSlice";
 import { authService } from "../services/authService";
 import { useSessionManager } from "../hooks/useSessionManager";
 import { User } from "../../../shared/types";
@@ -37,7 +37,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   useSessionManager();
 
   // Keep shared AppHeader AI button gate synchronized with the single canUseAi policy,
-  // and trigger owner entitlement backfill + full cloud sync whenever a real account signs in
+  // and trigger owner entitlement backfill + automatic (light-or-full-if-needed) sync whenever a real account is active
   // (including transitions where Firebase onAuthStateChanged fired while transitionInProgress=true).
   useEffect(() => {
     let active = true;
@@ -83,7 +83,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         ) {
           return;
         }
-        dispatch(syncWithFirebase({ showToast: false }));
+        // Master behavior: ordinary open/restored session is light
+        // (pending + marker listeners). initializeSync escalates to a
+        // silent full restore only for first login / account switch /
+        // ownership mismatch. Explicit sign-in screen and manual
+        // settings sync still run full sync.
+        dispatch(initializeSync());
       }, 250);
       return () => {
         active = false;
@@ -101,13 +106,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     dispatch(initializeAuth());
 
     // Set up auth state listener with serialized generation guards
-    let authTimeout: ReturnType<typeof setTimeout> | null = null;
     const unsubscribe = authService.onAuthStateChanged(async (authUser) => {
-      if (authTimeout) {
-        clearTimeout(authTimeout);
-        authTimeout = null;
-      }
-
       const capturedGen = authService.getAuthGeneration();
       const isRealUser = Boolean(
         authUser && !authUser.isGuest && authUser.uid && authUser.uid !== "guest",
@@ -117,40 +116,10 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       dispatch(setUser(authUser));
 
       if (isRealUser && authUser) {
-        // Trigger idempotent owner entitlement check & Firestore backfill immediately on login
+        // Trigger idempotent owner entitlement check & Firestore backfill immediately on login.
+        // Automatic sync is triggered once by the user effect above;
+        // this listener must not start a second duplicate sync.
         refreshOwnerEntitlementOnLogin().catch(() => {});
-
-        authTimeout = setTimeout(async () => {
-          try {
-            if (
-              authService.isAuthTransitionInProgress() ||
-              authService.getAuthGeneration() !== capturedGen
-            ) {
-              return;
-            }
-            const currentUser = await authService.getCurrentAuthenticatedUser();
-            if (
-              authService.isAuthTransitionInProgress() ||
-              authService.getAuthGeneration() !== capturedGen
-            ) {
-              return;
-            }
-            if (
-              currentUser &&
-              !currentUser.isGuest &&
-              currentUser.uid === authUser.uid &&
-              currentUser.uid !== "guest"
-            ) {
-              // Full sync: restores cloud data, re-arms listeners, and refreshes all Redux slices.
-              // Single-flight in OfflineFirstSync shares any sync already started by SignInScreen.
-              dispatch(syncWithFirebase({ showToast: false }));
-            }
-          } catch (syncError) {
-            console.error("❌ Failed to run login cloud sync:", syncError);
-          } finally {
-            authTimeout = null;
-          }
-        }, 300);
       } else {
         dispatch(stopSync());
       }
@@ -158,9 +127,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
     return () => {
       unsubscribe();
-      if (authTimeout) {
-        clearTimeout(authTimeout);
-      }
     };
   }, [dispatch]);
 

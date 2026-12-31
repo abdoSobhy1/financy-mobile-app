@@ -51,7 +51,7 @@ export function useSignInScreen() {
     try {
       await dispatch(signIn({ email: email.trim(), password })).unwrap();
       // Automatically trigger sync with Firebase database right after successful login
-      dispatch(syncWithFirebase({ showToast: true }));
+      dispatch(syncWithFirebase({ showToast: true, silent: true, automatic: true }));
     } catch (error: any) {
       AlertService.alert("Sign In Failed", error.message);
     }
@@ -114,7 +114,7 @@ export function useSignInScreen() {
         }),
       ).unwrap();
       // Automatically trigger sync with Firebase database right after successful signup
-      dispatch(syncWithFirebase({ showToast: true }));
+      dispatch(syncWithFirebase({ showToast: true, silent: true, automatic: true }));
     } catch (error: any) {
       AlertService.alert("Sign Up Failed", error.message);
     }

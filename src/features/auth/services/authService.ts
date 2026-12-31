@@ -63,7 +63,10 @@ export class AuthService {
     "@financy_ai_chat_model_pref_v1",
     "@financy_ai_memories_v1",
     "@financy_ai_memories_owner_v1",
-    "@financy_ai_pending_upload_retry_v1",
+    // NOTE: "@financy_ai_pending_upload_retry_v1" is deliberately NOT wiped.
+    // Entries are owner-bound with a durable payload, so unsynced AI uploads
+    // survive sign-out for the same account and are invisible to others.
+    // Same for owner-bound AI quarantine and tombstone keys.
     "@financy_ai_voice_reply_v1",
     "@financy_ai_voice_name_v1",
     "@financy_ai_voice_reply_cache_v1",

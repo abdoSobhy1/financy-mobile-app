@@ -59,7 +59,7 @@ export const useSyncManager = () => {
       try {
         if (forceFullSync) {
           // Perform full bidirectional sync with Firebase database
-          await dispatch(syncWithFirebase({ showToast: false })).unwrap();
+          await dispatch(syncWithFirebase({ showToast: false, silent: false, automatic: false })).unwrap();
         } else {
           // Only process pending local operations (smart sync)
           await offlineFirstSync.forceSyncAll();

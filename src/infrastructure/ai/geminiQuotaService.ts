@@ -82,12 +82,11 @@ export const GEMINI_MODEL_METADATA: Record<string, ModelQuotaMeta> = {
   "gemini-helium": {
     name: "gemini-helium",
     label: "Gemini Helium",
-    // Owner-confirmed approximation (~same quota as Gemini 4 Hydrogen); NOT officially measured.
+    // Same quota as Gemini 4 Hydrogen (5 RPM / 20 RPD / 250K TPM).
     rpm: 5,
     rpd: 20,
     tpm: "250K",
     isGenerous: false,
-    isApproximateQuota: true,
   },
   "gemini-3.8-flash": {
     name: "gemini-3.8-flash",

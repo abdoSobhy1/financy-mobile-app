@@ -25,6 +25,13 @@ export function registerSyncDispatchListener(listener: SyncDispatchListener | nu
   syncDispatchListener = listener;
 }
 
+export interface FullSyncOptions {
+  /** Automatic bootstrap/login sync must never post a system notification. */
+  silent?: boolean;
+  /** Automatic triggers for the same account/session coalesce instead of repeating a full sync. */
+  automatic?: boolean;
+}
+
 export interface SyncLogEntry {
   log_id?: number;
   table_name: string;
@@ -45,11 +52,21 @@ class OfflineFirstSync {
     push: { totalUploaded: number; totalSkipped: number; errors: string[] };
     pull: { itemsCreated: number; itemsUpdated: number; errors: string[] };
   }> | null = null;
+  private automaticSyncPromise: Promise<"light" | "full" | "skipped"> | null =
+    null;
   private retryTimeout: ReturnType<typeof setTimeout> | null = null;
   private periodicSyncInterval: ReturnType<typeof setInterval> | null = null;
   private isInitialized = false;
   // Incremented on sign-out / account transition to cancel any in-flight restore or upload
   private syncCancelEpoch = 0;
+  private lastFullSync: {
+    key: string;
+    finishedAt: number;
+    result: {
+      push: { totalUploaded: number; totalSkipped: number; errors: string[] };
+      pull: { itemsCreated: number; itemsUpdated: number; errors: string[] };
+    };
+  } | null = null;
 
   // Mapping from database table names to Firestore collection names
   private readonly TABLE_TO_COLLECTION: Record<string, CollectionName> = {
@@ -166,8 +183,10 @@ class OfflineFirstSync {
     // Unstamped legacy DB (owner_uid IS NULL): never claim or upload its rows under
     // whoever logs in next. Check ALL uploaded collections (wallets, categories, settings,
     // transactions, budgets, debts, debt_payments, sms_settings, sync_log) and FAIL CLOSED
-    // if DB is not ready or any query fails.
-    if (!localOwnerUid && !restored) {
+    // if DB is not ready or any query fails. The restored flag is only AsyncStorage
+    // metadata: it must NEVER bypass this check, because it can survive a DB
+    // recreation / failed owner stamp while unstamped rows are present.
+    if (!localOwnerUid) {
       if (typeof this.db.isReady === "function" && !this.db.isReady()) {
         throw new Error(
           "Local database is not ready for ownership check; refusing to stamp or sync.",
@@ -251,6 +270,13 @@ class OfflineFirstSync {
           quarantinedUnstamped: true,
         };
       }
+    }
+
+    if (!localOwnerUid && restored) {
+      // Empty unstamped DB (inspection above found no rows) that was already
+      // restored for this account: repair the missing owner stamp instead of
+      // leaving pushCollectionToCloud to silently skip every future push.
+      await this.db.setLocalOwnerUid?.(userId);
     }
 
     // Even if app_meta.owner_uid matches, never allow guest, unstamped, or foreign
@@ -470,7 +496,7 @@ class OfflineFirstSync {
       if (this.fullSyncPromise) return;
       const reconciliation = await this.reconcileLocalOwnerForUser(userId);
       if (reconciliation.needsFullRestore || !(await hasRestoredCloudData(userId))) {
-        await this.syncWithFirebase();
+        await this.syncWithFirebase(true, { silent: true, automatic: true });
         return;
       }
     }
@@ -699,6 +725,7 @@ class OfflineFirstSync {
    */
   public cancelActiveSync(): void {
     this.syncCancelEpoch += 1;
+    this.lastFullSync = null;
     this.cancelScheduledRetry();
   }
 
@@ -843,36 +870,18 @@ class OfflineFirstSync {
    */
   private async initializeFirebaseListeners(): Promise<void> {
     try {
-      if (authService.isAuthTransitionInProgress?.()) {
-        return;
-      }
-      const mismatchErr = await authService.getCloudSyncMismatchError?.();
-      if (mismatchErr) {
-        console.error("❌ Sync session mismatch:", mismatchErr);
-        return;
-      }
-      if (!(await authService.isCloudSyncAllowedAsync())) {
-        return;
-      }
-      const userId = await authService.requireUserIdAsync();
-      const reconciliation = await this.reconcileLocalOwnerForUser(userId);
-      if (!reconciliation.needsFullRestore && (await hasRestoredCloudData(userId))) {
-        await this.forceSyncAll();
-        await syncService.initializeSync();
-      } else {
-        await this.syncWithFirebase();
-      }
-      // After listeners are started, perform a delta sync to pull any changes
-      try {
-        await syncService.performDeltaSync();
-      } catch (deltaErr) {
-        console.warn("Initial delta sync failed (continuing):", deltaErr);
-      }
+      // Single automatic-open path (coalesces with AuthContext): light
+      // pending+listeners when already restored for this owner, silent
+      // full restore only when ownership/restore state requires it.
+      // Marker listeners deliver remote changes; no extra delta query
+      // round on ordinary open.
+      await this.automaticSyncOnOpen();
     } catch (error) {
       console.error("❌ Failed to start Firebase listeners:", error);
       // Don't throw - app should still work without real-time sync
     }
   }
+
 
   /**
    * Initialize the sync service (call once at app startup)
@@ -984,6 +993,76 @@ class OfflineFirstSync {
   }
 
   /**
+   * Automatic sync on app open / restored session — master behavior,
+   * adapted to branch ownership security.
+   *
+   * Master never ran a full sync on ordinary open: AuthContext dispatched
+   * initializeSync (conflicts/pending only), useSyncManager flushed pending
+   * ops and started marker-based onSnapshot listeners, and full sync ran
+   * only on explicit sign-in or manual settings sync. That keeps ordinary
+   * opens at ~0 full-collection reads instead of re-reading every document
+   * twice (restore + push comparison) plus all AI chat/memory docs.
+   *
+   * Here the light path is taken only when local ownership reconciles
+   * cleanly for this account AND a cloud restore already completed for it.
+   * First login, account switch, owner mismatch, unstamped/quarantined
+   * data, future markers, or a missing restore escalate to the silent
+   * automatic full sync, so guest->account self-heal is unchanged.
+   * Concurrent automatic triggers (bootstrap + AuthContext) coalesce.
+   */
+  public automaticSyncOnOpen(): Promise<"light" | "full" | "skipped"> {
+    if (this.automaticSyncPromise) return this.automaticSyncPromise;
+    this.automaticSyncPromise = (async () => {
+      try {
+        if (authService.isAuthTransitionInProgress?.()) return "skipped";
+        await this.assertPendingWipeCleared();
+        const mismatchErr = await authService.getCloudSyncMismatchError?.();
+        if (mismatchErr) {
+          console.error("❌ Sync session mismatch:", mismatchErr);
+          return "skipped";
+        }
+        if (!(await authService.isCloudSyncAllowedAsync())) return "skipped";
+        const netInfo = await NetInfo.fetch();
+        if (!netInfo.isConnected) return "skipped";
+
+        const capturedAuthGen = authService.getAuthGeneration?.() ?? 0;
+        const capturedEpoch = this.syncCancelEpoch;
+        const userId = await authService.requireUserIdAsync();
+        const ownerCtx = {
+          userId,
+          authGen: capturedAuthGen,
+          epoch: capturedEpoch,
+        };
+        const reconciliation = await this.reconcileLocalOwnerForUser(userId);
+        await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
+
+        if (
+          reconciliation.needsFullRestore ||
+          !(await hasRestoredCloudData(userId))
+        ) {
+          await this.syncWithFirebase(true, {
+            silent: true,
+            automatic: true,
+          });
+          return "full";
+        }
+
+        // Light open (master): flush pending outbox only, then marker-based
+        // listeners deliver remote changes since the per-collection marker.
+        // No full-collection restore/push comparison, no AI cloud sync.
+        await this.processUnSyncedOperations(false, ownerCtx);
+        await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
+        await syncService.initializeSync();
+        await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
+        return "light";
+      } finally {
+        this.automaticSyncPromise = null;
+      }
+    })();
+    return this.automaticSyncPromise;
+  }
+
+  /**
    * Complete bidirectional sync with Firebase database:
    * 1. Validates auth & internet connection
    * 2. Restores cloud data down to local SQLite
@@ -991,7 +1070,10 @@ class OfflineFirstSync {
    * 5. Pushes local data (categories, settings, wallets, budgets, transactions, debts, debt_payments) to cloud
    * 6. Records the sync cursor separately from settings edits and starts polling
    */
-  public async syncWithFirebase(forceFullPush: boolean = true): Promise<{
+  public async syncWithFirebase(
+    forceFullPush: boolean = true,
+    options: FullSyncOptions = {},
+  ): Promise<{
     push: { totalUploaded: number; totalSkipped: number; errors: string[] };
     pull: { itemsCreated: number; itemsUpdated: number; errors: string[] };
   }> {
@@ -1034,13 +1116,31 @@ class OfflineFirstSync {
         const capturedEpoch = this.syncCancelEpoch;
         const userId = await authService.requireUserIdAsync();
         const ownerCtx = { userId, authGen: capturedAuthGen, epoch: capturedEpoch };
-        await this.reconcileLocalOwnerForUser(userId);
+
+        // Bootstrap, AuthContext, the auth listener, and the sign-in screen can
+        // all fire for one app open/login. Concurrent calls already share
+        // fullSyncPromise; sequential automatic calls for the same account and
+        // auth generation within 30s reuse the completed full sync instead of
+        // restoring/pushing everything again. Manual sync always runs fresh.
+        const fullSyncKey = `${userId}:${capturedAuthGen}:${capturedEpoch}`;
+        const reconciliation = await this.reconcileLocalOwnerForUser(userId);
         await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
+        if (
+          options.automatic &&
+          !reconciliation.needsFullRestore &&
+          (await hasRestoredCloudData(userId)) &&
+          this.lastFullSync?.key === fullSyncKey &&
+          Date.now() - this.lastFullSync.finishedAt < 30_000
+        ) {
+          return this.lastFullSync.result;
+        }
         // Clear owner flag + stale/future sync markers + verified flags before restore
         await clearAllSyncMetadata();
 
         // Restore must succeed before any queued writes can reach cloud.
-        const pullResult = await this.performComprehensiveCloudRestore(ownerCtx);
+        const pullResult = await this.performComprehensiveCloudRestore(ownerCtx, {
+          silent: options.silent,
+        });
         if (pullResult.errors.length > 0) {
           throw new Error(`Cloud restore failed: ${pullResult.errors.join("; ")}`);
         }
@@ -1066,7 +1166,9 @@ class OfflineFirstSync {
           errors: [] as string[],
         };
         try {
-          pushResult = await this.pushAllDataToCloud(forceFullPush, ownerCtx);
+          pushResult = await this.pushAllDataToCloud(forceFullPush, ownerCtx, {
+            silent: options.silent,
+          });
         } catch (pushErr: any) {
           console.warn("⚠️ Push to cloud encountered an issue:", pushErr);
           pushResult.errors.push(pushErr?.message || String(pushErr));
@@ -1101,7 +1203,7 @@ class OfflineFirstSync {
         }
         await syncService.initializeSync();
 
-        return {
+        const fullResult = {
           push: {
             totalUploaded: pushResult.totalUploaded,
             totalSkipped: pushResult.totalSkipped,
@@ -1109,6 +1211,12 @@ class OfflineFirstSync {
           },
           pull: pullResult,
         };
+        this.lastFullSync = {
+          key: fullSyncKey,
+          finishedAt: Date.now(),
+          result: fullResult,
+        };
+        return fullResult;
       } finally {
         this.fullSyncPromise = null;
       }
@@ -1291,6 +1399,7 @@ class OfflineFirstSync {
    */
   async performComprehensiveCloudRestore(
     expectedOwnerContext?: { userId: string; authGen: number; epoch?: number },
+    options: { silent?: boolean } = {},
   ): Promise<{
     itemsUpdated: number;
     itemsCreated: number;
@@ -1313,10 +1422,13 @@ class OfflineFirstSync {
 
     try {
 
-      // Show sync notification
-      notificationId = await notificationService.showSyncNotification(
-        "Restoring data from cloud...",
-      );
+      // System notification only for explicit/manual sync. Automatic
+      // bootstrap/login sync is silent (in-app state/toast still update).
+      if (!options.silent) {
+        notificationId = await notificationService.showSyncNotification(
+          "Restoring data from cloud...",
+        );
+      }
 
       // Check network connectivity
       const netInfo = await NetInfo.fetch();
@@ -1719,6 +1831,7 @@ class OfflineFirstSync {
   public async pushAllDataToCloud(
     forceAll: boolean = false,
     expectedOwnerContext?: { userId: string; authGen: number; epoch?: number },
+    options: { silent?: boolean } = {},
   ): Promise<{
     totalUploaded: number;
     totalSkipped: number;
@@ -1750,10 +1863,11 @@ class OfflineFirstSync {
 
     try {
 
-      // Show sync notification
-      notificationId = await notificationService.showSyncNotification(
-        "Pushing local data to cloud...",
-      );
+      if (!options.silent) {
+        notificationId = await notificationService.showSyncNotification(
+          "Pushing local data to cloud...",
+        );
+      }
 
       // Check network connectivity
       const netInfo = await NetInfo.fetch();

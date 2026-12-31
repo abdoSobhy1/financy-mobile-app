@@ -45,6 +45,16 @@ type DataChangeCallback = (
 ) => void;
 
 export type DeltaSyncListener = (timestamp: number) => void;
+
+/** Identity captured when a delta/poll/snapshot batch starts. Every local
+ * write/delete in that batch must re-validate it immediately beforehand, so
+ * an account switch mid-batch can never write the old account's documents
+ * into the new account's database. */
+export interface SyncGuardContext {
+  userId: string;
+  authGen: number;
+  generation: number;
+}
 let deltaSyncListener: DeltaSyncListener | null = null;
 
 export function registerDeltaSyncListener(listener: DeltaSyncListener | null): void {
@@ -190,10 +200,11 @@ export class SyncService {
 
     try {
       const userId = await authService.requireUserIdAsync();
+      const guard = this.captureSyncGuard(userId);
 
       // Check each collection for changes
       const checkPromises = Object.values(COLLECTIONS).map((collectionName) =>
-        this.pollCollectionForChanges(userId, collectionName),
+        this.pollCollectionForChanges(userId, collectionName, guard),
       );
 
       await Promise.all(checkPromises);
@@ -270,6 +281,37 @@ export class SyncService {
     this.lastSyncTimestamp = 0;
     this.syncInitializedAt = 0;
     this.syncInProgress = false;
+  }
+
+  private async assertSyncGuard(guard?: SyncGuardContext): Promise<void> {
+    if (!guard) return;
+    if (guard.generation !== this.syncGeneration) {
+      throw new Error("Delta sync cancelled: sync generation changed");
+    }
+    if (authService.isAuthTransitionInProgress?.()) {
+      throw new Error("Delta sync cancelled: authentication transition in progress");
+    }
+    if (await authService.hasPendingAuthWipe?.()) {
+      throw new Error("Delta sync blocked: pending local wipe must complete first");
+    }
+    if ((authService.getAuthGeneration?.() ?? 0) !== guard.authGen) {
+      throw new Error("Delta sync cancelled: account session changed");
+    }
+    const currentUserId = await authService.requireUserIdAsync();
+    if (currentUserId !== guard.userId) {
+      throw new Error("Delta sync cancelled: active user changed");
+    }
+    if (guard.generation !== this.syncGeneration) {
+      throw new Error("Delta sync cancelled: sync generation changed");
+    }
+  }
+
+  private captureSyncGuard(userId: string): SyncGuardContext {
+    return {
+      userId,
+      authGen: authService.getAuthGeneration?.() ?? 0,
+      generation: this.syncGeneration,
+    };
   }
 
   private getDb(): Firestore {
@@ -412,16 +454,27 @@ export class SyncService {
           }
           if (!stillCurrent) return;
 
+          const guard: SyncGuardContext = {
+            userId,
+            authGen: authService.getAuthGeneration?.() ?? 0,
+            generation,
+          };
           let maxRemoteTime = 0;
           for (const change of changes) {
             if (generation !== this.syncGeneration) return;
-            await this.handleDocumentChangeWithErrorHandling(collectionName, change);
+            await this.handleDocumentChangeWithErrorHandling(collectionName, change, guard);
             const updatedAt = Number((change.doc.data() as any)?.updatedAt || 0);
             if (Number.isFinite(updatedAt)) {
               maxRemoteTime = Math.max(maxRemoteTime, updatedAt);
             }
           }
 
+          if (generation !== this.syncGeneration) return;
+          try {
+            await this.assertSyncGuard(guard);
+          } catch {
+            return;
+          }
           await this.updateLastSyncTimestamp(
             collectionName,
             maxRemoteTime > 0 ? maxRemoteTime : undefined,
@@ -440,8 +493,10 @@ export class SyncService {
   private async pollCollectionForChanges(
     userId: string,
     collectionName: CollectionName,
+    guard?: SyncGuardContext,
   ): Promise<void> {
-    const generation = this.syncGeneration;
+    const generation = guard?.generation ?? this.syncGeneration;
+    const effectiveGuard = guard ?? this.captureSyncGuard(userId);
     try {
       const collectionRef = collection(
         this.getDb(),
@@ -485,6 +540,7 @@ export class SyncService {
         // Process each changed document
         for (const docSnapshot of snapshot.docs) {
           if (generation !== this.syncGeneration) return;
+          await this.assertSyncGuard(effectiveGuard);
           const docData = docSnapshot.data() as FirestoreDocument<any>;
           const docId = docSnapshot.id;
 
@@ -500,10 +556,12 @@ export class SyncService {
           await this.handleDocumentChangeWithErrorHandling(
             collectionName,
             mockChange,
+            effectiveGuard,
           );
         }
 
         // Update last sync timestamp for this collection only
+        await this.assertSyncGuard(effectiveGuard);
         await this.updateLastSyncTimestamp(collectionName);
       } else {
       }
@@ -554,6 +612,7 @@ export class SyncService {
         return;
       }
       const userId = await authService.requireUserIdAsync();
+      const guard = this.captureSyncGuard(userId);
 
       // Check local pending operations and sync only those
       await this.processSyncQueue();
@@ -565,7 +624,8 @@ export class SyncService {
 
         for (const { collectionName, doc } of toRetry) {
           try {
-            await this.insertLocalDocument(collectionName, doc);
+            await this.assertSyncGuard(guard);
+            await this.insertLocalDocument(collectionName, doc, guard);
           } catch (error) {
             console.error(
               `❌ Retry failed for ${collectionName}/${doc.id}:`,
@@ -586,10 +646,14 @@ export class SyncService {
   private async handleDocumentChangeWithErrorHandling(
     collectionName: CollectionName,
     change: DocumentChange<DocumentData>,
+    guard?: SyncGuardContext,
   ): Promise<void> {
     try {
-      await this.handleDocumentChange(collectionName, change);
+      await this.handleDocumentChange(collectionName, change, guard);
     } catch (error) {
+      if (/Delta sync (cancelled|blocked)/.test(String((error as any)?.message || ""))) {
+        throw error;
+      }
       const errorMessage =
         error instanceof Error ? error.message : String(error);
       const errorType = error?.constructor?.name || "Error";
@@ -627,6 +691,7 @@ export class SyncService {
   private async handleDocumentChange(
     collectionName: CollectionName,
     change: DocumentChange<DocumentData>,
+    guard?: SyncGuardContext,
   ): Promise<void> {
     const docData = change.doc.data() as FirestoreDocument<any>;
     const docId = change.doc.id;
@@ -657,12 +722,16 @@ export class SyncService {
     }
 
     try {
+      await this.assertSyncGuard(guard);
       if (change.type === "removed") {
-        await this.handleRemoteDelete(collectionName, docId);
+        await this.handleRemoteDelete(collectionName, docId, guard);
       } else {
-        await this.handleRemoteUpdate(collectionName, docId, docData);
+        await this.handleRemoteUpdate(collectionName, docId, docData, guard);
       }
     } catch (error) {
+      if (/Delta sync (cancelled|blocked)/.test(String((error as any)?.message || ""))) {
+        throw error;
+      }
       console.error(
         `❌ Error handling ${change.type} for ${collectionName}/${docId}:`,
         error,
@@ -675,22 +744,26 @@ export class SyncService {
     collectionName: CollectionName,
     docId: string,
     remoteDoc: FirestoreDocument<any>,
+    guard?: SyncGuardContext,
   ): Promise<void> {
+    await this.assertSyncGuard(guard);
     await this.dbManager.ensureInitialized();
-
+    await this.assertSyncGuard(guard);
 
     // Get local version
     const localDoc = await this.getLocalDocument(collectionName, docId);
+    await this.assertSyncGuard(guard);
 
     if (!localDoc) {
       // New document from remote - insert locally
-      await this.insertLocalDocument(collectionName, remoteDoc);
+      await this.insertLocalDocument(collectionName, remoteDoc, guard);
       return;
     }
 
     if (localDoc.deleted === 1 || localDoc.deleted === true) {
       try {
-        await this.performSyncOperation(collectionName, "delete", docId);
+        await this.assertSyncGuard(guard);
+        await this.performSyncOperation(collectionName, "delete", docId, undefined, guard?.userId);
       } catch (delErr) {
         console.warn(`Could not propagate deletion for ${collectionName}/${docId}:`, delErr);
       }
@@ -768,9 +841,11 @@ export class SyncService {
 
     if (shouldSkipDueToSameDevice) {
     } else if (shouldTakeRemote) {
-      await this.updateLocalDocument(collectionName, remoteDoc);
+      await this.assertSyncGuard(guard);
+      await this.updateLocalDocument(collectionName, remoteDoc, guard);
     } else if (localTime > remoteTime) {
-      await this.pushLocalToRemote(collectionName, localDoc);
+      await this.assertSyncGuard(guard);
+      await this.pushLocalToRemote(collectionName, localDoc, guard);
     } else {
     }
   }
@@ -779,13 +854,20 @@ export class SyncService {
   private async handleRemoteDelete(
     collectionName: CollectionName,
     docId: string,
+    guard?: SyncGuardContext,
   ): Promise<void> {
+    await this.assertSyncGuard(guard);
     await this.dbManager.ensureInitialized();
+    await this.assertSyncGuard(guard);
 
     try {
-      await this.deleteLocalDocument(collectionName, docId);
+      await this.deleteLocalDocument(collectionName, docId, guard);
     } catch (error) {
+      if (/Delta sync (cancelled|blocked)/.test(String((error as any)?.message || ""))) {
+        throw error;
+      }
       console.error(`Error deleting local ${collectionName}/${docId}:`, error);
+      throw error;
     }
   }
 
@@ -1180,8 +1262,9 @@ export class SyncService {
   private async insertLocalDocument(
     collectionName: CollectionName,
     doc: FirestoreDocument<any>,
+    guard?: SyncGuardContext,
   ): Promise<void> {
-
+    await this.assertSyncGuard(guard);
     try {
       // Prepare data with the document ID, removing undefined values
       const cleanData = this.cleanDataForFirestore(doc.data);
@@ -1353,7 +1436,8 @@ export class SyncService {
         errorMessage.toLowerCase().includes("unique constraint") ||
         errorMessage.toLowerCase().includes("primary key")
       ) {
-        await this.updateLocalDocument(collectionName, doc);
+        await this.assertSyncGuard(guard);
+        await this.updateLocalDocument(collectionName, doc, guard);
       } else if (errorMessage.toLowerCase().includes("foreign key")) {
         console.warn(
           `⚠️ Foreign key constraint failed for ${collectionName}/${doc.id}. Will retry after dependencies are synced.`,
@@ -1372,8 +1456,9 @@ export class SyncService {
   private async updateLocalDocument(
     collectionName: CollectionName,
     doc: FirestoreDocument<any>,
+    guard?: SyncGuardContext,
   ): Promise<void> {
-
+    await this.assertSyncGuard(guard);
     try {
       // Clean data with safe date parsing for all entities
       const cleanData = this.cleanDataForFirestore(doc.data);
@@ -1495,18 +1580,24 @@ export class SyncService {
       // Notify Redux store about the data change
       this.notifyDataChange(collectionName, "update", doc.id);
     } catch (error) {
+      if (/Delta sync (cancelled|blocked)/.test(String((error as any)?.message || ""))) {
+        throw error;
+      }
       console.error(`❌ Error updating ${collectionName}/${doc.id}:`, error);
+      throw error;
     }
   }
 
   private async deleteLocalDocument(
     collectionName: CollectionName,
     docId: string,
+    guard?: SyncGuardContext,
   ): Promise<void> {
-
+    await this.assertSyncGuard(guard);
     try {
       // First check if the document exists locally
       const localDoc = await this.getLocalDocument(collectionName, docId);
+      await this.assertSyncGuard(guard);
       if (!localDoc) {
         return; // Not an error - document is already gone
       }
@@ -1564,7 +1655,9 @@ export class SyncService {
     } catch (error) {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
-      if (
+      if (/Delta sync (cancelled|blocked)/.test(errorMessage)) {
+        throw error;
+      } else if (
         errorMessage.toLowerCase().includes("not found") ||
         errorMessage.toLowerCase().includes("no transaction found") ||
         errorMessage.toLowerCase().includes("does not exist")
@@ -1572,6 +1665,7 @@ export class SyncService {
         // This is not an error - the goal (document not existing) is achieved
       } else {
         console.error(`❌ Error deleting ${collectionName}/${docId}:`, error);
+        throw error;
       }
     }
   }
@@ -1579,20 +1673,26 @@ export class SyncService {
   private async pushLocalToRemote(
     collectionName: CollectionName,
     localDoc: any,
+    guard?: SyncGuardContext,
   ): Promise<void> {
-
+    await this.assertSyncGuard(guard);
     try {
       await this.performSyncOperation(
         collectionName,
         "update",
         localDoc.id,
         localDoc,
+        guard?.userId,
       );
     } catch (error) {
+      if (/Delta sync (cancelled|blocked)/.test(String((error as any)?.message || ""))) {
+        throw error;
+      }
       console.error(
         `❌ Error pushing local ${collectionName}/${localDoc.id} to remote:`,
         error,
       );
+      throw error;
     }
   }
 
@@ -1765,6 +1865,8 @@ export class SyncService {
       }
 
       const db = this.getDb();
+      const guard = this.captureSyncGuard(user.uid);
+      await this.assertSyncGuard(guard);
 
       // For each collection, query documents where updatedAt > its marker.
       // A failed collection keeps its marker; others still advance.
@@ -1774,10 +1876,12 @@ export class SyncService {
         let maxProcessedRemoteTime = 0;
         let collectionFailed = false;
         try {
+          await this.assertSyncGuard(guard);
           collectionMarker = await this.markers.get(
             collectionName,
             lastAttempt || 0,
           );
+          await this.assertSyncGuard(guard);
           const collectionRef = collection(
             db,
             "users",
@@ -1789,6 +1893,9 @@ export class SyncService {
           // Prefer top-level updatedAt field for querying. Firestore requires indexed fields
           const q = query(collectionRef, where("updatedAt", ">", collectionMarker));
           const snapshot = await getDocs(q);
+          // Account may have switched while Firestore was in flight: none of
+          // these documents may be written into the new account's database.
+          await this.assertSyncGuard(guard);
 
 
           for (const docSnap of snapshot.docs) {
@@ -1827,8 +1934,10 @@ export class SyncService {
               continue;
             }
 
-            // Use the existing handlers to apply document changes locally
+            // Use the existing handlers to apply document changes locally.
+            // Re-validate generation + uid before every local write/delete.
             try {
+              await this.assertSyncGuard(guard);
               const deletedFlag = (docData as any).deleted;
               const deleted =
                 deletedFlag === true ||
@@ -1838,16 +1947,22 @@ export class SyncService {
                 await this.handleRemoteDelete(
                   collectionName as CollectionName,
                   docId,
+                  guard,
                 );
               } else {
                 await this.handleRemoteUpdate(
                   collectionName as CollectionName,
                   docId,
                   docData,
+                  guard,
                 );
               }
+              await this.assertSyncGuard(guard);
               maxProcessedRemoteTime = Math.max(maxProcessedRemoteTime, remoteTime);
             } catch (innerErr) {
+              if (/Delta sync (cancelled|blocked)/.test(String((innerErr as any)?.message || ""))) {
+                throw innerErr;
+              }
               collectionFailed = true;
               console.error(
                 `Error processing delta doc ${collectionName}/${docId}:`,
@@ -1856,6 +1971,9 @@ export class SyncService {
             }
           }
         } catch (colErr) {
+          if (/Delta sync (cancelled|blocked)/.test(String((colErr as any)?.message || ""))) {
+            throw colErr;
+          }
           collectionFailed = true;
           console.error(
             `Error querying collection ${collectionName} during delta sync:`,
@@ -1868,14 +1986,18 @@ export class SyncService {
         } else if (maxProcessedRemoteTime > 0) {
           // Advance only to the newest processed document, never to now,
           // so later-arriving docs with older timestamps are not skipped.
+          // Guard again so a switched account never inherits this marker.
+          await this.assertSyncGuard(guard);
           await this.markers.advance(collectionName, maxProcessedRemoteTime);
         }
       }
 
       // Global marker advances only when every collection succeeded.
       const now = Date.now();
+      await this.assertSyncGuard(guard);
       try {
         if (!anyCollectionFailed) {
+          await this.assertSyncGuard(guard);
           await settingsRepo.setLastSyncAttempt(now);
         }
       } catch (sErr) {
