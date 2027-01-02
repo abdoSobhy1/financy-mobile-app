@@ -326,14 +326,21 @@ export function extractAndValidateEquations(text: string): MathValidationResult 
   const normalizedText = normalizeLocalizedDigits(text);
 
   // Match arithmetic expression containing at least one operator followed by = / ≈ / يساوي / equals and a number.
-  // Supports markdown bolding around the result like `= **7,045**` or `= **4,985 جنيه**`.
-  const eqRegex =
-    /((?:\(\s*)?-?\d[\d,]*(?:\.\d+)?(?:\s*\))?(?:\s*[+\-*×÷/−–]\s*(?:\(\s*)*-?\d[\d,]*(?:\.\d+)?(?:\s*\))*)+)\s*(?:=|≈|يساوي|تساوي|equals)\s*\*{0,2}(-?\d[\d,]*(?:\.\d+)?)\*{0,2}/gi;
+  // Supports optional currency words after operands (e.g. `500 جنيه + 300 جنيه = 800`) and markdown bolding.
+  const optCur = "(?:\\s*(?:جنيه|جنية|ج\\.?م\\.?|EGP|USD|EUR|GBP|SAR|AED|ريال|درهم))?";
+  const eqRegex = new RegExp(
+    `((?:\\(\\s*)?-?\\d[\\d,]*(?:\\.\\d+)?${optCur}(?:\\s*\\))?(?:\\s*[+\\-*×÷/−–]\\s*(?:\\(\\s*)*-?\\d[\\d,]*(?:\\.\\d+)?${optCur}(?:\\s*\\))*)+)\\s*(?:=|≈|يساوي|تساوي|equals)\\s*\\*{0,2}(-?\\d[\\d,]*(?:\\.\\d+)?)\\*{0,2}`,
+    "gi",
+  );
 
   let match: RegExpExecArray | null;
   while ((match = eqRegex.exec(normalizedText)) !== null) {
-    const rawMatch = match[0];
-    const expr = match[1].trim();
+    const rawMatch = text.slice(match.index, match.index + match[0].length);
+    const exprRaw = match[1].trim();
+    const expr = exprRaw
+      .replace(/(?:جنيه|جنية|ج\.?م\.?|EGP|USD|EUR|GBP|SAR|AED|ريال|درهم)/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
     const statedRaw = match[2].trim();
 
     // Skip date patterns like 2026-12-31 = ... or 30/12 = ...
@@ -383,16 +390,27 @@ export function repairEquationsInText(
   if (!text || mismatches.length === 0) return text;
 
   let updated = text;
-  // Replace from back to front or by exact rawMatch replacement
-  for (const m of mismatches) {
-    // Replace the stated wrong value at the end of the matched equation segment
-    const escapedStated = m.statedRaw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const repairedSegment = m.rawMatch.replace(
-      new RegExp(`(${escapedStated})(\\*{0,2})$`),
+  // Sort mismatches back-to-front by index so splicing preserves earlier offsets
+  // and handles both Western and Eastern Arabic digits reliably.
+  const ordered = [...mismatches].sort((a, b) => b.index - a.index);
+  for (const m of ordered) {
+    const segment =
+      m.index >= 0 && m.index + m.rawMatch.length <= updated.length
+        ? updated.slice(m.index, m.index + m.rawMatch.length)
+        : m.rawMatch;
+    const repairedSegment = segment.replace(
+      /([-−–]?[\d\u0660-\u0669\u06F0-\u06F9][\d\u0660-\u0669\u06F0-\u06F9,٬.٫]*)(\*{0,2})$/,
       `${m.expectedFormatted}$2`,
     );
-    if (repairedSegment !== m.rawMatch) {
-      updated = updated.replace(m.rawMatch, repairedSegment);
+    if (repairedSegment !== segment) {
+      if (m.index >= 0 && updated.slice(m.index, m.index + segment.length) === segment) {
+        updated =
+          updated.slice(0, m.index) +
+          repairedSegment +
+          updated.slice(m.index + segment.length);
+      } else {
+        updated = updated.replace(segment, repairedSegment);
+      }
     }
   }
   return updated;
@@ -1373,13 +1391,22 @@ export function validateLiveAssistantTurn(
   const hadContextualMismatch = !contextualCheck.valid;
   if (hadContextualMismatch) {
     for (const m of contextualCheck.mismatches) {
-      const escaped = m.statedRaw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const patchedClause = m.clause.replace(
-        new RegExp(`\\b${escaped}\\b`),
-        m.expectedFormatted,
-      );
+      // Build a digit-agnostic regex matching both Western & Eastern Arabic digits plus optional bold markers
+      const digitPattern = m.statedRaw
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        .replace(/\d/g, (d) => `[${d}${String.fromCharCode(0x0660 + Number(d))}${String.fromCharCode(0x06f0 + Number(d))}]`)
+        .replace(/,/g, "[,٬]?")
+        .replace(/\\\./g, "[.٫]");
+      const patchRx = new RegExp(`(?<!\\d)(${digitPattern})(?!\\d)`);
+      const patchedClause = m.clause.replace(patchRx, m.expectedFormatted);
       if (patchedClause !== m.clause && corrected.includes(m.clause)) {
         corrected = corrected.replace(m.clause, patchedClause);
+      } else {
+        // Fallback: if clause came from normalized text (Arabic digits in original), patch directly in corrected
+        const patchedDirect = corrected.replace(patchRx, m.expectedFormatted);
+        if (patchedDirect !== corrected) {
+          corrected = patchedDirect;
+        }
       }
       issues.push(
         `Contextual mismatch (${m.metric}): stated ${m.statedRaw}, actual ${m.expectedFormatted}`,

@@ -532,9 +532,9 @@ export function resolveLiveProposal(
         activeBudgets.find((b) => normalizeLookup(b.name).includes(q) || q.includes(normalizeLookup(b.name)));
       if (exact) return exact;
     }
-    if (txInfo && memories.length > 0) {
+    if (txInfo && safeMemories.length > 0) {
       const fromMemory = inferBudgetFromMemories(
-        memories,
+        safeMemories,
         activeBudgets,
         activeCategories,
         txInfo,
@@ -729,8 +729,16 @@ export function resolveLiveProposal(
   }
 
   // proposeUpdateTransaction
+  if (existing.type === "transfer") {
+    return {
+      error: "Transfer transactions cannot be edited via Live Voice. Delete and recreate the transfer if needed.",
+    };
+  }
   const nextAmountRaw =
     args.amount !== undefined ? parseMoneyInput(args.amount as any) : existing.amount;
+  if (args.amount !== undefined && (!Number.isFinite(nextAmountRaw) || nextAmountRaw <= 0)) {
+    return { error: "Updated transaction amount must be greater than zero." };
+  }
   const nextAmount =
     Number.isFinite(nextAmountRaw) && nextAmountRaw > 0
       ? Math.round(nextAmountRaw * 100) / 100
@@ -1845,9 +1853,16 @@ export class AiLiveVoiceController {
 
       ws.onclose = () => {
         clearTimeout(connectTimeout);
-        if (!readySettled && !isStale()) {
+        if (isStale()) return;
+        if (!readySettled) {
           readySettled = true;
           reject(new Error("Live voice session closed before connecting."));
+          return;
+        }
+        if (this.callbacks?.onUnexpectedClose) {
+          this.callbacks.onUnexpectedClose();
+        } else {
+          void this.stop(true);
         }
       };
     });
@@ -1869,6 +1884,7 @@ export class AiLiveVoiceController {
       VoicePlayerModule?.clearLiveAudioPlayback?.();
     } catch {}
     this.activeAssistantTurnId = null;
+    this.resetTurnVerificationTrackers();
     if (!this.isClosed) {
       this.setStatus("listening");
     }

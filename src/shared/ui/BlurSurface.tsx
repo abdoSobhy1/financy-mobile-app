@@ -255,6 +255,12 @@ export const BlurSurface: React.FC<BlurSurfaceProps> = ({
     target === "app" ? appBlurCtx?.appTargetRef : target;
 
   useEffect(() => {
+    // Native Android AGSL LiquidGlassView stays bound to the root backdrop;
+    // tearing down and re-phasing on every tab switch (targetKey) destroyed
+    // and recreated both TabBar + FAB shader views and forced 3 JS renders.
+    if (NativeLiquidGlass && phase >= 1) {
+      return;
+    }
     setPhase(0);
     let raf2: number | null = null;
     const raf1 = requestAnimationFrame(() => {
@@ -267,7 +273,7 @@ export const BlurSurface: React.FC<BlurSurfaceProps> = ({
       if (raf2 !== null) cancelAnimationFrame(raf2);
       clearTimeout(safety);
     };
-  }, [targetKey, appBlurCtx?.readyTick, resolvedRef]);
+  }, [NativeLiquidGlass ? null : targetKey, appBlurCtx?.readyTick, resolvedRef, NativeLiquidGlass]);
 
   const isClear = material === "clear";
   const resolvedIntensity = intensity ?? (isClear ? 56 : 74);
@@ -316,7 +322,7 @@ export const BlurSurface: React.FC<BlurSurfaceProps> = ({
       ]}>
       {!reduceTransparency && NativeLiquidGlass ? (
         <NativeLiquidGlass
-          key={`lg_${targetKey}_${appBlurCtx?.readyTick ?? 0}`}
+          key={`lg_${appBlurCtx?.readyTick ?? 0}`}
           pointerEvents="none"
           style={StyleSheet.absoluteFill}
           cornerRadius={borderRadius}

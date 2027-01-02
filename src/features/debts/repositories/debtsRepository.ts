@@ -19,13 +19,14 @@ export class DebtRepository {
 
       const debtData = toDebtTable(cleanedDebt);
 
+      const nowMs = Date.now();
       await database.runAsync(
         `
         INSERT INTO debts (
           id, name, debt_type, amount, total_amount, current_balance, interest_rate, 
           minimum_payment, due_date, creditor, description, category_id, budget_id,
-          created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          created_at, updated_at, sync_updated_at, sync_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
         [
           cleanedDebt.id,
@@ -43,12 +44,14 @@ export class DebtRepository {
           debtData.budget_id,
           cleanedDebt.createdAt,
           cleanedDebt.updatedAt,
+          nowMs,
+          options?.skipSync ? "synced" : "pending",
         ]
       );
 
       const newDebt = {
         ...cleanedDebt,
-        syncStatus: "pending" as const,
+        syncStatus: (options?.skipSync ? "synced" : "pending") as "synced" | "pending",
       };
 
       // Log operation for offline-first sync (never fails)
@@ -63,7 +66,10 @@ export class DebtRepository {
     }
   }
 
-  async reconcileDebtBalances(debtId?: string): Promise<void> {
+  async reconcileDebtBalances(
+    debtId?: string,
+    options?: { skipSync?: boolean },
+  ): Promise<void> {
     try {
       const database = this.db.getDatabase();
       const whereClause = debtId
@@ -107,17 +113,19 @@ export class DebtRepository {
               `UPDATE debts SET current_balance = ?, updated_at = ?, sync_updated_at = ? WHERE id = ?`,
               [expectedBalance, now, Date.now(), row.id]
             );
-            const updatedResult = (await database.getFirstAsync(
-              `SELECT * FROM debts WHERE id = ?`,
-              [row.id]
-            )) as DebtTable | null;
-            if (updatedResult) {
-              await offlineFirstSync.logOperation(
-                "debts",
-                row.id,
-                "update",
-                fromDebtTable(updatedResult)
-              );
+            if (!options?.skipSync) {
+              const updatedResult = (await database.getFirstAsync(
+                `SELECT * FROM debts WHERE id = ?`,
+                [row.id]
+              )) as DebtTable | null;
+              if (updatedResult) {
+                await offlineFirstSync.logOperation(
+                  "debts",
+                  row.id,
+                  "update",
+                  fromDebtTable(updatedResult)
+                );
+              }
             }
           }
         } else if (row.current_balance < 0.01 && row.current_balance > 0) {
@@ -133,7 +141,6 @@ export class DebtRepository {
   }
 
   async getDebtById(id: string): Promise<Debt | null> {
-    await this.reconcileDebtBalances(id);
     const database = this.db.getDatabase();
     const result = (await database.getFirstAsync(
       `
@@ -146,7 +153,6 @@ export class DebtRepository {
   }
 
   async getAllDebts(): Promise<Debt[]> {
-    await this.reconcileDebtBalances();
     const database = this.db.getDatabase();
     const results = (await database.getAllAsync(`
       SELECT * FROM debts ORDER BY created_at DESC
@@ -156,7 +162,6 @@ export class DebtRepository {
   }
 
   async getActiveDebts(): Promise<Debt[]> {
-    await this.reconcileDebtBalances();
     const database = this.db.getDatabase();
     const results = (await database.getAllAsync(`
       SELECT * FROM debts WHERE current_balance > 0 ORDER BY created_at DESC

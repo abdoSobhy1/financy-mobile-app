@@ -34,6 +34,12 @@ const FORBIDDEN_TABLES = [
   "sync_log",
   "sms_settings",
   "settings",
+  "pending_proposals",
+  "capture_dedupe",
+  "merchant_rules",
+  "sender_rules",
+  "app_meta",
+  "capture_patterns",
 ];
 
 export const FINANCY_SQL_SCHEMA_GUIDE = [
@@ -123,11 +129,21 @@ export function validateSafeAnalyticsSql(rawSql: unknown): SqlValidationResult {
     };
   }
 
-  // Block schema qualifiers (main., temp.) so shadow privacy CTEs cannot be bypassed
-  if (/\b(?:main|temp)\s*\./i.test(tokenView)) {
+  // Block schema qualifiers (main., temp.) including SQLite-quoted identifiers
+  // ("main".wallets, [main].wallets, `main`.wallets) so shadow privacy CTEs
+  // can never be bypassed.
+  if (/(?:^|[^\w$])["`[]?\s*(?:main|temp)\s*["`\]]?\s*\./i.test(tokenView)) {
     return {
       valid: false,
       error: "Schema prefixes like main. or temp. are not allowed.",
+    };
+  }
+
+  // Block recursive CTEs to prevent unbounded row generation / OOM DoS.
+  if (/\bwith\s+recursive\b/i.test(tokenView)) {
+    return {
+      valid: false,
+      error: "Recursive CTE queries are not permitted.",
     };
   }
 
@@ -186,10 +202,15 @@ export function buildSandboxedAnalyticsSql(
 
   const isWithQuery = /^with\b/i.test(sanitizedSql);
   if (isWithQuery) {
-    // Strip leading "WITH" (preserving optional RECURSIVE) and merge after shadow CTEs
-    const isRecursive = /^with\s+recursive\b/i.test(sanitizedSql);
-    const bodyAfterWith = sanitizedSql.replace(/^with(?:\s+recursive)?\s+/i, "");
-    return `WITH${isRecursive ? " RECURSIVE" : ""} ${shadowCtes.join(", ")}, ${bodyAfterWith}`;
+    // Strip leading "WITH", merge shadow CTEs, and wrap the final SELECT in
+    // LIMIT (MAX_RESULT_ROWS + 1) if the user CTE query lacks a bounded LIMIT
+    // so SQLite never materializes unbounded rows into JS memory.
+    const bodyAfterWith = sanitizedSql.replace(/^with\s+/i, "");
+    const hasTrailingLimit = /\blimit\s+\d+(?:\s*(?:,|offset)\s*\d+)?\s*$/i.test(bodyAfterWith);
+    const boundedBody = hasTrailingLimit
+      ? bodyAfterWith
+      : `${bodyAfterWith} LIMIT ${MAX_RESULT_ROWS + 1}`;
+    return `WITH ${shadowCtes.join(", ")}, ${boundedBody}`;
   }
 
   return `WITH ${shadowCtes.join(", ")} SELECT * FROM (${sanitizedSql}) LIMIT ${MAX_RESULT_ROWS + 1}`;

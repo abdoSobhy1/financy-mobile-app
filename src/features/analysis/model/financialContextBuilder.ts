@@ -528,11 +528,41 @@ export function buildFinancialContext(
     }
   }
 
-  // Budgets
+  // Budgets: evaluate each budget against its OWN period (weekly or single month/cycle)
+  // rather than comparing 3-month cumulative expenses against a 1-month budget limit.
   const activeBudgets = budgets.filter((b) => !b.deleted);
+  const periodDurationDays = Math.max(
+    1,
+    Math.round((endDate.getTime() - startDate.getTime()) / (24 * 60 * 60 * 1000)) + 1,
+  );
+  const singleMonthWindow =
+    safeBillingDay > 1
+      ? getDateRangeForBillingPeriod(safeBillingDay, endDate)
+      : { start: startOfMonth(endDate), end: endOfMonth(endDate) };
+  const singleWeekStart = new Date(endDate);
+  singleWeekStart.setDate(singleWeekStart.getDate() - 6);
+  singleWeekStart.setHours(0, 0, 0, 0);
+
   const budgetSnapshots: BudgetSnapshot[] = activeBudgets
     .map((budget) => {
-      const budgetTxs = periodTransactions.filter(
+      const budgetPeriod = budget.period || "monthly";
+      let candidateTxs = periodTransactions;
+      if (budgetPeriod === "weekly" && periodDurationDays > 8) {
+        candidateTxs = eligibleTransactions.filter((tx) => {
+          const d = safeParseDate(tx.date);
+          return d !== null && d >= singleWeekStart && d <= endDate;
+        });
+      } else if (budgetPeriod === "monthly" && periodDurationDays > 35) {
+        candidateTxs = eligibleTransactions.filter((tx) => {
+          const d = safeParseDate(tx.date);
+          return (
+            d !== null &&
+            d >= singleMonthWindow.start &&
+            d <= singleMonthWindow.end
+          );
+        });
+      }
+      const budgetTxs = candidateTxs.filter(
         (tx) => tx.budgetId === budget.id && tx.type === "expense",
       );
       const used = sumMoney(budgetTxs, (tx) => tx.amount);

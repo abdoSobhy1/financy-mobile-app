@@ -283,6 +283,12 @@ export function useDashboardScreen() {
 
   const budgetsMapRef = useRef(budgetsMap);
   budgetsMapRef.current = budgetsMap;
+  const dataVersionRef = useRef(dataVersion);
+  dataVersionRef.current = dataVersion;
+  const lastDashboardLoadRef = useRef<{ at: number; version: number }>({
+    at: 0,
+    version: -1,
+  });
   const lastInsightRefreshRef = useRef<{ at: number; version: number; showAi: boolean }>({
     at: 0,
     version: -1,
@@ -291,6 +297,17 @@ export function useDashboardScreen() {
 
   const loadDashboardAggregates = useCallback(
     async (force = false) => {
+      const currentVersion = dataVersionRef.current;
+      const nowCheck = Date.now();
+      // Coalesce back-to-back mount/focus/dataVersion triggers within 400ms
+      if (
+        !force &&
+        lastDashboardLoadRef.current.version === currentVersion &&
+        nowCheck - lastDashboardLoadRef.current.at < 400
+      ) {
+        return;
+      }
+      lastDashboardLoadRef.current = { at: nowCheck, version: currentVersion };
       try {
         dispatch(fetchCategories());
         dispatch(fetchBudgets());
@@ -340,13 +357,13 @@ export function useDashboardScreen() {
         const prevInsight = lastInsightRefreshRef.current;
         if (
           force ||
-          prevInsight.version !== dataVersion ||
+          prevInsight.version !== currentVersion ||
           prevInsight.showAi !== showAiChat ||
           nowMs - prevInsight.at >= 15_000
         ) {
           lastInsightRefreshRef.current = {
             at: nowMs,
-            version: dataVersion,
+            version: currentVersion,
             showAi: showAiChat,
           };
           Promise.all([
@@ -371,7 +388,7 @@ export function useDashboardScreen() {
         console.error("Failed to load dashboard aggregates:", error);
       }
     },
-    [dispatch, billingRange, syncDefaultTransferPair, showAiChat, dataVersion],
+    [dispatch, billingRange, syncDefaultTransferPair, showAiChat],
   );
 
   useEffect(() => {

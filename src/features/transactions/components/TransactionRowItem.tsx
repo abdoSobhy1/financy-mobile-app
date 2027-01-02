@@ -57,8 +57,12 @@ export const TransactionRowItem: React.FC<TransactionRowItemProps> = React.memo(
   }) => {
     const selectedActive = isSelectionMode && isSelected;
     const anim = useRef(new Animated.Value(selectedActive ? 1 : 0)).current;
+    const prevSelectedActiveRef = useRef(selectedActive);
 
     useEffect(() => {
+      // Skip no-op mount animation when row is not in selection mode
+      if (prevSelectedActiveRef.current === selectedActive) return;
+      prevSelectedActiveRef.current = selectedActive;
       Animated.timing(anim, {
         toValue: selectedActive ? 1 : 0,
         duration: 160,
@@ -74,60 +78,65 @@ export const TransactionRowItem: React.FC<TransactionRowItemProps> = React.memo(
       onLongPressItem(tx);
     }, [onLongPressItem, tx]);
 
-    const presentation = getTransactionPresentation(
-      tx,
-      cat,
-      fromWallet,
-      toWallet,
-      timeLabel,
-      isSecret,
-      isAdjustment,
-    );
-    const iconName = (
-      presentation.icon in Ionicons.glyphMap
-        ? presentation.icon
-        : "receipt-outline"
-    ) as React.ComponentProps<typeof Ionicons>["name"];
+    // Avoid computing getTransactionPresentation twice per row outside selection mode
+    // (TransactionSummary already computes it inside TransactionItemCard).
+    let selectionLeading: React.ReactNode = undefined;
+    if (isSelectionMode) {
+      const presentation = getTransactionPresentation(
+        tx,
+        cat,
+        fromWallet,
+        toWallet,
+        timeLabel,
+        isSecret,
+        isAdjustment,
+      );
+      const iconName = (
+        presentation.icon in Ionicons.glyphMap
+          ? presentation.icon
+          : "receipt-outline"
+      ) as React.ComponentProps<typeof Ionicons>["name"];
 
-    const selectionLeading = isSelectionMode ? (
-      <View style={rowStyles.leadingWrap}>
-        <Animated.View
-          style={{
-            position: "absolute",
-            opacity: anim.interpolate({
-              inputRange: [0, 1],
-              outputRange: [1, 0],
-            }),
-          }}>
-          <IconChip
-            icon={iconName}
-            color={presentation.color}
-            shape={TRANSACTION_CARD_TOKENS.iconShape}
-            size={TRANSACTION_CARD_TOKENS.iconSize}
-          />
-        </Animated.View>
+      selectionLeading = (
+        <View style={rowStyles.leadingWrap}>
+          <Animated.View
+            style={{
+              position: "absolute",
+              opacity: anim.interpolate({
+                inputRange: [0, 1],
+                outputRange: [1, 0],
+              }),
+            }}>
+            <IconChip
+              icon={iconName}
+              color={presentation.color}
+              shape={TRANSACTION_CARD_TOKENS.iconShape}
+              size={TRANSACTION_CARD_TOKENS.iconSize}
+            />
+          </Animated.View>
 
-        <Animated.View
-          style={[
-            rowStyles.selectedCheckBadge,
-            {
-              backgroundColor: accentVibrant,
-              opacity: anim,
-              transform: [
-                {
-                  scale: anim.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [0.65, 1],
-                  }),
-                },
-              ],
-            },
-          ]}
-          pointerEvents={isSelected ? "auto" : "none"}>
-          <Ionicons name="checkmark" size={20} color={onAccentVibrant} />
-        </Animated.View>
-      </View>
-    ) : undefined;
+          <Animated.View
+            style={[
+              rowStyles.selectedCheckBadge,
+              {
+                backgroundColor: accentVibrant,
+                opacity: anim,
+                transform: [
+                  {
+                    scale: anim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0.65, 1],
+                    }),
+                  },
+                ],
+              },
+            ]}
+            pointerEvents={isSelected ? "auto" : "none"}>
+            <Ionicons name="checkmark" size={20} color={onAccentVibrant} />
+          </Animated.View>
+        </View>
+      );
+    }
 
     const selectionOverlay = isSelectionMode ? (
       <Animated.View
@@ -155,13 +164,17 @@ export const TransactionRowItem: React.FC<TransactionRowItemProps> = React.memo(
         overlay={selectionOverlay}
         onPress={handlePress}
         onLongPress={handleLongPress}
-        style={[
-          rowStyles.cardMargin,
-          isSelected && {
-            borderColor: accentVibrant,
-            borderWidth: 1.5,
-          },
-        ]}
+        style={
+          isSelected
+            ? [
+                rowStyles.cardMargin,
+                {
+                  borderColor: accentVibrant,
+                  borderWidth: 1.5,
+                },
+              ]
+            : rowStyles.cardMargin
+        }
       />
     );
   },

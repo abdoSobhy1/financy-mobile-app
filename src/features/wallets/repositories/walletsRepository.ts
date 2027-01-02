@@ -304,6 +304,9 @@ export class WalletRepository {
     if (updates.syncStatus !== undefined) {
       setParts.push("sync_status = ?");
       params.push(updates.syncStatus);
+    } else if (options?.skipSync) {
+      setParts.push("sync_status = ?");
+      params.push("synced");
     }
 
     params.push(id);
@@ -361,7 +364,17 @@ export class WalletRepository {
     }
 
     if (!options?.skipSync) {
-      await offlineFirstSync.logOperation("wallets", id, "delete", { id });
+      if (isSecret) {
+        const deletedSecret = await this.getWalletById(id);
+        await offlineFirstSync.logOperation(
+          "wallets",
+          id,
+          "update",
+          deletedSecret ?? { id, deleted: true, isSecret: true, updatedAt: Date.now() },
+        );
+      } else {
+        await offlineFirstSync.logOperation("wallets", id, "delete", { id });
+      }
     }
   }
 

@@ -27,7 +27,7 @@ interface BudgetListCardProps {
   navigation: BudgetListScreenController["navigation"];
   typography: AppTheme["typography"];
 }
-export function BudgetListCard({ budgets, progressLoaded, colors, budgetProgressMap, categoriesMap, navigation, typography, item: id }: BudgetListCardProps & { item: string; }) {
+function BudgetListCardInner({ budgets, progressLoaded, colors, budgetProgressMap, categoriesMap, navigation, typography, item: id }: BudgetListCardProps & { item: string; }) {
   const { glass, glow } = useAppTheme();
   const budget = budgets[id];
   const spent = budget ? (budgetProgressMap[id]?.spent || 0) : 0;
@@ -124,3 +124,8 @@ export function BudgetListCard({ budgets, progressLoaded, colors, budgetProgress
   );
 
 }
+
+export const BudgetListCard =
+  typeof React.memo === "function"
+    ? React.memo(BudgetListCardInner)
+    : BudgetListCardInner;

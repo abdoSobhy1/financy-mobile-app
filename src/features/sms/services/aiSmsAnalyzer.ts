@@ -160,6 +160,41 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+function isSecretWalletAccount(w: WalletAccount | undefined | null): boolean {
+  if (!w) return false;
+  return Boolean(w.isSecret) || String(w.type || "").trim().toLowerCase() === "secret";
+}
+
+function isAmountGroundedInSmsBody(amount: number, body: string): boolean {
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 50_000_000) {
+    return false;
+  }
+  const normalizedBody = body
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/٬/g, ",")
+    .replace(/٫/g, ".");
+  const matches = normalizedBody.match(/\d[\d,.]*/g);
+  // If the SMS body contains numeric tokens, the AI-extracted amount must match one of them
+  // (preventing hallucinated amounts). If the body has no digits (e.g. Arabic number words),
+  // accept the bounded positive AI amount.
+  if (!matches || matches.length === 0) return true;
+  for (const token of matches) {
+    // Try both standard thousands+dot (1,250.50) and European/Arabic comma decimal (468,30)
+    const variants: number[] = [];
+    const standard = Number(token.replace(/,/g, ""));
+    if (Number.isFinite(standard) && standard > 0) variants.push(standard);
+    if (/^\d+,\d{1,2}$/.test(token)) {
+      const commaDec = Number(token.replace(",", "."));
+      if (Number.isFinite(commaDec) && commaDec > 0) variants.push(commaDec);
+    }
+    if (variants.some((v) => Math.abs(v - amount) <= 0.015)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Pure normalizer turning parsed AI JSON + user catalogs into a validated ParsedTransaction.
  * Exported for deterministic unit testing.
@@ -190,12 +225,14 @@ export function normalizeAiSmsOutput(
   }
 
   const amount = parseNumericAmount(extracted.amount);
-  if (!amount) {
+  if (!amount || !isAmountGroundedInSmsBody(amount, input.body)) {
     return {
       transaction: null,
       analyzedByAI: true,
       isAtm: extracted.kind === "atm_withdrawal",
-      rejectedReason: "No valid transaction amount found",
+      rejectedReason: !amount
+        ? "No valid transaction amount found"
+        : "AI-extracted amount did not match any figure in the SMS body",
     };
   }
 
@@ -213,7 +250,9 @@ export function normalizeAiSmsOutput(
   }
 
   const validWalletIds = new Set(
-    input.wallets.filter((w) => w && !w.deleted && !w.archived && !w.isSecret).map((w) => w.id),
+    input.wallets
+      .filter((w) => w && !w.deleted && !w.archived && !isSecretWalletAccount(w))
+      .map((w) => w.id),
   );
   const walletHints = resolveSmsWallets(input.sender, input.body, input.wallets);
 
@@ -234,7 +273,7 @@ export function normalizeAiSmsOutput(
     destinationWalletId = destinationWalletId || walletHints.cashWalletId || "default_cash";
     if (sourceWalletId && sourceWalletId === destinationWalletId) {
       const altSource = input.wallets.find(
-        (w) => !w.deleted && !w.archived && !w.isSecret && w.id !== destinationWalletId,
+        (w) => !w.deleted && !w.archived && !isSecretWalletAccount(w) && w.id !== destinationWalletId,
       );
       sourceWalletId = altSource?.id;
     }
@@ -418,7 +457,7 @@ export function buildRedactedSmsAiPrompt(input: {
   categories: { id: string; name: string; type?: string }[];
 }): string {
   const visibleWallets = input.wallets
-    .filter((w) => w && !w.deleted && !w.archived && !w.isSecret)
+    .filter((w) => w && !w.deleted && !w.archived && !isSecretWalletAccount(w))
     .slice(0, 12)
     .map((w) => ({ id: w.id, name: w.name, type: w.type }));
 

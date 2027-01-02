@@ -476,12 +476,17 @@ export class SyncService {
             generation,
           };
           let maxRemoteTime = 0;
+          let hadError = false;
           for (const change of changes) {
             if (generation !== this.syncGeneration) return;
-            await this.handleDocumentChangeWithErrorHandling(collectionName, change, guard);
-            const updatedAt = Number((change.doc.data() as any)?.updatedAt || 0);
-            if (Number.isFinite(updatedAt)) {
-              maxRemoteTime = Math.max(maxRemoteTime, updatedAt);
+            const ok = await this.handleDocumentChangeWithErrorHandling(collectionName, change, guard);
+            if (!ok) {
+              hadError = true;
+            } else {
+              const updatedAt = Number((change.doc.data() as any)?.updatedAt || 0);
+              if (Number.isFinite(updatedAt)) {
+                maxRemoteTime = Math.max(maxRemoteTime, updatedAt);
+              }
             }
           }
 
@@ -491,10 +496,9 @@ export class SyncService {
           } catch {
             return;
           }
-          await this.updateLastSyncTimestamp(
-            collectionName,
-            maxRemoteTime > 0 ? maxRemoteTime : undefined,
-          );
+          if (!hadError && maxRemoteTime > 0) {
+            await this.updateLastSyncTimestamp(collectionName, maxRemoteTime);
+          }
         });
       },
       (error) => {
@@ -552,14 +556,13 @@ export class SyncService {
       }
 
       if (snapshot.docs.length > 0) {
+        let maxRemoteTime = 0;
+        let hadError = false;
 
         // Process each changed document
         for (const docSnapshot of snapshot.docs) {
           if (generation !== this.syncGeneration) return;
           await this.assertSyncGuard(effectiveGuard);
-          const docData = docSnapshot.data() as FirestoreDocument<any>;
-          const docId = docSnapshot.id;
-
 
           // Create a mock change object for existing processing logic
           const mockChange = {
@@ -569,16 +572,27 @@ export class SyncService {
             newIndex: -1,
           } as DocumentChange<DocumentData>;
 
-          await this.handleDocumentChangeWithErrorHandling(
+          const ok = await this.handleDocumentChangeWithErrorHandling(
             collectionName,
             mockChange,
             effectiveGuard,
           );
+          if (!ok) {
+            hadError = true;
+          } else {
+            const updatedAt = Number((docSnapshot.data() as any)?.updatedAt || 0);
+            if (Number.isFinite(updatedAt)) {
+              maxRemoteTime = Math.max(maxRemoteTime, updatedAt);
+            }
+          }
         }
 
-        // Update last sync timestamp for this collection only
+        // Update last sync timestamp only if every document succeeded, advancing
+        // to maxRemoteTime instead of Date.now() so failed/out-of-order docs retry.
         await this.assertSyncGuard(effectiveGuard);
-        await this.updateLastSyncTimestamp(collectionName);
+        if (!hadError && maxRemoteTime > 0) {
+          await this.updateLastSyncTimestamp(collectionName, maxRemoteTime);
+        }
       } else {
       }
     } catch (error) {
@@ -658,14 +672,16 @@ export class SyncService {
     }
   }
 
-  // Handle document changes with error handling for dates
+  // Handle document changes with error handling for dates; returns false on
+  // non-cancel errors so callers do not advance delta markers past failed docs.
   private async handleDocumentChangeWithErrorHandling(
     collectionName: CollectionName,
     change: DocumentChange<DocumentData>,
     guard?: SyncGuardContext,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       await this.handleDocumentChange(collectionName, change, guard);
+      return true;
     } catch (error) {
       if (/Delta sync (cancelled|blocked)/.test(String((error as any)?.message || ""))) {
         throw error;
@@ -699,7 +715,8 @@ export class SyncService {
         );
       }
 
-      // Don't throw the error - just log it to prevent sync from stopping
+      // Don't throw the error - return false so marker does not skip this doc
+      return false;
     }
   }
 
@@ -1381,21 +1398,45 @@ export class SyncService {
           });
           break;
 
-        case "debt_payments":
-
-          // Use validation to clean debt payment data and ensure required fields
+        case "debt_payments": {
+          // Insert remote debt_payment row directly WITHOUT calling makePayment():
+          // makePayment() generates a brand-new random-ID transaction and double-subtracts
+          // debt balance, duplicating the already-synced transaction from the originating device.
           const { cleanDebtPaymentData } = require("../../shared/utils/validation");
           const safeDebtPayment = cleanDebtPaymentData(dataWithId);
-          safeDebtPayment.syncStatus = "synced"; // Mark as synced since it's coming from Firebase
-
-          // Debt payments: call DebtRepository.makePayment with skipSync to avoid re-logging
-          await new (
-            require("../../features/debts/repositories/debtsRepository")
-          ).DebtRepository().makePayment(safeDebtPayment as any, {
-            skipSync: true,
-            useProvidedId: dataWithId.id,
-          });
+          const db = this.dbManager.getDatabase();
+          const paymentSyncUpdatedAt =
+            this.safeParseTimestamp(safeDebtPayment.updatedAt || doc.updatedAt) || Date.now();
+          const paymentDate =
+            safeDebtPayment.paymentDate || safeDebtPayment.date || new Date().toISOString();
+          await db.runAsync(
+            `INSERT OR REPLACE INTO debt_payments (
+               id, debt_id, amount, date, payment_date, principal, interest, note,
+               created_at, updated_at, sync_updated_at, deleted, sync_status
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'synced')`,
+            [
+              dataWithId.id,
+              safeDebtPayment.debtId,
+              safeDebtPayment.amount,
+              safeDebtPayment.date || paymentDate,
+              paymentDate,
+              safeDebtPayment.principal || 0,
+              safeDebtPayment.interest || 0,
+              safeDebtPayment.note || null,
+              safeDebtPayment.createdAt || new Date().toISOString(),
+              safeDebtPayment.updatedAt || new Date().toISOString(),
+              paymentSyncUpdatedAt,
+            ],
+          );
+          if (safeDebtPayment.debtId) {
+            await new (
+              require("../../features/debts/repositories/debtsRepository")
+            ).DebtRepository()
+              .reconcileDebtBalances(safeDebtPayment.debtId, { skipSync: true })
+              .catch(() => {});
+          }
           break;
+        }
 
         case "settings":
 
@@ -1681,11 +1722,19 @@ export class SyncService {
   ): Promise<void> {
     await this.assertSyncGuard(guard);
     try {
+      const tableName = this.getTableName(collectionName);
+      let cloudPayload = localDoc;
+      try {
+        const { offlineFirstSync } = require("./OfflineFirstSync");
+        if (tableName && typeof offlineFirstSync.convertLocalToCloudFormat === "function") {
+          cloudPayload = offlineFirstSync.convertLocalToCloudFormat(tableName, localDoc);
+        }
+      } catch {}
       await this.performSyncOperation(
         collectionName,
         "update",
         localDoc.id,
-        localDoc,
+        cloudPayload,
         guard?.userId,
       );
     } catch (error) {

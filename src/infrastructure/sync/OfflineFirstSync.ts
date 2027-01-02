@@ -17,7 +17,7 @@ import {
 import { applyRestoreBatches, RestoreWrite, RestoreWriter } from "./restoreBatches";
 import { SmsSettingsRepository, validateSmsPreferences } from "../../features/sms/services/smsSettingsRepository";
 import { cleanDebtData } from "../../shared/utils/validation";
-import { debounce } from "./syncGuards";
+import { debounce, SerialQueue } from "./syncGuards";
 
 export type SyncDispatchListener = (
   tableName: string,
@@ -64,6 +64,7 @@ class OfflineFirstSync {
   private lastAutomaticFullSync: { key: string; at: number; failures: number } | null = null;
   private pendingSyncedDispatch = new Map<string, Set<string>>();
   private syncedDispatchTimer: ReturnType<typeof setTimeout> | null = null;
+  private logOpQueue = new SerialQueue();
   private periodicSyncInterval: ReturnType<typeof setInterval> | null = null;
   private isInitialized = false;
   // Incremented on sign-out / account transition to cancel any in-flight restore or upload
@@ -435,40 +436,37 @@ class OfflineFirstSync {
         owner_uid: ownerUid,
       };
 
-      // Outbox insert + pending flag commit together: previously a failure
-      // between them left a 'synced' row whose queued upload was then
-      // skipped as already-synced, or a pending row with no outbox entry.
-      await database.execAsync("BEGIN IMMEDIATE;");
-      try {
-        await database.runAsync(
-          `INSERT INTO sync_log (table_name, record_id, operation, payload, created_at, is_processed, retry_count, owner_uid)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            logEntry.table_name,
-            logEntry.record_id,
-            logEntry.operation,
-            logEntry.payload,
-            logEntry.created_at,
-            logEntry.is_processed,
-            logEntry.retry_count,
-            logEntry.owner_uid,
-          ],
-        );
-        // Rows inserted by repositories inherit the column default, which is 'synced' on
-        // transactions/categories/budgets (added via ALTER TABLE). processSingleOperation skips
-        // rows that are already 'synced', so a brand-new record would be marked processed
-        // without ever being uploaded. Every logged write must therefore start as 'pending'.
-        if (operation !== "delete" && this.TABLE_TO_COLLECTION[tableName]) {
+      // Outbox insert + pending flag commit together, serialized through
+      // logOpQueue so concurrent local writes cannot collide on BEGIN IMMEDIATE.
+      await this.logOpQueue.enqueue(async () => {
+        await database.execAsync("BEGIN IMMEDIATE;");
+        try {
           await database.runAsync(
-            `UPDATE ${tableName} SET sync_status = 'pending' WHERE id = ?`,
-            [recordId],
+            `INSERT INTO sync_log (table_name, record_id, operation, payload, created_at, is_processed, retry_count, owner_uid)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              logEntry.table_name,
+              logEntry.record_id,
+              logEntry.operation,
+              logEntry.payload,
+              logEntry.created_at,
+              logEntry.is_processed,
+              logEntry.retry_count,
+              logEntry.owner_uid,
+            ],
           );
+          if (operation !== "delete" && this.TABLE_TO_COLLECTION[tableName]) {
+            await database.runAsync(
+              `UPDATE ${tableName} SET sync_status = 'pending' WHERE id = ?`,
+              [recordId],
+            );
+          }
+          await database.execAsync("COMMIT;");
+        } catch (txError) {
+          await database.execAsync("ROLLBACK;").catch(() => {});
+          throw txError;
         }
-        await database.execAsync("COMMIT;");
-      } catch (txError) {
-        await database.execAsync("ROLLBACK;").catch(() => {});
-        throw txError;
-      }
+      });
 
       // Try to sync immediately if online (but don't block the operation)
       this.attemptSync();
@@ -664,8 +662,9 @@ class OfflineFirstSync {
         expectedUserId,
       );
 
-      // Update the entity row's sync_status to 'synced' in SQLite
-      await this.markRecordSynced(logEntry.table_name, logEntry.record_id);
+      // Update the entity row's sync_status to 'synced' in SQLite ONLY if no
+      // newer edit was queued while this network upload was in flight.
+      await this.markRecordSynced(logEntry.table_name, logEntry.record_id, logEntry.log_id);
 
       // Mark as processed
       await this.markOperationAsProcessed(logEntry.log_id!);
@@ -695,6 +694,7 @@ class OfflineFirstSync {
   private async markRecordSynced(
     tableName: string,
     recordId: string,
+    completedLogId?: number,
   ): Promise<void> {
     // Whitelist check — only interpolate known table names
     if (!this.TABLE_TO_COLLECTION[tableName]) {
@@ -705,6 +705,20 @@ class OfflineFirstSync {
     }
     try {
       const database = this.db.getDatabase();
+      if (completedLogId !== undefined) {
+        // Prevent lost-update race: if the user edited this record while the
+        // upload was in flight, a newer unprocessed sync_log entry exists;
+        // keep sync_status = 'pending' so that edit is NOT skipped.
+        const newerEdit = await database.getFirstAsync<{ log_id: number }>(
+          `SELECT log_id FROM sync_log
+           WHERE table_name = ? AND record_id = ? AND is_processed = 0 AND log_id > ?
+           LIMIT 1`,
+          [tableName, recordId, completedLogId],
+        );
+        if (newerEdit) {
+          return;
+        }
+      }
       await database.runAsync(
         `UPDATE ${tableName} SET sync_status = 'synced' WHERE id = ?`,
         [recordId],
@@ -1152,6 +1166,7 @@ class OfflineFirstSync {
       return await this.fullSyncPromise;
     }
 
+    let cooldownShortCircuited = false;
     this.fullSyncPromise = (async () => {
       try {
         if (authService.isAuthTransitionInProgress?.()) {
@@ -1211,6 +1226,7 @@ class OfflineFirstSync {
           const last = this.lastAutomaticFullSync;
           const backoff = Math.min(30_000 * Math.pow(2, last?.failures ?? 0), 600_000);
           if (last && last.key === fullSyncKey && Date.now() - last.at < backoff) {
+            cooldownShortCircuited = true;
             return {
               push: { totalUploaded: 0, totalSkipped: 0, errors: [] },
               pull: { itemsCreated: 0, itemsUpdated: 0, errors: [] },
@@ -1280,7 +1296,7 @@ class OfflineFirstSync {
           }
         }
 
-        await this.assertActiveSyncOwner(userId, capturedAuthGen);
+        await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
 
         // Sync progress is metadata, not an edit to the user's preferences.
         // Re-arm real-time listeners cleanly after every full sync.
@@ -1315,7 +1331,9 @@ class OfflineFirstSync {
 
     try {
       const result = await this.fullSyncPromise;
-      if (this.lastAutomaticFullSync) this.lastAutomaticFullSync.failures = 0;
+      if (this.lastAutomaticFullSync && !cooldownShortCircuited) {
+        this.lastAutomaticFullSync.failures = 0;
+      }
       return result;
     } catch (e) {
       if (this.lastAutomaticFullSync) this.lastAutomaticFullSync.failures += 1;
@@ -1449,9 +1467,9 @@ class OfflineFirstSync {
     await this.assertActiveSyncOwner(ownerCtx.userId, ownerCtx.authGen, epoch);
     try {
       const { DebtRepository } = require("../../features/debts/repositories/debtsRepository");
-      await new DebtRepository().reconcileDebtBalances();
-    } catch (reconcileErr) {
-      console.warn("Could not reconcile debt balances after cloud restore:", reconcileErr);
+      await new DebtRepository().reconcileDebtBalances(undefined, { skipSync: true });
+    } catch (recalcErr) {
+      console.warn("Could not reconcile debt balances after cloud restore:", recalcErr);
     }
 
     return result;
@@ -1633,7 +1651,29 @@ class OfflineFirstSync {
             docData?.deleted === 1;
 
           // Special handling for deleted cloud documents: hard-delete from local DB and remove from Firebase
+          // EXCEPT deleted secret wallets, which MUST stay as soft-deleted local & cloud tombstones
+          // so their historical transactions never leak as public on clean installs / other devices.
           if (isDeleted) {
+            const isDeletedSecretWallet =
+              tableName === "wallets" &&
+              Boolean(
+                cloudDoc.isSecret ||
+                  cloudDoc.is_secret ||
+                  docData?.isSecret ||
+                  docData?.is_secret ||
+                  String(docData?.type || cloudDoc.type || "").toLowerCase() === "secret",
+              );
+            if (isDeletedSecretWallet) {
+              localWrites.push((writer) =>
+                this.insertCloudDocumentToLocal(
+                  tableName,
+                  { ...cloudDoc, deleted: true, isSecret: true },
+                  writer,
+                ),
+              );
+              result.updated++;
+              continue;
+            }
             const localDoc = localById.get(cloudDoc.id);
             if (localDoc) {
               localWrites.push(async (writer) => {
@@ -2106,8 +2146,8 @@ class OfflineFirstSync {
       // If a since timestamp is provided, filter to only items updated after that time
       if (since && since > 0) {
         localDocuments = localDocuments.filter((d: any) => {
-          const updatedAt = d.sync_updated_at || d.updated_at || 0;
-          return (updatedAt || 0) > since;
+          const updatedAt = this.parseTimestampMs(d.sync_updated_at || d.updated_at || 0);
+          return updatedAt > since;
         });
       }
 
@@ -2128,11 +2168,41 @@ class OfflineFirstSync {
         // at collection entry).
         this.assertActiveSyncOwnerFast(expectedUserId, capturedAuthGen, capturedEpoch);
         try {
-          // Handle locally deleted items: remove from cloud if still present
+          // Handle locally deleted items: preserve soft-deleted secret wallets
+          // as cloud tombstones (so clean installs keep hiding their historical
+          // transactions); hard-delete all other items from cloud.
           if (
             (localDoc as any).deleted === 1 ||
             (localDoc as any).deleted === true
           ) {
+            const isSecretWalletRow =
+              tableName === "wallets" &&
+              Boolean(
+                (localDoc as any).is_secret === 1 ||
+                  (localDoc as any).isSecret === true ||
+                  String((localDoc as any).type || "").toLowerCase() === "secret",
+              );
+            if (isSecretWalletRow) {
+              if ((localDoc as any).sync_status !== "synced" || !cloudById.has((localDoc as any).id)) {
+                const tombstoneDoc = {
+                  ...this.convertLocalToCloudFormat(tableName, localDoc),
+                  deleted: true,
+                  isSecret: true,
+                };
+                await syncService.syncLocalChanges(
+                  collectionName,
+                  "update",
+                  (localDoc as any).id,
+                  tombstoneDoc,
+                  expectedUserId,
+                );
+                await this.markRecordSynced(tableName, (localDoc as any).id);
+                result.uploaded++;
+              } else {
+                result.skipped++;
+              }
+              continue;
+            }
             if (cloudById.has((localDoc as any).id)) {
               await syncService.syncLocalChanges(
                 collectionName,
@@ -2369,8 +2439,8 @@ class OfflineFirstSync {
           if (!budRow) validBudgetId = null;
         }
         await database.runAsync(
-          `INSERT OR REPLACE INTO transactions (id, amount, type, category_id, budget_id, account_id, to_account_id, description, date, note, updated_at, sync_updated_at, deleted, sync_status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'synced')`,
+          `INSERT OR REPLACE INTO transactions (id, amount, type, category_id, budget_id, account_id, to_account_id, linked_debt_payment_id, description, date, note, updated_at, sync_updated_at, deleted, sync_status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'synced')`,
           [
             localData.id,
             localData.amount,
@@ -2379,6 +2449,7 @@ class OfflineFirstSync {
             validBudgetId,
             localData.accountId || "default_cash",
             localData.toAccountId || null,
+            localData.linkedDebtPaymentId || localData.linked_debt_payment_id || null,
             localData.description,
             localData.date,
             localData.note,
@@ -2599,7 +2670,7 @@ class OfflineFirstSync {
   /**
    * Convert local database format to cloud format for Firebase storage
    */
-  private convertLocalToCloudFormat(tableName: string, document: any): any {
+  public convertLocalToCloudFormat(tableName: string, document: any): any {
     // Convert database snake_case to Firebase camelCase and clean up fields
     const baseFields = {
       id: document.id,
@@ -2642,6 +2713,8 @@ class OfflineFirstSync {
           budgetId: document.budget_id || document.budgetId || null,
           accountId: document.account_id || document.accountId || "default_cash",
           toAccountId: document.to_account_id || document.toAccountId || null,
+          linkedDebtPaymentId:
+            document.linked_debt_payment_id || document.linkedDebtPaymentId || null,
           type: document.type,
           date: document.date,
           note: document.note || null,
@@ -2660,16 +2733,28 @@ class OfflineFirstSync {
               : document.isDefault || false,
         };
 
-      case "budgets":
+      case "budgets": {
+        const resolvedPeriod =
+          document.period_type || document.periodType || document.period || "monthly";
         return {
           ...baseFields,
           categoryId: document.category_id || document.categoryId || null,
           amount: document.amount,
-          periodType: document.period_type || document.periodType || document.period || "monthly",
+          currentBalance:
+            document.current_balance !== undefined
+              ? document.current_balance
+              : document.currentBalance ?? document.amount,
+          period: resolvedPeriod,
+          periodType: resolvedPeriod,
           periodStart: document.period_start || document.periodStart || null,
           resetDay: document.reset_day || document.resetDay || 1,
+          alertsEnabled:
+            document.alerts_enabled !== undefined
+              ? Boolean(document.alerts_enabled)
+              : document.alertsEnabled ?? true,
           name: document.name || "",
         };
+      }
 
       case "debts": {
         const totalAmount =

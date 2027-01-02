@@ -364,6 +364,23 @@ function useLiveVoiceControllerState() {
     [liveDataset],
   );
 
+  const lastDataVersionSentRef = useRef<number>(dataVersion);
+  useEffect(() => {
+    if (!isActive || !controllerRef.current) {
+      lastDataVersionSentRef.current = dataVersion;
+      return;
+    }
+    if (dataVersion === lastDataVersionSentRef.current) return;
+    lastDataVersionSentRef.current = dataVersion;
+    if (statusRef.current === "connecting" || statusRef.current === "paused") return;
+    const timer = setTimeout(() => {
+      if (isActiveRef.current && statusRef.current !== "paused" && !confirmingProposalRef.current) {
+        void refreshLiveSessionContext("data_changed");
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [isActive, dataVersion, refreshLiveSessionContext]);
+
   const connectSession = useCallback(
     async (params: StartLiveSessionParams, previousTurns: LiveTranscriptTurn[] = []) => {
       const mySeq = ++sessionSeqRef.current;
@@ -455,9 +472,12 @@ function useLiveVoiceControllerState() {
       setTransactions(sessionDataset.transactions);
       setWallets(sessionDataset.wallets);
 
+      const sessionCurrency = sessionDataset.currency || currency;
+      const sessionBillingDay =
+        sessionDataset.billingPeriodStartDay || billingPeriodStartDay;
       const dateRange = getBillingCycleRangeForFilter(
         params.periodFilter,
-        billingPeriodStartDay,
+        sessionBillingDay,
       );
       const snapshot = buildFinancialContext({
         periodLabel: params.periodFilter,
@@ -469,8 +489,8 @@ function useLiveVoiceControllerState() {
         debts: sessionDataset.debts,
         debtPayments: sessionDataset.debtPayments,
         wallets: sessionDataset.wallets,
-        currency,
-        billingPeriodStartDay,
+        currency: sessionCurrency,
+        billingPeriodStartDay: sessionBillingDay,
         includeSecretVaults: params.includeSecretVaults,
       });
 

@@ -10,6 +10,7 @@ import { normalizeMoney, parseMoneyInput, subtractMoney } from "./money";
 
 // Dynamic active currency state (synced with Redux settingsSlice)
 let activeCurrencyCode: string = CURRENCY.DEFAULT;
+let activeCurrencyConfigured = false;
 
 export const CURRENCY_METADATA: Record<
   string,
@@ -26,10 +27,12 @@ export const CURRENCY_METADATA: Record<
 export const setActiveCurrency = (code?: string | null) => {
   if (code && typeof code === "string") {
     activeCurrencyCode = code.toUpperCase();
+    activeCurrencyConfigured = true;
   }
 };
 
 export const getActiveCurrency = (): string => activeCurrencyCode;
+export const isActiveCurrencyConfigured = (): boolean => activeCurrencyConfigured;
 
 export const getCurrencySymbol = (code: string = activeCurrencyCode): string => {
   const upper = (code || activeCurrencyCode).toUpperCase();

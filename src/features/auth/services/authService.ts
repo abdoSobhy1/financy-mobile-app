@@ -177,7 +177,11 @@ export class AuthService {
     } catch {}
 
     try {
-      const { clearAllAiChatSessions } = require("../../analysis/services/aiChatService");
+      const {
+        cancelPendingDirectChatPushes,
+        clearAllAiChatSessions,
+      } = require("../../analysis/services/aiChatService");
+      cancelPendingDirectChatPushes?.();
       await clearAllAiChatSessions().catch(() => {});
     } catch {}
 
@@ -295,6 +299,10 @@ export class AuthService {
 
   // Stop polling/queues AND cancel any in-flight restore/upload belonging to the outgoing user
   private async stopBackgroundSync(): Promise<void> {
+    try {
+      const { cancelPendingDirectChatPushes } = require("../../analysis/services/aiChatService");
+      cancelPendingDirectChatPushes?.();
+    } catch {}
     try {
       const { syncService } = require("../../../infrastructure/sync/syncService");
       syncService.resetState();

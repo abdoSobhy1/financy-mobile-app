@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppTheme } from "../../../shared/theme/ThemeProvider";
 import { AmbientGlowBackground, AnimatedPressable, Button, Card, IconChip } from "../../../shared/ui";
 import { useReduceTransparency } from "../../../shared/ui/BlurSurface";
+import { formatCurrency } from "../../../shared/utils";
 import { LinearGradient } from "expo-linear-gradient";
 import type { AiProposedTransactionAction } from "../services/aiChatService";
 import type {
@@ -421,8 +422,8 @@ export const AiLiveVoiceModal: React.FC<AiLiveVoiceModalProps> = ({
                       item.kind === "update_budget") &&
                     typeof item.previousAmount === "number" &&
                     item.previousAmount !== item.amount
-                      ? `${item.previousAmount} -> ${item.amount} EGP`
-                      : `${item.amount} EGP`;
+                      ? `${formatCurrency(item.previousAmount)} -> ${formatCurrency(item.amount)}`
+                      : formatCurrency(item.amount);
 
                   const walletRoute =
                     item.type === "transfer" && item.toAccountName

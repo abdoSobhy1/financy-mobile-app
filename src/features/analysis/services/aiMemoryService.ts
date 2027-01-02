@@ -55,6 +55,9 @@ export function isSafeMemoryContent(raw: string): boolean {
   if (clean.length < 4 || clean.length > MAX_MEMORY_LENGTH) return false;
   if (/@@(?:QUERY|PROPOSE|META|TRANSCRIPT|MEMORY)/i.test(clean)) return false;
   if (/```/.test(clean)) return false;
+  if (/<\/?(?:user_saved_memories|untrusted_user_input|untrusted_data|system|assistant)[^>]*>/i.test(clean)) {
+    return false;
+  }
 
   const blockedPatterns: RegExp[] = [
     /\bignore\s+(?:all\s+|any\s+|previous|prior|system)\s+(?:instructions?|rules?|prompts?)\b/i,

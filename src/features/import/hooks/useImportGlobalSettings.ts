@@ -3,7 +3,18 @@ import { useState, useEffect } from "react";
 
 import { useSelector } from "react-redux";
 
+import { createSelector } from "@reduxjs/toolkit";
 import { RootState } from "../../../app/store";
+
+const EMPTY_ITEMS: Record<string, never> = {};
+const selectImportBudgets = createSelector(
+  [(state: RootState) => (state as any).budgets?.items ?? EMPTY_ITEMS],
+  (items) => Object.values(items) as any[],
+);
+const selectImportCategories = createSelector(
+  [(state: RootState) => (state as any).categories?.items ?? EMPTY_ITEMS],
+  (items) => Object.values(items) as any[],
+);
 import { ImportSettings, ImportMapping } from "../types/import";
 import { walletService } from "../../wallets/services/walletService";
 import { WalletAccount } from "../../../shared/types";
@@ -26,8 +37,8 @@ export function useImportGlobalSettings({ settings, mapping, onComplete, onBack 
   const [wallets, setWallets] = useState<WalletAccount[]>([]);
 
   // Get budgets and categories from Redux
-  const budgets = useSelector((state: RootState) => Object.values((state as any).budgets?.items ?? {}) as any[]);
-  const categories = useSelector((state: RootState) => Object.values((state as any).categories?.items ?? {}) as any[]);
+  const budgets = useSelector(selectImportBudgets);
+  const categories = useSelector(selectImportCategories);
 
   useEffect(() => {
     walletService.getWallets().then((loaded) => {

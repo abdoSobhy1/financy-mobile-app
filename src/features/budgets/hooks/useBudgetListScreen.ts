@@ -49,7 +49,9 @@ export function useBudgetListScreen() {
         await dispatch(fetchBudgets({ force }));
         await dispatch(fetchCategories({ force }));
 
-        setProgressLoaded(false);
+        // Only show skeletons on the initial load; keep existing progress visible
+        // during background refreshes to avoid flashing & layout thrash.
+        setProgressLoaded((prev) => prev);
         let start: Date;
         let end: Date;
 

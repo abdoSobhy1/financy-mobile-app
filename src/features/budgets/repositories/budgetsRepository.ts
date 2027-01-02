@@ -20,14 +20,15 @@ export class BudgetRepository {
 
     const database = this.db.getDatabase();
     const id = options?.useProvidedId || generateId();
-    const now = new Date().toISOString();
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
     const tableData = toBudgetTable(cleanedBudget);
 
     await database.runAsync(
       `
       INSERT INTO budgets (
-        id, name, amount, current_balance, period_type, alerts_enabled, reset_day, category_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        id, name, amount, current_balance, period_type, alerts_enabled, reset_day, category_id, created_at, updated_at, sync_updated_at, sync_status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       [
         id,
@@ -40,6 +41,8 @@ export class BudgetRepository {
         tableData.category_id || null,
         now,
         now,
+        nowMs,
+        options?.skipSync ? "synced" : "pending",
       ]
     );
 
@@ -110,9 +113,10 @@ export class BudgetRepository {
       params.push(updates.categoryId);
     }
 
-    if (updates.period !== undefined) {
+    const resolvedPeriod = updates.period ?? (updates as any).periodType;
+    if (resolvedPeriod !== undefined) {
       setParts.push("period_type = ?");
-      params.push(updates.period);
+      params.push(resolvedPeriod);
     }
 
     if (updates.alertsEnabled !== undefined) {

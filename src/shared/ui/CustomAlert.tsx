@@ -7,7 +7,7 @@
  *  3. useCustomAlert()       – hook for local per-screen alert state (legacy)
  */
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -437,30 +437,45 @@ export const useCustomAlert = () => {
     title: "",
     buttons: [],
   });
+  const configRef = useRef(alertConfig);
+  configRef.current = alertConfig;
 
-  const showAlert = (
+  const showAlert = useCallback((
     title: string,
     message?: string,
     buttons: CustomAlertButton[] = [{ text: "OK" }],
   ) => {
-    if (alertConfig.visible) {
+    if (configRef.current.visible) {
       setAlertConfig((prev) => ({ ...prev, visible: false }));
       setTimeout(() => setAlertConfig({ visible: true, title, message, buttons }), 100);
     } else {
       setAlertConfig({ visible: true, title, message, buttons });
     }
-  };
+  }, []);
 
-  const hideAlert = () => setAlertConfig((prev) => ({ ...prev, visible: false }));
+  const hideAlert = useCallback(
+    () => setAlertConfig((prev) => ({ ...prev, visible: false })),
+    [],
+  );
 
-  const AlertComponent = () => (
-    <CustomAlert
-      visible={alertConfig.visible}
-      title={alertConfig.title}
-      message={alertConfig.message}
-      buttons={alertConfig.buttons}
-      onRequestClose={hideAlert}
-    />
+  // Keep AlertComponent identity stable across renders so callers rendering
+  // `<AlertComponent />` do not unmount & remount the native Modal on every
+  // keystroke or unrelated state update.
+  const AlertComponent = useMemo(
+    () =>
+      function BoundCustomAlert() {
+        const cfg = configRef.current;
+        return (
+          <CustomAlert
+            visible={cfg.visible}
+            title={cfg.title}
+            message={cfg.message}
+            buttons={cfg.buttons}
+            onRequestClose={hideAlert}
+          />
+        );
+      },
+    [hideAlert],
   );
 
   return { showAlert, hideAlert, AlertComponent };

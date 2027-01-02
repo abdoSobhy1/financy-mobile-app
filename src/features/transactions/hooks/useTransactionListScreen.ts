@@ -81,18 +81,18 @@ export function useTransactionListScreen() {
   const navigation = useNavigation<NavigationProp>();
   const { handleTransactionPress } = useTransactionActions();
 
-  const {
-    items: transactionsMap,
-    ids: transactionIds,
-    loading,
-    loadingMore,
-    hasMore,
-    nextCursor,
-    filteredNetTotal,
-    dataVersion,
-  } = useSelector((state: RootState) => state.transactions);
-  const { items: categories } = useSelector((state: RootState) => state.categories);
-  const { data: settingsData } = useSelector((state: RootState) => state.settings);
+  // Granular selectors avoid re-rendering TransactionListScreen when unrelated
+  // dashboardSnapshot/dashboardLoading fields update in state.transactions.
+  const transactionsMap = useSelector((state: RootState) => state.transactions.items);
+  const transactionIds = useSelector((state: RootState) => state.transactions.ids);
+  const loading = useSelector((state: RootState) => state.transactions.loading);
+  const loadingMore = useSelector((state: RootState) => state.transactions.loadingMore);
+  const hasMore = useSelector((state: RootState) => state.transactions.hasMore);
+  const nextCursor = useSelector((state: RootState) => state.transactions.nextCursor);
+  const filteredNetTotal = useSelector((state: RootState) => state.transactions.filteredNetTotal);
+  const dataVersion = useSelector((state: RootState) => state.transactions.dataVersion);
+  const categories = useSelector((state: RootState) => state.categories.items);
+  const settingsData = useSelector((state: RootState) => state.settings.data);
   const { showSuccess, showError, showInfo } = useToast();
 
   const [refreshing, setRefreshing] = useState(false);
@@ -252,8 +252,11 @@ export function useTransactionListScreen() {
   const activeQueryRef = useRef(activeQuery);
   activeQueryRef.current = activeQuery;
 
+  const lastInitialFetchAtRef = useRef(0);
+
   // Initial & filter-change SQL page fetch
   useEffect(() => {
+    lastInitialFetchAtRef.current = Date.now();
     dispatch(fetchTransactionsPage({ ...activeQuery, append: false, force: true }));
   }, [dispatch, activeQuery, dataVersion]);
 
@@ -264,9 +267,10 @@ export function useTransactionListScreen() {
     loadWallets();
   }, [dispatch, loadWallets]);
 
-  // Tab focus uses staleness guard — no redundant reload if nothing changed
+  // Tab focus uses staleness guard — skip immediate duplicate after mount fetch
   useFocusEffect(
     useCallback(() => {
+      if (Date.now() - lastInitialFetchAtRef.current < 400) return;
       dispatch(fetchTransactionsPage({ ...activeQueryRef.current, append: false }));
       dispatch(fetchBudgets());
       dispatch(fetchSettings());

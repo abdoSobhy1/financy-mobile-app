@@ -804,8 +804,15 @@ export function parseReceiptText(
   let categoryId: string | undefined;
   let type: TransactionType = "expense";
 
-  // Check refund / return
-  if (/مرتجع|استرداد|refund|credit\s*note|return/i.test(normalized)) {
+  // Check refund / return (strip store return-policy footer boilerplate first so
+  // purchase receipts saying "No refund" / "Returns accepted within 14 days" / "مرتجع خلال 14 يوم"
+  // are never misclassified as income).
+  const withoutPolicyFooter = normalized
+    .replace(
+      /(?:no\s+(?:refund|return|exchange)s?|non[\s-]*refundable|(?:returns?|refunds?|exchanges?)\s+(?:accepted|allowed|policy|within)\b[^\n]*|return\s+policy[^\n]*|(?:سياسة\s*)?(?:ال)?(?:استرجاع|استبدال|مرتجع)\s*(?:خلال|في\s*خلال|بعد)[^\n]*|لا\s*(?:يرد|يستبدل|يوجد\s*(?:مرتجع|استرجاع))[^\n]*)/gi,
+      " ",
+    );
+  if (/(?:^|\s)(?:فاتورة\s*مرتجع|إشعار\s*دائن|اشعار\s*دائن|مرتجع\s*مبيعات|تم\s*الاسترداد|استرداد\s*مبلغ|credit\s*note|refund\s*(?:receipt|issued|amount|total)|sales\s*return)(?:\s|$)/i.test(withoutPolicyFooter)) {
     type = "income";
   }
 
@@ -1256,7 +1263,10 @@ export async function scanReceiptFile(
           await markQuotaConsumed();
           return {
             ...visionResult,
-            date: new Date(),
+            date:
+              visionResult.date instanceof Date && !Number.isNaN(visionResult.date.getTime())
+                ? visionResult.date
+                : new Date(),
             parsedByAI: true,
           };
         }
@@ -1282,7 +1292,10 @@ export async function scanReceiptFile(
           await markQuotaConsumed();
           return {
             ...aiReceipt,
-            date: new Date(),
+            date:
+              aiReceipt.date instanceof Date && !Number.isNaN(aiReceipt.date.getTime())
+                ? aiReceipt.date
+                : new Date(),
             parsedByAI: true,
           };
         }
@@ -1296,7 +1309,10 @@ export async function scanReceiptFile(
   const result = parseReceiptText(rawText, categories, asset.name);
   return {
     ...result,
-    date: new Date(),
+    date:
+      result.date instanceof Date && !Number.isNaN(result.date.getTime())
+        ? result.date
+        : new Date(),
     parsedByAI: false,
   };
 }

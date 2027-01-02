@@ -863,12 +863,57 @@ function buildOcrResultFromExtracted(
   const itemsSum =
     items.length > 0 ? sumMoney(items, (it) => it.price) : undefined;
 
-  let grandTotal = extracted.total || fallbackGrandTotal || undefined;
+  const parsedExtractedTotal =
+    extracted.total !== undefined && extracted.total !== null
+      ? parseMoneyInput(extracted.total as any)
+      : NaN;
+  const parsedExtractedDiscount =
+    extracted.discount !== undefined && extracted.discount !== null
+      ? parseMoneyInput(extracted.discount as any)
+      : NaN;
+  const normalizedDiscount =
+    Number.isFinite(parsedExtractedDiscount) && parsedExtractedDiscount > 0
+      ? normalizeMoney(parsedExtractedDiscount)
+      : undefined;
+
+  let grandTotal =
+    (Number.isFinite(parsedExtractedTotal) && parsedExtractedTotal > 0
+      ? normalizeMoney(parsedExtractedTotal)
+      : undefined) ||
+    fallbackGrandTotal ||
+    undefined;
   if (!grandTotal && itemsSum) {
     grandTotal = itemsSum;
   }
 
   const now = new Date();
+  let parsedReceiptDate: Date = now;
+  if (typeof extracted.date === "string" && extracted.date.trim()) {
+    const rawDate = extracted.date.trim();
+    const ymd = rawDate.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    let candidate: Date | null = null;
+    if (ymd) {
+      candidate = new Date(
+        Number(ymd[1]),
+        Number(ymd[2]) - 1,
+        Number(ymd[3]),
+        now.getHours(),
+        now.getMinutes(),
+        now.getSeconds(),
+      );
+    } else {
+      const parsed = new Date(rawDate);
+      if (!Number.isNaN(parsed.getTime())) candidate = parsed;
+    }
+    if (
+      candidate &&
+      !Number.isNaN(candidate.getTime()) &&
+      candidate.getFullYear() >= 2015 &&
+      candidate.getFullYear() <= now.getFullYear() + 1
+    ) {
+      parsedReceiptDate = candidate;
+    }
+  }
 
   const debugReport: OcrDebugReport = {
     totalLines: items.length,
@@ -876,9 +921,9 @@ function buildOcrResultFromExtracted(
     unrecognizedLinesCount: 0,
     detectedGrandTotal: grandTotal,
     computedItemsSum: itemsSum,
-    discount: extracted.discount || undefined,
+    discount: normalizedDiscount,
     merchant: extracted.merchant || undefined,
-    date: now,
+    date: parsedReceiptDate,
     type: extracted.type || "expense",
     items,
     unrecognizedLines: [],
@@ -894,11 +939,11 @@ function buildOcrResultFromExtracted(
   return {
     amount: grandTotal,
     description: extracted.merchant || undefined,
-    date: now,
+    date: parsedReceiptDate,
     type: extracted.type || "expense",
     items,
     itemsSum,
-    discount: extracted.discount || undefined,
+    discount: normalizedDiscount,
     isMultiEntry: items.length > 1,
     parsedByAI: true,
     rawText: rawTextSource,
@@ -1778,6 +1823,7 @@ export async function streamConversationAIResponse(
   turns: AIChatTurn[],
   options: {
     onChunk: (delta: string) => void;
+    onResetStream?: () => void;
     audioInput?: PreparedAudio;
     imageInput?: PreparedImage;
     imagesInput?: PreparedImage[];
@@ -1880,11 +1926,15 @@ export async function streamConversationAIResponse(
     let lastError: Error | null = null;
     if (apiKey) {
       for (const model of candidateModels) {
+        let attemptEmittedChunks = false;
         const result = await streamDirectGeminiConversation(
           apiKey,
           model,
           geminiContents,
-          options.onChunk,
+          (delta) => {
+            attemptEmittedChunks = true;
+            options.onChunk(delta);
+          },
         );
         if (result.text) {
           await recordModelSuccess(model);
@@ -1893,6 +1943,9 @@ export async function streamConversationAIResponse(
             isFallback: model !== preferredModel,
           });
           return result.text;
+        }
+        if (attemptEmittedChunks) {
+          options.onResetStream?.();
         }
         if (result.rateLimited) {
           await markModelRateLimited(model, result.errorMessage);

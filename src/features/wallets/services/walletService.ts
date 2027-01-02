@@ -285,7 +285,9 @@ export const walletService = {
           notifyAiCloudSyncError,
         } = require("../../analysis/services/aiCloudSyncService");
         invalidateSecretContextCache?.();
-        void syncAiStateWithCloud()
+        // forceFresh waits for any in-flight pre-secret AI sync and runs a
+        // fresh redaction cleanup pass so old cloud copies can never be skipped.
+        void syncAiStateWithCloud({ forceFresh: true })
           .then(async (res: any) => {
             if (!res || (Array.isArray(res.errors) && res.errors.length > 0)) {
               await queueSecretCloudCleanup(id);

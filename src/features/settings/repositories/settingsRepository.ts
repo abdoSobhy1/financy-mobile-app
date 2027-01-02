@@ -84,7 +84,7 @@ export class SettingsRepository {
       SET billing_period_start_day = ?, updated_at = ?, sync_updated_at = ?, sync_status = ?
       WHERE id = ?
     `,
-      [day, new Date().toISOString(), Date.now(), "pending", "default"]
+      [day, new Date().toISOString(), Date.now(), options?.skipSync ? "synced" : "pending", "default"]
     );
 
     // Log sync operation for Firebase sync
@@ -110,7 +110,7 @@ export class SettingsRepository {
       SET currency = ?, updated_at = ?, sync_updated_at = ?, sync_status = ?
       WHERE id = ?
     `,
-      [currency, new Date().toISOString(), Date.now(), "pending", "default"]
+      [currency, new Date().toISOString(), Date.now(), options?.skipSync ? "synced" : "pending", "default"]
     );
 
     // Log sync operation for Firebase sync
@@ -128,7 +128,7 @@ export class SettingsRepository {
       SET theme = ?, updated_at = ?, sync_updated_at = ?, sync_status = ?
       WHERE id = ?
     `,
-      [theme, new Date().toISOString(), Date.now(), "pending", "default"]
+      [theme, new Date().toISOString(), Date.now(), options?.skipSync ? "synced" : "pending", "default"]
     );
 
     // Log sync operation for Firebase sync

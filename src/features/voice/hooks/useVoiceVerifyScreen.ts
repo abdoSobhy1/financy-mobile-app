@@ -308,7 +308,7 @@ export function useVoiceVerifyScreen() {
         : resolveValidCategoryId(t.categoryId, nonTransferType);
       const resolvedDesc = resolveDescription(t.description, resolvedCategoryId);
       const safeDate = parseTransactionDate(
-        source === "ocr" ? now : (t.date || summary?.date || now),
+        t.date || summary?.date || now,
         undefined,
         now,
       );
@@ -527,7 +527,7 @@ export function useVoiceVerifyScreen() {
         .join("\n");
 
       const singleDate = parseTransactionDate(
-        source === "ocr" ? now : (summary?.date || parsedTransactions[0]?.date || now),
+        summary?.date || parsedTransactions[0]?.date || now,
         undefined,
         now,
       );

@@ -14,7 +14,7 @@ interface FormattedAiTextProps {
   style?: TextStyle;
 }
 
-export const FormattedAiText: React.FC<FormattedAiTextProps> = ({
+const FormattedAiTextInner: React.FC<FormattedAiTextProps> = ({
   text,
   color,
   accentColor,
@@ -22,7 +22,10 @@ export const FormattedAiText: React.FC<FormattedAiTextProps> = ({
   isRtl = false,
   style,
 }) => {
-  const blocks = parseMarkdownBlocks(text);
+  const blocks =
+    typeof React.useMemo === "function"
+      ? React.useMemo(() => parseMarkdownBlocks(text), [text])
+      : parseMarkdownBlocks(text);
   const textAlign = isRtl ? "right" : "left";
   const writingDirection = isRtl ? "rtl" : "ltr";
 
@@ -116,6 +119,11 @@ export const FormattedAiText: React.FC<FormattedAiTextProps> = ({
     </View>
   );
 };
+
+export const FormattedAiText: React.FC<FormattedAiTextProps> =
+  typeof React.memo === "function"
+    ? React.memo(FormattedAiTextInner)
+    : FormattedAiTextInner;
 
 const styles = StyleSheet.create({
   container: {

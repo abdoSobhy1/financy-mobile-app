@@ -46,7 +46,7 @@ import {
 const SECRET_WALLET_SUBQUERY =
   "SELECT id FROM wallets WHERE is_secret = 1 OR LOWER(COALESCE(type, '')) = 'secret'";
 const ARCHIVED_WALLET_SUBQUERY =
-  "SELECT id FROM wallets WHERE COALESCE(deleted, 0) = 0 AND archived = 1";
+  "SELECT id FROM wallets WHERE deleted = 0 AND archived = 1";
 
 // Public transaction visibility excludes ONLY Secret Vaults (either source or destination).
 // Archived wallets are hidden from active pickers, NOT erased from historical period totals.
@@ -125,7 +125,7 @@ function buildPageWhereClause(query: TransactionPageQuery): {
   whereSql: string;
   params: any[];
 } {
-  const clauses: string[] = ["COALESCE(deleted, 0) = 0"];
+  const clauses: string[] = ["deleted = 0"];
   const params: any[] = [];
 
   if (query.dateRange) {
@@ -235,8 +235,8 @@ export class TransactionRepository {
       await database.runAsync(
         `INSERT INTO transactions (
           id, amount, type, category_id, budget_id, account_id, to_account_id, receipt_uri, description, 
-          date, note, linked_debt_payment_id, created_at, duplicated_at, sync_updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          date, note, linked_debt_payment_id, created_at, duplicated_at, sync_updated_at, deleted, sync_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
         [
           id,
           tableData.amount,
@@ -253,6 +253,7 @@ export class TransactionRepository {
           createdAt,
           tableData.duplicated_at || null,
           updatedAt,
+          options?.skipSync ? "synced" : "pending",
         ],
       );
 
@@ -424,7 +425,7 @@ export class TransactionRepository {
              END
            ), 0) AS delta_minor
          FROM transactions
-         WHERE COALESCE(deleted, 0) = 0
+         WHERE deleted = 0
          GROUP BY COALESCE(NULLIF(TRIM(account_id), ''), ?)`,
         [defaultCashId, defaultCashId],
       ),
@@ -433,7 +434,7 @@ export class TransactionRepository {
            TRIM(to_account_id) AS wallet_id,
            COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) AS delta_minor
          FROM transactions
-         WHERE COALESCE(deleted, 0) = 0
+         WHERE deleted = 0
            AND type = 'transfer'
            AND to_account_id IS NOT NULL
            AND TRIM(to_account_id) != ''
@@ -503,7 +504,7 @@ export class TransactionRepository {
            COALESCE(SUM(CASE WHEN type = 'expense' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS total_expenses_minor,
            COALESCE(SUM(CASE WHEN type = 'expense' AND budget_id IS NOT NULL AND TRIM(budget_id) != '' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS budgeted_expenses_minor
          FROM transactions
-         WHERE COALESCE(deleted, 0) = 0
+         WHERE deleted = 0
            AND date >= ? AND date <= ?
            AND ${NOT_ADJUSTMENT_CLAUSE}
            AND ${PUBLIC_TX_WALLET_CLAUSE}`,
@@ -515,7 +516,7 @@ export class TransactionRepository {
         `SELECT
            COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) AS today_expenses_minor
          FROM transactions
-         WHERE COALESCE(deleted, 0) = 0
+         WHERE deleted = 0
            AND type = 'expense'
            AND date >= ? AND date <= ?
            AND ${NOT_ADJUSTMENT_CLAUSE}
@@ -530,7 +531,7 @@ export class TransactionRepository {
            COALESCE(SUM(CASE WHEN type = 'income' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS prev_income_minor,
            COALESCE(SUM(CASE WHEN type = 'expense' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) AS prev_expenses_minor
          FROM transactions
-         WHERE COALESCE(deleted, 0) = 0
+         WHERE deleted = 0
            AND date >= ? AND date <= ?
            AND ${NOT_ADJUSTMENT_CLAUSE}
            AND ${PUBLIC_TX_WALLET_CLAUSE}`,
@@ -548,7 +549,7 @@ export class TransactionRepository {
              END
            ), 0) AS net_minor
          FROM transactions
-         WHERE COALESCE(deleted, 0) = 0
+         WHERE deleted = 0
            AND type IN ('income', 'expense')
            AND date >= ? AND date <= ?
            AND ${NOT_ADJUSTMENT_CLAUSE}
@@ -559,7 +560,7 @@ export class TransactionRepository {
       ),
       database.getAllAsync<TransactionTable>(
         `SELECT * FROM transactions
-         WHERE COALESCE(deleted, 0) = 0
+         WHERE deleted = 0
            AND ${PUBLIC_TX_WALLET_CLAUSE}
          ORDER BY date DESC, id DESC
          LIMIT 5`,
@@ -574,7 +575,7 @@ export class TransactionRepository {
            COUNT(*) AS tx_count,
            MAX(date) AS latest_date
          FROM transactions
-         WHERE COALESCE(deleted, 0) = 0
+         WHERE deleted = 0
            AND type = 'expense'
            AND category_id IS NOT NULL
            AND date >= ?
@@ -589,7 +590,7 @@ export class TransactionRepository {
            budget_id,
            COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) AS spent_minor
          FROM transactions
-         WHERE COALESCE(deleted, 0) = 0
+         WHERE deleted = 0
            AND type = 'expense'
            AND budget_id IS NOT NULL AND TRIM(budget_id) != ''
            AND date >= ? AND date <= ?
@@ -606,7 +607,7 @@ export class TransactionRepository {
            category_id,
            COALESCE(SUM(CAST(ROUND(amount * 100) AS INTEGER)), 0) AS spent_minor
          FROM transactions
-         WHERE COALESCE(deleted, 0) = 0
+         WHERE deleted = 0
            AND type = 'expense'
            AND category_id IS NOT NULL
            AND (budget_id IS NULL OR TRIM(budget_id) = '')
@@ -725,7 +726,7 @@ export class TransactionRepository {
       toIso: string,
     ): { sql: string; args: any[] } => {
       const parts: string[] = [
-        "COALESCE(deleted, 0) = 0",
+        "deleted = 0",
         "type IN ('income', 'expense')",
         NOT_ADJUSTMENT_CLAUSE,
         "date >= ? AND date <= ?",
@@ -841,7 +842,7 @@ export class TransactionRepository {
           periodFilter.args,
         ),
         database.getAllAsync<{ id: string; category_id: string | null }>(
-          `SELECT id, category_id FROM budgets WHERE COALESCE(deleted, 0) = 0 ORDER BY created_at ASC, id ASC`,
+          `SELECT id, category_id FROM budgets WHERE deleted = 0 ORDER BY created_at ASC, id ASC`,
         ),
       ]);
 
@@ -909,7 +910,7 @@ export class TransactionRepository {
     let claimsUnassignedCategory = false;
     if (categoryId) {
       const primaryForCat = (await database.getFirstAsync(
-        `SELECT id FROM budgets WHERE COALESCE(deleted, 0) = 0 AND category_id = ? ORDER BY created_at ASC, id ASC LIMIT 1`,
+        `SELECT id FROM budgets WHERE deleted = 0 AND category_id = ? ORDER BY created_at ASC, id ASC LIMIT 1`,
         [categoryId],
       )) as { id: string } | null;
       claimsUnassignedCategory = !primaryForCat || primaryForCat.id === budgetId;
@@ -917,7 +918,7 @@ export class TransactionRepository {
 
     const rows = (await database.getAllAsync(
       `SELECT * FROM transactions
-       WHERE COALESCE(deleted, 0) = 0
+       WHERE deleted = 0
          AND type = 'expense'
          AND date >= ? AND date <= ?
          AND ${NOT_ADJUSTMENT_CLAUSE}
@@ -949,7 +950,7 @@ export class TransactionRepository {
     const walletClause = includeSecret ? "1=1" : PUBLIC_TX_WALLET_CLAUSE;
     const rows = (await database.getAllAsync(
       `SELECT * FROM transactions
-       WHERE COALESCE(deleted, 0) = 0
+       WHERE deleted = 0
          AND ${walletClause}
        ORDER BY date DESC, id DESC
        LIMIT ?`,
@@ -966,7 +967,7 @@ export class TransactionRepository {
   ): Promise<Transaction[]> {
     try {
       const database = await this.db.getHealthyDatabase();
-      let query = "SELECT * FROM transactions WHERE COALESCE(deleted, 0) = 0";
+      let query = "SELECT * FROM transactions WHERE deleted = 0";
       const params: any[] = [];
 
       if (filters?.budgetId) {
@@ -1237,7 +1238,7 @@ export class TransactionRepository {
     const database = this.db.getDatabase();
 
     const results = (await database.getAllAsync(
-      "SELECT * FROM transactions WHERE linked_debt_payment_id = ? AND COALESCE(deleted, 0) = 0 ORDER BY date DESC",
+      "SELECT * FROM transactions WHERE linked_debt_payment_id = ? AND deleted = 0 ORDER BY date DESC",
       [debtPaymentId],
     )) as TransactionTable[];
 
@@ -1281,7 +1282,7 @@ export class TransactionRepository {
         COALESCE(SUM(CASE WHEN type = 'income' THEN CAST(ROUND(amount * 100) AS INTEGER) ELSE 0 END), 0) as totalIncomeMinor,
         COUNT(*) as totalTransactions
       FROM transactions
-      WHERE COALESCE(deleted, 0) = 0
+      WHERE deleted = 0
         AND ${NOT_ADJUSTMENT_CLAUSE}
         AND ${PUBLIC_TX_WALLET_CLAUSE}
     `)) as {
@@ -1302,7 +1303,7 @@ export class TransactionRepository {
     const database = this.db.getDatabase();
     const result = (await database.getFirstAsync(
       `SELECT * FROM transactions
-       WHERE COALESCE(deleted, 0) = 0
+       WHERE deleted = 0
          AND type IN ('income', 'expense')
          AND linked_debt_payment_id IS NULL
          AND ${NOT_ADJUSTMENT_CLAUSE}
@@ -1327,7 +1328,7 @@ export class TransactionRepository {
               COUNT(*) AS tx_count,
               ROUND(AVG(CAST(ROUND(amount * 100) AS INTEGER))) AS avg_minor
        FROM transactions
-       WHERE COALESCE(deleted, 0) = 0
+       WHERE deleted = 0
          AND type = 'expense'
          AND category_id IS NOT NULL AND category_id != ''
          AND COALESCE(NULLIF(account_id, ''), 'default_cash') = ?

@@ -38,7 +38,7 @@ import {
   normalizeMerchantKeyword,
   resolveWithLearnedRules,
 } from "../../transactions/services/learningRulesService";
-import { generateId, normalizeMoney } from "../../../shared/utils";
+import { generateId, getActiveCurrency, normalizeMoney } from "../../../shared/utils";
 
 // Legacy: only so Undo / Change Category buttons on stale auto-save
 // notifications from pre-confirm-rule builds keep working. No new
@@ -211,6 +211,8 @@ function buildSmsNotificationContent(
     ? wallets.find((w) => w.id === parsed.toAccountId)
     : undefined;
 
+  const displayCurrency = parsed.currency || getActiveCurrency();
+
   if (parsed.type === "transfer") {
     const title = parsed.isAtmWithdrawal
       ? "ATM withdrawal (transfer)"
@@ -221,7 +223,7 @@ function buildSmsNotificationContent(
         : parsed.description || "Bank to Cash";
     return {
       title,
-      body: `${parsed.amount} EGP (${route}). Tap to confirm transfer.`,
+      body: `${parsed.amount} ${displayCurrency} (${route}). Tap to confirm transfer.`,
     };
   }
 
@@ -230,7 +232,7 @@ function buildSmsNotificationContent(
     const detail = parsed.serviceType ? ` (${parsed.serviceType})` : "";
     return {
       title: "Income detected",
-      body: `+${parsed.amount} EGP, ${label}${detail}. Tap to log.`,
+      body: `+${parsed.amount} ${displayCurrency}, ${label}${detail}. Tap to log.`,
     };
   }
 
@@ -239,7 +241,7 @@ function buildSmsNotificationContent(
   const walletTag = fromWallet ? `, ${fromWallet.name}` : "";
   return {
     title: "Expense detected",
-    body: `-${parsed.amount} EGP, ${label}${detail}${walletTag}. Tap to log.`,
+    body: `-${parsed.amount} ${displayCurrency}, ${label}${detail}${walletTag}. Tap to log.`,
   };
 }
 

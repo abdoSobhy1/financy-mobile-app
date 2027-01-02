@@ -57,13 +57,14 @@ export class CategoryRepository {
 
     const database = this.db.getDatabase();
     const id = options?.useProvidedId || generateId();
-    const createdAt = new Date().toISOString();
+    const nowMs = Date.now();
+    const createdAt = new Date(nowMs).toISOString();
     const tableData = toCategoryTable(cleanedCategory);
 
     await database.runAsync(
       `
-      INSERT INTO categories (id, name, type, color, icon, entry_count, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO categories (id, name, type, color, icon, entry_count, created_at, updated_at, sync_updated_at, sync_status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       [
         id,
@@ -73,6 +74,9 @@ export class CategoryRepository {
         tableData.icon || null,
         tableData.entry_count,
         createdAt,
+        nowMs,
+        nowMs,
+        options?.skipSync ? "synced" : "pending",
       ],
     );
 

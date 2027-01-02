@@ -15,7 +15,7 @@
 
 import { ParsedTransaction, TransactionType } from "../../../shared/types";
 import { guessCategoryId } from "../../categories/utils/categoryDictionary";
-import { getActiveCurrency, parseLocaleMoneyNumber } from "../../../shared/utils";
+import { getActiveCurrency, isActiveCurrencyConfigured, parseLocaleMoneyNumber } from "../../../shared/utils";
 
 // ── Arabic-Eastern ↔ Western digit conversion ───────────────────────────
 
@@ -73,7 +73,6 @@ const INCOME_KEYWORDS_AR = [
   "ربحت",
   "مكسب",
   "استلام",
-  "تحويل",
   "قبض",
   "مرتب",
   "حصلت",
@@ -81,6 +80,10 @@ const INCOME_KEYWORDS_AR = [
   "وصلني",
   "استلم",
   "اخدت فلوس",
+  "أخدت فلوس",
+  "تحويل وارد",
+  "جالي تحويل",
+  "وصلني تحويل",
 ];
 
 const EXPENSE_KEYWORDS_EN = [
@@ -193,6 +196,10 @@ function normalizeArabicTextualNumbers(text: string): string {
     [/(?:^|\s)ب?(?:تلات|ثلاث|تلاتة|ثلاثة)\s*(?:آلاف|الاف|تلاف)(?=\s|$)/g, " 3000 "],
     [/(?:^|\s)ب?(?:أربع|اربع|أربعة|اربعة)\s*(?:آلاف|الاف|تلاف)(?=\s|$)/g, " 4000 "],
     [/(?:^|\s)ب?(?:خمس|خمسة|خمسه)\s*(?:آلاف|الاف|تلاف)(?=\s|$)/g, " 5000 "],
+    [/(?:^|\s)ب?(?:ست|ستة|سته)\s*(?:آلاف|الاف|تلاف)(?=\s|$)/g, " 6000 "],
+    [/(?:^|\s)ب?(?:سبع|سبعة|سبعه)\s*(?:آلاف|الاف|تلاف)(?=\s|$)/g, " 7000 "],
+    [/(?:^|\s)ب?(?:تمن|ثمن|تمنية|ثمانية|تمان|ثمان|تمانية)\s*(?:آلاف|الاف|تلاف)(?=\s|$)/g, " 8000 "],
+    [/(?:^|\s)ب?(?:تسع|تسعة|تسعه)\s*(?:آلاف|الاف|تلاف)(?=\s|$)/g, " 9000 "],
     [/(?:^|\s)ب?(?:عشر|عشرة)\s*(?:آلاف|الاف|تلاف)(?=\s|$)/g, " 10000 "],
     [/(?:^|\s)ب?(?:نص|نصف)\s*(?:ألف|الف)(?=\s|$)/g, " 500 "],
     [/(?:^|\s)ب?(?:ربع)\s*(?:ألف|الف)(?=\s|$)/g, " 250 "],
@@ -242,12 +249,57 @@ function normalizeArabicTextualNumbers(text: string): string {
     ["تلاتين", "30"],
     ["ثلاثين", "30"],
     ["عشرين", "20"],
+    ["تسعتاشر", "19"],
+    ["تمنتاشر", "18"],
+    ["سبعتاشر", "17"],
+    ["ستاشر", "16"],
     ["خمستاشر", "15"],
+    ["اربعتاشر", "14"],
+    ["أربعتاشر", "14"],
+    ["تلتاشر", "13"],
+    ["اتناشر", "12"],
+    ["اثناشر", "12"],
+    ["حداشر", "11"],
     ["عشرة", "10"],
     ["عشره", "10"],
+    ["تسعة", "9"],
+    ["تسعه", "9"],
+    ["تمانية", "8"],
+    ["ثمانية", "8"],
+    ["تمنية", "8"],
+    ["سبعة", "7"],
+    ["سبعه", "7"],
+    ["ستة", "6"],
+    ["سته", "6"],
     ["خمسة", "5"],
     ["خمسه", "5"],
+    ["أربعة", "4"],
+    ["اربعة", "4"],
+    ["تلاتة", "3"],
+    ["ثلاثة", "3"],
+    ["اتنين", "2"],
+    ["اثنين", "2"],
+    ["واحد", "1"],
   ];
+
+  // Compound tens in Egyptian Arabic: "<unit> و <tens>" (e.g. "تلاتة وعشرين" -> 23)
+  const unitsMap: Record<string, number> = {
+    واحد: 1, اتنين: 2, اثنين: 2, تلاتة: 3, ثلاثة: 3,
+    أربعة: 4, اربعة: 4, خمسة: 5, خمسه: 5, ستة: 6, سته: 6,
+    سبعة: 7, سبعه: 7, تمانية: 8, ثمانية: 8, تمنية: 8, تسعة: 9, تسعه: 9,
+  };
+  const tensMap: Record<string, number> = {
+    عشرين: 20, تلاتين: 30, ثلاثين: 30, أربعين: 40, اربعين: 40,
+    خمسين: 50, ستين: 60, سبعين: 70, تمانين: 80, ثمانين: 80, تسعين: 90,
+  };
+  const compoundUnitTenRx = new RegExp(
+    `(^|\\s)ب?(${Object.keys(unitsMap).join("|")})\\s*و\\s*(${Object.keys(tensMap).join("|")})(?=$|\\s)`,
+    "g",
+  );
+  normalized = normalized.replace(compoundUnitTenRx, (_, pre, u, t) => {
+    const sum = (unitsMap[u] || 0) + (tensMap[t] || 0);
+    return `${pre}${sum}`;
+  });
 
   for (const [word, val] of standaloneWords) {
     const rx = new RegExp(`(^|\\s)(ب)?${word}(?=$|\\s)`, "g");
@@ -296,16 +348,20 @@ function normalizeArabicTextualNumbers(text: string): string {
 }
 
 function detectVoiceCurrency(text: string): { currency: string; isForeign: boolean } {
-  const base = (getActiveCurrency() || "EGP").toUpperCase();
-  let currency = "EGP";
+  const base = (
+    isActiveCurrencyConfigured() ? getActiveCurrency() : "EGP"
+  ).toUpperCase();
+  let currency = base;
   if (/\bUSD\b|\$|دولار/i.test(text)) currency = "USD";
   else if (/\bEUR\b|€|يورو/i.test(text)) currency = "EUR";
   else if (/\bGBP\b|£|إسترليني|استرليني/i.test(text)) currency = "GBP";
   else if (/\bSAR\b|ريال/i.test(text)) currency = "SAR";
   else if (/\bAED\b|درهم/i.test(text)) currency = "AED";
+  else if (/\bEGP\b|جنيه|جنية|ج\.?م\.?/i.test(text)) currency = "EGP";
+  const isLegacyEgpAlias = currency === "EGP" && base === "GBP";
   return {
     currency,
-    isForeign: currency !== "EGP" && currency !== base,
+    isForeign: currency !== base && !isLegacyEgpAlias,
   };
 }
 
@@ -375,14 +431,33 @@ function extractAmount(text: string): {
 
 // ── Type extraction ────────────────────────────────────────────────────
 
+function matchesArabicKeyword(text: string, kw: string): boolean {
+  if (!kw) return false;
+  // Multi-word phrases match as substring directly
+  if (kw.includes(" ")) {
+    return text.includes(kw);
+  }
+  // Single-word Arabic stems (e.g. "صرف") must not match inside an unrelated prefix word (e.g. "مصرف" = bank)
+  const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^\\u0600-\\u06FF])${escaped}`).test(text);
+}
+
 function extractType(text: string): TransactionType | undefined {
   const lower = text.toLowerCase();
 
+  // Check multi-word income phrases BEFORE single-word expense verbs so
+  // "اخدت فلوس" / "تحويل وارد" aren't shadowed by "اخدت" / "تحويل".
+  for (const kw of INCOME_KEYWORDS_AR) {
+    if (kw.includes(" ") && text.includes(kw)) return "income";
+  }
   for (const kw of EXPENSE_KEYWORDS_AR) {
-    if (text.includes(kw)) return "expense";
+    if (kw.includes(" ") && text.includes(kw)) return "expense";
+  }
+  for (const kw of EXPENSE_KEYWORDS_AR) {
+    if (!kw.includes(" ") && matchesArabicKeyword(text, kw)) return "expense";
   }
   for (const kw of INCOME_KEYWORDS_AR) {
-    if (text.includes(kw)) return "income";
+    if (!kw.includes(" ") && matchesArabicKeyword(text, kw)) return "income";
   }
   for (const kw of EXPENSE_KEYWORDS_EN) {
     if (lower.includes(kw)) return "expense";

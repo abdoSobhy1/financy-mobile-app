@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { InteractionManager } from "react-native";
 import { format } from "date-fns";
 import { useSelector } from "react-redux";
 import { createSelector } from "@reduxjs/toolkit";
@@ -79,17 +80,24 @@ export function useAiAnalysis({
   const settingsData = useSelector((state: RootState) => state.settings?.data);
 
   useEffect(() => {
+    if (!isAvailable) return;
     let active = true;
-    db.transactions
-      .getAllTransactions()
-      .then((all) => {
-        if (active) setTransactions(all);
-      })
-      .catch(() => {});
+    // Defer full-table load until tab transition finishes so switching to
+    // Analytics stays smooth at 60-120fps.
+    const handle = InteractionManager.runAfterInteractions(() => {
+      if (!active) return;
+      db.transactions
+        .getAllTransactions()
+        .then((all) => {
+          if (active) setTransactions(all);
+        })
+        .catch(() => {});
+    });
     return () => {
       active = false;
+      handle?.cancel?.();
     };
-  }, [dataVersion]);
+  }, [dataVersion, isAvailable]);
 
   const [wallets, setWallets] = useState<WalletAccount[]>(() =>
     walletService.getCachedWallets(),

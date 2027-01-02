@@ -6,7 +6,22 @@ import { useNavigation, useRoute } from "@react-navigation/native";
 
 import { useDispatch, useSelector } from "react-redux";
 
+import { createSelector } from "@reduxjs/toolkit";
 import { RootState } from "../../../app/store";
+
+const EMPTY_MAP: Record<string, never> = {};
+const selectCategoriesList = createSelector(
+  [(state: RootState) => state.categories?.items ?? EMPTY_MAP],
+  (items) => Object.values(items),
+);
+const selectBudgetsList = createSelector(
+  [(state: RootState) => state.budgets?.items ?? EMPTY_MAP],
+  (items) => Object.values(items),
+);
+const selectDebtsList = createSelector(
+  [(state: RootState) => state.debts?.items ?? EMPTY_MAP],
+  (items) => Object.values(items),
+);
 import { ChartFilter, ChartType, ColorTheme, DataSource, addCustomChart, deleteCustomChart, updateCustomChart } from "../store/analysisSlice";
 
 interface RouteParams {
@@ -25,9 +40,9 @@ export function useCreateCustomChartScreen() {
 
   const existingChart = useSelector((state: RootState) => (chartId ? state.analysis.customCharts[chartId] : null));
 
-  const categories = useSelector((state: RootState) => Object.values(state.categories?.items ?? {}));
-  const budgets = useSelector((state: RootState) => Object.values(state.budgets?.items ?? {}));
-  const debts = useSelector((state: RootState) => Object.values(state.debts?.items ?? {}));
+  const categories = useSelector(selectCategoriesList);
+  const budgets = useSelector(selectBudgetsList);
+  const debts = useSelector(selectDebtsList);
 
   // Form state
   const [chartTitle, setChartTitle] = useState("");

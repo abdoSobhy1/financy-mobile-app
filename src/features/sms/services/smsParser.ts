@@ -208,8 +208,12 @@ function extractSmsAmount(text: string, config?: SmsDetectorConfig): number | un
       : "EGP|LE|جم|جنيه|USD|EUR|GBP|SAR|AED";
 
   // Strip the available-balance suffix (المتاح...) before parsing
-  // so we never accidentally grab the post-transaction balance
-  const balanceRegex = new RegExp(`(?:المتاح|الرصيد\\s*المتاح|avail(?:able)?\\s*bal(?:ance)?)\\s*[:\\-]?\\s*[\\d,.]+\\s*(?:${currencyPattern}|ج\\.?م\\.?)?`, "gi");
+  // so we never accidentally grab the post-transaction balance (supports both
+  // suffix currency `14,500 EGP` and prefix currency `Avail Bal: EGP 14,500.00`).
+  const balanceRegex = new RegExp(
+    `(?:المتاح|الرصيد\\s*المتاح|avail(?:able)?\\s*bal(?:ance)?)\\s*[:\\-]?\\s*(?:(?:${currencyPattern}|ج\\.?م\\.?|\\$|€|£)\\s*)?[\\d,.]+\\s*(?:${currencyPattern}|ج\\.?م\\.?)?`,
+    "gi",
+  );
   const stripped = normalizedText.replace(balanceRegex, "");
 
   const numCapture = "([\\d.,]+)";

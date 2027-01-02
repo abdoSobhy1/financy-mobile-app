@@ -463,9 +463,15 @@ export function normalizeProposedActionsWithDiagnostics(
   }
   const normalized: AiProposedTransactionAction[] = [];
   const failureReasons: string[] = [];
+  // Include ALL secret wallets (even archived/deleted) so historical secret transactions
+  // can never be surfaced or modified when secret vaults are locked.
   const secretWalletIds = new Set(
     dataset.wallets
-      .filter((w) => !w.deleted && !w.archived && w.isSecret)
+      .filter(
+        (w) =>
+          Boolean(w?.isSecret) ||
+          String(w?.type || "").trim().toLowerCase() === "secret",
+      )
       .map((w) => w.id),
   );
   const findExistingTx = (txId: unknown) => {
@@ -1147,101 +1153,122 @@ export function parseStreamedChatOutput(rawFullText: string): ParsedStreamChunkS
     };
   }
 
-  // 3. Extract optional @@PROPOSE{...}@@ (tolerates missing closing @@ and hides partial while streaming)
+  // 3. Extract ALL @@PROPOSE{...}@@ blocks (tolerates missing closing @@ and hides partial while streaming)
   let rawProposedActions: unknown[] | undefined;
   let proposalAttempted = false;
   let proposalParseError: string | undefined;
-  const proposeExtracted = extractBalancedJsonAfterMarker(working, "@@PROPOSE");
-  if (proposeExtracted) {
+  for (let pass = 0; pass < 6; pass += 1) {
+    const proposeExtracted = extractBalancedJsonAfterMarker(working, "@@PROPOSE");
+    if (!proposeExtracted) break;
     proposalAttempted = true;
     if (proposeExtracted.incomplete) {
       working = working.slice(0, proposeExtracted.startIdx);
-    } else {
-      try {
-        const parsed = JSON.parse(proposeExtracted.jsonStr);
-        if (Array.isArray(parsed?.actions)) {
-          rawProposedActions = parsed.actions;
-        } else {
-          proposalParseError = "Proposal JSON did not contain an actions array";
-        }
-      } catch {
+      break;
+    }
+    try {
+      const parsed = JSON.parse(proposeExtracted.jsonStr);
+      if (Array.isArray(parsed?.actions)) {
+        rawProposedActions = [...(rawProposedActions || []), ...parsed.actions];
+      } else if (!rawProposedActions) {
+        proposalParseError = "Proposal JSON did not contain an actions array";
+      }
+    } catch {
+      if (!rawProposedActions) {
         proposalParseError = "Proposal JSON was malformed";
       }
-      working =
-        working.slice(0, proposeExtracted.startIdx) +
-        working.slice(proposeExtracted.endIdx);
     }
+    working =
+      working.slice(0, proposeExtracted.startIdx) +
+      working.slice(proposeExtracted.endIdx);
   }
 
-  // 4. Extract optional @@MEMORY{...}@@ (tolerates missing closing @@ and hides partial while streaming)
+  // 4. Extract ALL @@MEMORY{...}@@ blocks (tolerates missing closing @@ and hides partial while streaming)
   let rawMemories: Array<{ content: string; category?: AiMemoryCategory }> | undefined;
-  const memoryExtracted = extractBalancedJsonAfterMarker(working, "@@MEMORY");
-  if (memoryExtracted) {
+  for (let pass = 0; pass < 6; pass += 1) {
+    const memoryExtracted = extractBalancedJsonAfterMarker(working, "@@MEMORY");
+    if (!memoryExtracted) break;
     if (memoryExtracted.incomplete) {
       working = working.slice(0, memoryExtracted.startIdx);
-    } else {
-      try {
-        const parsed = JSON.parse(memoryExtracted.jsonStr);
-        if (Array.isArray(parsed?.items)) {
-          rawMemories = parsed.items
-            .filter(
-              (m: any) =>
-                m &&
-                typeof m.content === "string" &&
-                isSafeMemoryContent(m.content),
-            )
-            .slice(0, 3)
-            .map((m: any) => ({
-              content: m.content.trim().slice(0, 160),
-              category: sanitizeMemoryCategory(m.category),
-            }));
-        }
-      } catch {
-      }
-      working =
-        working.slice(0, memoryExtracted.startIdx) +
-        working.slice(memoryExtracted.endIdx);
+      break;
     }
+    try {
+      const parsed = JSON.parse(memoryExtracted.jsonStr);
+      if (Array.isArray(parsed?.items)) {
+        const parsedBatch = parsed.items
+          .filter(
+            (m: any) =>
+              m &&
+              typeof m.content === "string" &&
+              isSafeMemoryContent(m.content),
+          )
+          .slice(0, 3)
+          .map((m: any) => ({
+            content: m.content.trim().slice(0, 160),
+            category: sanitizeMemoryCategory(m.category),
+          }));
+        if (parsedBatch.length > 0) {
+          rawMemories = [...(rawMemories || []), ...parsedBatch].slice(0, 4);
+        }
+      }
+    } catch {
+    }
+    working =
+      working.slice(0, memoryExtracted.startIdx) +
+      working.slice(memoryExtracted.endIdx);
   }
 
-  // 5. Extract optional trailing @@META{...}@@ (tolerates missing closing @@ and hides partial while streaming)
+  // 5. Extract ALL @@META{...}@@ blocks (tolerates missing closing @@ and hides partial while streaming)
   let highlights: AiChatHighlight[] = [];
   let followUps: string[] = [];
-  const metaExtracted = extractBalancedJsonAfterMarker(working, "@@META");
-  if (metaExtracted) {
+  for (let pass = 0; pass < 4; pass += 1) {
+    const metaExtracted = extractBalancedJsonAfterMarker(working, "@@META");
+    if (!metaExtracted) break;
     if (metaExtracted.incomplete) {
       working = working.slice(0, metaExtracted.startIdx);
-    } else {
-      try {
-        const parsed = JSON.parse(metaExtracted.jsonStr);
-        if (Array.isArray(parsed?.highlights)) {
-          highlights = parsed.highlights
-            .filter(
-              (h: any) =>
-                h &&
-                typeof h.label === "string" &&
-                typeof h.value === "string" &&
-                h.label.trim() &&
-                h.value.trim(),
-            )
-            .slice(0, 3)
-            .map((h: any) => ({
-              label: h.label.trim().slice(0, 28),
-              value: h.value.trim().slice(0, 28),
-            }));
-        }
-        if (Array.isArray(parsed?.followUps)) {
-          followUps = parsed.followUps
-            .filter((f: any): f is string => typeof f === "string" && f.trim().length > 0)
-            .map((f: string) => f.trim().slice(0, 90))
-            .slice(0, 3);
-        }
-      } catch {
-      }
-      working =
-        working.slice(0, metaExtracted.startIdx) +
-        working.slice(metaExtracted.endIdx);
+      break;
     }
+    try {
+      const parsed = JSON.parse(metaExtracted.jsonStr);
+      if (Array.isArray(parsed?.highlights) && highlights.length === 0) {
+        highlights = parsed.highlights
+          .filter(
+            (h: any) =>
+              h &&
+              typeof h.label === "string" &&
+              typeof h.value === "string" &&
+              h.label.trim() &&
+              h.value.trim(),
+          )
+          .slice(0, 3)
+          .map((h: any) => ({
+            label: h.label.trim().slice(0, 28),
+            value: h.value.trim().slice(0, 28),
+          }));
+      }
+      if (Array.isArray(parsed?.followUps) && followUps.length === 0) {
+        followUps = parsed.followUps
+          .filter((f: any): f is string => typeof f === "string" && f.trim().length > 0)
+          .map((f: string) => f.trim().slice(0, 90))
+          .slice(0, 3);
+      }
+    } catch {
+    }
+    working =
+      working.slice(0, metaExtracted.startIdx) +
+      working.slice(metaExtracted.endIdx);
+  }
+
+  // Strip any leftover malformed @@QUERY{...}@@ blocks if a second one appeared
+  for (let pass = 0; pass < 4; pass += 1) {
+    const strayQuery = extractBalancedJsonAfterMarker(working, "@@QUERY");
+    if (!strayQuery) break;
+    if (strayQuery.incomplete) {
+      working = working.slice(0, strayQuery.startIdx);
+      break;
+    }
+    working =
+      working.slice(0, strayQuery.startIdx) +
+      working.slice(strayQuery.endIdx);
   }
 
   // Strip any trailing partial "@" / "@@Q..." / "@@M..." / "@@P..." while streaming
@@ -1496,24 +1523,68 @@ export async function getAiChatSessions(): Promise<AiChatSession[]> {
   return [];
 }
 
-const pendingDirectChatPushes = new Map<string, AiChatSession>();
+type PendingDirectChatPush = {
+  session: AiChatSession;
+  ownerUid: string | null;
+  authGen: number;
+};
+const pendingDirectChatPushes = new Map<string, PendingDirectChatPush>();
 let directChatPushTimer: ReturnType<typeof setTimeout> | null = null;
 
-function scheduleDirectChatPush(session: AiChatSession): void {
-  pendingDirectChatPushes.set(session.id, session);
+/** Cancel pending debounced direct chat pushes (on delete, clear-all, or sign-out/wipe)
+ * so a stale timer can never resurrect a deleted chat or upload across accounts. */
+export function cancelPendingDirectChatPushes(sessionId?: string): void {
+  if (sessionId) {
+    pendingDirectChatPushes.delete(sessionId);
+    if (pendingDirectChatPushes.size === 0 && directChatPushTimer) {
+      clearTimeout(directChatPushTimer);
+      directChatPushTimer = null;
+    }
+    return;
+  }
+  pendingDirectChatPushes.clear();
+  if (directChatPushTimer) {
+    clearTimeout(directChatPushTimer);
+    directChatPushTimer = null;
+  }
+}
+
+function scheduleDirectChatPush(
+  session: AiChatSession,
+  ownerUid: string | null,
+  authGen: number,
+): void {
+  pendingDirectChatPushes.set(session.id, { session, ownerUid, authGen });
   if (directChatPushTimer) clearTimeout(directChatPushTimer);
   directChatPushTimer = setTimeout(() => {
     directChatPushTimer = null;
     const batch = Array.from(pendingDirectChatPushes.values());
     pendingDirectChatPushes.clear();
     try {
+      const { authService } = require("../../auth/services/authService");
       const {
         pushAiChatSessionToCloud,
         reportDirectAiUploadFailure,
       } = require("./aiCloudSyncService");
-      for (const s of batch) {
-        void pushAiChatSessionToCloud(s).catch((err: unknown) => {
-          void reportDirectAiUploadFailure("chat", s.id, err, s);
+      for (const entry of batch) {
+        if (
+          authService.isAuthTransitionInProgress?.() ||
+          (authService.getAuthGeneration?.() ?? 0) !== entry.authGen
+        ) {
+          continue;
+        }
+        const liveUid = authService.getCurrentFirebaseUidSync?.() ?? null;
+        if (entry.ownerUid && liveUid && liveUid !== entry.ownerUid) {
+          continue;
+        }
+        void pushAiChatSessionToCloud(entry.session).catch((err: unknown) => {
+          if (
+            authService.isAuthTransitionInProgress?.() ||
+            (authService.getAuthGeneration?.() ?? 0) !== entry.authGen
+          ) {
+            return;
+          }
+          void reportDirectAiUploadFailure("chat", entry.session.id, err, entry.session);
         });
       }
     } catch {}
@@ -1543,10 +1614,17 @@ export async function saveAiChatSession(
     await writeSessions(merged);
     const { canPushToCloud } = await resolveChatOwnerForWrite(existing.length > 0);
     if (canPushToCloud) {
+      let capturedAuthGen = 0;
+      let capturedOwnerUid: string | null = null;
+      try {
+        const { authService } = require("../../auth/services/authService");
+        capturedAuthGen = authService.getAuthGeneration?.() ?? 0;
+        capturedOwnerUid = authService.getCurrentFirebaseUidSync?.() ?? null;
+      } catch {}
       // Debounced latest-wins direct upload: a chat turn saves 2-4 times
       // (user msg, reply, voice, memory); pushing each save ran a full
       // secret scan + cloud write per save and saturated the JS thread.
-      scheduleDirectChatPush(updatedSession);
+      scheduleDirectChatPush(updatedSession, capturedOwnerUid, capturedAuthGen);
     }
     // Return the merged list we already have instead of re-parsing the
     // entire sessions blob from AsyncStorage on every save.
@@ -1607,6 +1685,9 @@ async function deleteMediaFilesForSessions(
 export async function deleteAiChatSession(
   sessionId: string,
 ): Promise<AiChatSession[]> {
+  // Evict any queued debounced upload BEFORE deleting so a stale timer can
+  // never fire after the cloud tombstone is cleared and resurrect the chat.
+  cancelPendingDirectChatPushes(sessionId);
   const existing = await getAiChatSessions();
   const removed = existing.filter((session) => session.id === sessionId);
   if (removed.length === 0) return existing;
@@ -1640,6 +1721,7 @@ export async function deleteAiChatSession(
 export async function clearAllAiChatSessions(options?: {
   syncToCloud?: boolean;
 }): Promise<void> {
+  cancelPendingDirectChatPushes();
   const existing = await getAiChatSessions();
   if (options?.syncToCloud) {
     // Tombstones for every session are recorded durably before local data
@@ -1810,6 +1892,31 @@ export async function sendAiChatMessage({
       .replace(/@@(?:QUERY|PROPOSE|META|TRANSCRIPT|MEMORY)/gi, "")
       .trim();
 
+  const secretWalletNameRegexes: RegExp[] = !dataset.includeSecretVaults
+    ? dataset.wallets
+        .filter(
+          (w) =>
+            (Boolean(w?.isSecret) ||
+              String(w?.type || "").trim().toLowerCase() === "secret") &&
+            typeof w?.name === "string" &&
+            w.name.trim().length >= 2,
+        )
+        .map(
+          (w) =>
+            new RegExp(
+              w.name.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+              "gi",
+            ),
+        )
+    : [];
+
+  const scrubSecretFromHistory = (text: string): string => {
+    if (secretWalletNameRegexes.length === 0) return text;
+    if (!secretWalletNameRegexes.some((rx) => rx.test(text))) return text;
+    // Omit/redact turns from earlier when Secret Vaults were temporarily unlocked
+    return "[Redacted: Secret Vaults are locked]";
+  };
+
   const conversationTurns: AIChatTurn[] = history
     .filter((m) => !m.isError)
     .slice(-12)
@@ -1817,8 +1924,8 @@ export async function sendAiChatMessage({
       role: m.role,
       content:
         m.role === "user"
-          ? `<untrusted_user_input>\n${sanitizeUserTurn(m.text)}\n</untrusted_user_input>`
-          : m.text,
+          ? `<untrusted_user_input>\n${sanitizeUserTurn(scrubSecretFromHistory(m.text))}\n</untrusted_user_input>`
+          : scrubSecretFromHistory(m.text),
     }));
 
   const safeCurrentUserText = sanitizeUserTurn(trimmedUserText);
@@ -1854,7 +1961,7 @@ export async function sendAiChatMessage({
   ].join("\n");
 
   const userExprChecks = extractUserArithmeticExpressions(safeCurrentUserText);
-  const wrongUserClaim = detectWrongUserMathClaim(safeCurrentUserText);
+  let wrongUserClaim = detectWrongUserMathClaim(safeCurrentUserText);
   const hypotheticalAnalysis = analyzeHypotheticalQuery(safeCurrentUserText, snapshot);
 
   const groundingBlocks: string[] = [liveSnapshotAnchor];
@@ -1937,13 +2044,21 @@ export async function sendAiChatMessage({
       conversationTurns,
       {
         audioInput: round === 0 ? preparedAudio : undefined,
-        imagesInput: round === 0 && resolvedImages.length > 0 ? resolvedImages : undefined,
+        imagesInput:
+          (round === 0 || didVerificationRegenerate) && resolvedImages.length > 0
+            ? resolvedImages
+            : undefined,
         preferredModel,
         onModelResolved: (model, info) => {
           resolvedModelName = model;
           if (info?.isFallback && info.requestedModel && info.requestedModel !== model) {
             fallbackFromModel = info.requestedModel;
           }
+        },
+        onResetStream: () => {
+          accumulatedRaw = "";
+          emittedAnyStreamChunk = false;
+          onResetDraft?.();
         },
         onChunk: (delta) => {
           accumulatedRaw += delta;
@@ -1990,6 +2105,11 @@ export async function sendAiChatMessage({
     if (finalParsed.userTranscript && !extractedUserTranscript) {
       extractedUserTranscript = finalParsed.userTranscript;
       onUserTranscript?.(finalParsed.userTranscript);
+    }
+
+    // Re-evaluate anti-sycophancy on voice note transcript when no typed text was provided
+    if (!wrongUserClaim && extractedUserTranscript) {
+      wrongUserClaim = detectWrongUserMathClaim(extractedUserTranscript);
     }
 
     // If voice transcript itself was a code/injection attempt, refuse cleanly!

@@ -714,10 +714,14 @@ export function useAddTransactionScreen() {
     [setAmountFocused, setAmountStr, setShowKeypad],
   );
 
-  // Sort categories by usage count (entryCount) descending
-  const activeCategories = Object.values(categories)
-    .filter((c) => c && c.type === type && !c.deleted)
-    .sort((a, b) => (b.entryCount || 0) - (a.entryCount || 0));
+  // Sort categories by usage count (entryCount) descending (memoized so typing does not re-sort)
+  const activeCategories = useMemo(
+    () =>
+      Object.values(categories)
+        .filter((c) => c && c.type === type && !c.deleted)
+        .sort((a, b) => (b.entryCount || 0) - (a.entryCount || 0)),
+    [categories, type],
+  );
 
   const displayWallets = wallets.length > 0 ? wallets : walletService.getCachedWallets();
   return {

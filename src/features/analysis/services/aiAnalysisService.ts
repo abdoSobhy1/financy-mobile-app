@@ -1,5 +1,11 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { generateStructuredAIResponse } from "../../../infrastructure/ai/aiService";
+import {
+  extractAndValidateEquations,
+  repairEquationsInText,
+  validateContextualFinancialClaims,
+  validateGroundedNumbers,
+} from "../model/aiMathAndVerification";
 import type {
   AnalysisPeriodFilter,
   FinancialContextSnapshot,
@@ -352,6 +358,76 @@ export async function generateAiFinancialAnalysis(
     includeSecretVaults: snapshot.privacy.includeSecretVaults,
     dataFingerprint: snapshot.dataFingerprint,
   });
+
+  // Post-response math & grounding verification so hallucinated figures or
+  // broken equations never get cached & displayed on the AI Financial Analysis card.
+  const verifyField = (text: string): string => {
+    if (!text) return text;
+    let out = text;
+    const eqs = extractAndValidateEquations(out);
+    if (!eqs.valid) {
+      out = repairEquationsInText(out, eqs.mismatches);
+    }
+    return out;
+  };
+  analysis.headline = verifyField(analysis.headline);
+  analysis.summary = verifyField(analysis.summary);
+  analysis.forecastNote = verifyField(analysis.forecastNote);
+  analysis.insights = analysis.insights.map((ins) => ({
+    ...ins,
+    title: verifyField(ins.title),
+    detail: verifyField(ins.detail),
+  }));
+  analysis.actionItems = analysis.actionItems.map((item) => verifyField(item));
+
+  const combinedText = [
+    analysis.headline,
+    analysis.summary,
+    analysis.forecastNote,
+    ...analysis.insights.map((i) => `${i.title} ${i.detail}`),
+    ...analysis.actionItems,
+  ].join("\n");
+  const grounding = validateGroundedNumbers(combinedText, { snapshot });
+  const claims = validateContextualFinancialClaims(combinedText, snapshot);
+  if (!grounding.valid || !claims.valid) {
+    // Re-request once with explicit grounding correction if hallucinated numbers slipped through
+    try {
+      const issues: string[] = [];
+      if (!grounding.valid && grounding.ungroundedNumbers.length > 0) {
+        issues.push(
+          `Ungrounded figures not present in snapshot: ${grounding.ungroundedNumbers.slice(0, 6).map((u) => u.raw).join(", ")}`,
+        );
+      }
+      if (!claims.valid && claims.mismatches.length > 0) {
+        issues.push(
+          ...claims.mismatches
+            .slice(0, 4)
+            .map((m) => `Metric "${m.metric}" claimed ${m.statedRaw} but actual is ${m.expectedFormatted}`),
+        );
+      }
+      const repairPrompt = `${userPrompt}\n\nIMPORTANT CORRECTION: Your previous JSON contained numbers that did not match the pre-computed snapshot (${issues.join("; ")}). Regenerate the JSON using ONLY exact figures from the snapshot above.`;
+      const retryRaw = await generateStructuredAIResponse(systemPrompt, repairPrompt);
+      const retryAnalysis = parseAiAnalysisResponse(retryRaw, {
+        periodLabel: snapshot.period.label,
+        language,
+        includeSecretVaults: snapshot.privacy.includeSecretVaults,
+        dataFingerprint: snapshot.dataFingerprint,
+      });
+      retryAnalysis.headline = verifyField(retryAnalysis.headline);
+      retryAnalysis.summary = verifyField(retryAnalysis.summary);
+      retryAnalysis.forecastNote = verifyField(retryAnalysis.forecastNote);
+      retryAnalysis.insights = retryAnalysis.insights.map((ins) => ({
+        ...ins,
+        title: verifyField(ins.title),
+        detail: verifyField(ins.detail),
+      }));
+      retryAnalysis.actionItems = retryAnalysis.actionItems.map((item) => verifyField(item));
+      await saveCachedAiAnalysis(retryAnalysis);
+      return retryAnalysis;
+    } catch {
+      // Fall through to repaired first response if retry fails
+    }
+  }
 
   await saveCachedAiAnalysis(analysis);
   return analysis;

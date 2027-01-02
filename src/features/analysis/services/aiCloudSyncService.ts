@@ -2056,11 +2056,43 @@ export async function pushAiMemoriesBatchToCloud(
 
   for (const item of safeItems) {
     const itemMs = toEpochMs(item.updatedAt || item.createdAt);
+    // Durable delete wins over a batch upload.
+    const tombs = await loadLocalTombstones(AI_MEMORY_TOMBSTONES_KEY);
+    const tomb = tombs[item.id];
+    if (tomb && tomb.ownerUid === uid && tomb.deletedAtMs >= itemMs) {
+      await assertAiSyncOwner(uid, authGen);
+      await writeDoc(uid, AI_MEMORIES_COLLECTION, item.id, {
+        id: item.id,
+        deleted: true,
+        updatedAt: new Date(tomb.deletedAtMs).toISOString(),
+        updatedAtMs: tomb.deletedAtMs,
+      });
+      await clearLocalTombstone(AI_MEMORY_TOMBSTONES_KEY, item.id, tomb.deletedAtMs);
+      await clearPendingAiUploadRetry("memory", item.id, {
+        ownerUid: uid,
+        payloadUpdatedAtMs: itemMs,
+      });
+      continue;
+    }
     if (!cloudSafeIds.has(item.id)) {
       await writeSecretMemoryPlaceholder({ uid, authGen, item, writeDoc });
     } else {
       await assertAiSyncOwner(uid, authGen);
       await writeDoc(uid, AI_MEMORIES_COLLECTION, item.id, sanitizeMemoryForCloud(item));
+    }
+    // Delete that landed while the write was in flight wins.
+    const liveTombs = await loadLocalTombstones(AI_MEMORY_TOMBSTONES_KEY);
+    const liveTomb = liveTombs[item.id];
+    if (liveTomb && liveTomb.ownerUid === uid && liveTomb.deletedAtMs >= itemMs) {
+      await assertAiSyncOwner(uid, authGen);
+      await writeDoc(uid, AI_MEMORIES_COLLECTION, item.id, {
+        id: item.id,
+        deleted: true,
+        updatedAt: new Date(liveTomb.deletedAtMs).toISOString(),
+        updatedAtMs: liveTomb.deletedAtMs,
+      });
+      await clearLocalTombstone(AI_MEMORY_TOMBSTONES_KEY, item.id, liveTomb.deletedAtMs);
+      continue;
     }
     await clearPendingAiUploadRetry("memory", item.id, {
       ownerUid: uid,
@@ -2716,9 +2748,15 @@ export async function syncAiStateWithCloud(options?: {
   /** Optional cooldown for opportunistic screen-open syncs (manual/full sync
    * and secret-wallet cleanup omit this so they always run fresh). */
   minIntervalMs?: number;
+  /** Wait for any in-flight sync (which may hold a pre-secret snapshot) and
+   * run a fresh pass instead of coalescing onto the stale in-flight promise. */
+  forceFresh?: boolean;
 }): Promise<AiCloudSyncResult | null> {
   if (!options?.deps && inFlightAiSync) {
-    return inFlightAiSync;
+    if (!options?.forceFresh) {
+      return inFlightAiSync;
+    }
+    await inFlightAiSync.catch(() => null);
   }
 
   const run = (async (): Promise<AiCloudSyncResult | null> => {
@@ -2727,10 +2765,27 @@ export async function syncAiStateWithCloud(options?: {
 
     const uid = options?.expectedUserId ?? ready.uid;
     const authGen = options?.authGen ?? ready.authGen;
-    if (!options?.deps && options?.minIntervalMs && options.minIntervalMs > 0) {
+    if (
+      !options?.deps &&
+      !options?.forceFresh &&
+      options?.minIntervalMs &&
+      options.minIntervalMs > 0
+    ) {
       const recent = lastAiCloudSyncByUid.get(uid);
       if (recent && Date.now() - recent.at < options.minIntervalMs) {
-        return recent.result;
+        // Never skip when offline delete tombstones or queued retries are waiting.
+        const [memTombs, chatTombs, pendingRetries] = await Promise.all([
+          loadLocalTombstones(AI_MEMORY_TOMBSTONES_KEY).catch(() => ({} as LocalTombstoneMap)),
+          loadLocalTombstones(AI_CHAT_TOMBSTONES_KEY).catch(() => ({} as LocalTombstoneMap)),
+          getPendingAiUploadRetries().catch(() => [] as PendingAiUploadRetry[]),
+        ]);
+        const hasPendingForUid =
+          Object.values(memTombs).some((t) => t?.ownerUid === uid) ||
+          Object.values(chatTombs).some((t) => t?.ownerUid === uid) ||
+          pendingRetries.some((r) => !r.ownerUid || r.ownerUid === uid);
+        if (!hasPendingForUid) {
+          return recent.result;
+        }
       }
     }
     await assertAiSyncOwner(uid, authGen);
@@ -3337,8 +3392,12 @@ export async function syncAiStateWithCloud(options?: {
           const parent = remoteSessions.find(
             (session) => session.id === row.parentSessionId,
           );
-          if (parent && !parent.deleted && !parent.incompleteChunks) {
-            continue; // Live parent handled above.
+          const parentChunkCount =
+            parent && typeof parent.chunkCount === "number" ? parent.chunkCount : 0;
+          const isStaleBeyondParent =
+            typeof row.chunkIndex === "number" && row.chunkIndex >= parentChunkCount;
+          if (parent && !parent.deleted && !parent.incompleteChunks && !isStaleBeyondParent) {
+            continue; // Active chunk of live parent handled above.
           }
           try {
             const now = Date.now();

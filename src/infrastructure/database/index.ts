@@ -176,11 +176,13 @@ const V2_INDEXES_DDL = `
   CREATE INDEX IF NOT EXISTS idx_transactions_to_account_id ON transactions (to_account_id);
   CREATE INDEX IF NOT EXISTS idx_transactions_category_id ON transactions (category_id);
   CREATE INDEX IF NOT EXISTS idx_transactions_budget_id ON transactions (budget_id);
+  CREATE INDEX IF NOT EXISTS idx_transactions_linked_debt_payment ON transactions (linked_debt_payment_id);
   CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions (date);
   CREATE INDEX IF NOT EXISTS idx_transactions_type ON transactions (type);
   CREATE INDEX IF NOT EXISTS idx_transactions_sync_updated ON transactions (sync_updated_at);
   CREATE INDEX IF NOT EXISTS idx_categories_sync_updated ON categories (sync_updated_at);
   CREATE INDEX IF NOT EXISTS idx_budgets_sync_updated ON budgets (sync_updated_at);
+  CREATE INDEX IF NOT EXISTS idx_budgets_category_id ON budgets (category_id);
   CREATE INDEX IF NOT EXISTS idx_debts_due_date ON debts (due_date);
   CREATE INDEX IF NOT EXISTS idx_debts_category ON debts (category_id);
   CREATE INDEX IF NOT EXISTS idx_debts_sync_updated ON debts (sync_updated_at);

@@ -18,10 +18,11 @@ export function redactFinancialText(raw: string): string {
 
   let text = raw;
 
-  // 1. Redact post-transaction / available balances (Arabic & English, with or without colon)
+  // 1. Redact post-transaction / available balances (Arabic & English, with optional
+  //    colon and either prefix or suffix currency, e.g. "Avail Bal: EGP 14,500.00")
   text = text.replace(
     new RegExp(
-      `(?:الرصيد\\s*(?:المتاح|الحالي)?|المتاح|رصيدك(?:\\s*الحالي)?|رصيد\\s*الحساب|رصيد|available\\s*balance|avail\\.?\\s*bal\\.?|remaining\\s*balance|current\\s*balance|bal(?:ance)?)\\s*[:\\-]?\\s*[\\d٠-٩.,٫٬،]+\\s*${CURRENCY_SUFFIX}?`,
+      `(?:الرصيد\\s*(?:المتاح|الحالي)?|المتاح|رصيدك(?:\\s*الحالي)?|رصيد\\s*الحساب|رصيد|available\\s*balance|avail\\.?\\s*bal\\.?|remaining\\s*balance|current\\s*balance|bal(?:ance)?)\\s*[:\\-]?\\s*(?:${CURRENCY_SUFFIX}\\s*)?[\\d٠-٩.,٫٬،]+\\s*${CURRENCY_SUFFIX}?`,
       "gi",
     ),
     "[REDACTED_BALANCE]",
@@ -73,10 +74,25 @@ export function redactFinancialText(raw: string): string {
     preserve(`${num}${cur}`),
   );
 
+  // Currency-prefixed amounts: "EGP 1500.00", "USD 2,500", "LE 4579"
+  const currencyBeforeAmount = new RegExp(
+    `(${CURRENCY_SUFFIX}\\s*)([\\d٠-٩۰-۹]{4,7}(?:[.,][\\d٠-٩۰-۹]{1,2})?)(?![\\d٠-٩۰-۹])`,
+    "gi",
+  );
+  text = text.replace(currencyBeforeAmount, (_full, cur, num) =>
+    preserve(`${cur}${num}`),
+  );
+
+  // Preserve 4-digit years inside explicit calendar dates (e.g. 2026-04-12 or 12/04/2026)
+  text = text.replace(
+    /\b((?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.](?:19|20)\d{2})\b/g,
+    (dateStr) => preserve(dateStr),
+  );
+
   const TX_VERB =
-    "(?:دفعت|دفع|صرفت|اشتريت|خصم|تم\\s+خصم|حولت|تحويل|استلمت|قبضت|سحبت|سحب|أودعت|اودعت|إيداع|ايداع|بمبلغ|مبلغ|قيمة|paid|pay|spent|spend|bought|charged|debited|credited|received|withdrew|withdrawal|sent|transferred|amount)";
+    "(?:دفعت|دفع|صرفت|اشتريت|خصم|تم\\s+خصم|حولت|تحويل|استلمت|قبضت|سحبت|سحب|أودعت|اودعت|إيداع|ايداع|بمبلغ|مبلغ|قيمة|الإجمالي|الاجمالي|إجمالي|اجمالي|صافي(?:\\s+الفاتورة)?|المجموع|السعر|الخصم|الضريبة|paid|pay|spent|spend|bought|charged|debited|credited|received|withdrew|withdrawal|sent|transferred|amount|grand\\s+total|sub\\s*total|subtotal|total|net|price|tax|vat|discount)";
   const amountAfterVerb = new RegExp(
-    `(${TX_VERB}\\s*[:\-]?\\s+(?:مبلغ\\s+)?)([\\d٠-٩۰-۹]{4,7}(?:[.,][\\d٠-٩۰-۹]{1,2})?)(?![\\d٠-٩۰-۹])`,
+    `(${TX_VERB}\\s*[:\\-]?\\s+(?:مبلغ\\s+)?)([\\d٠-٩۰-۹]{4,7}(?:[.,][\\d٠-٩۰-۹]{1,2})?)(?![\\d٠-٩۰-۹])`,
     "gi",
   );
   text = text.replace(amountAfterVerb, (_full, verb, num) =>
