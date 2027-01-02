@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useState, useRef } from "react";
+import { useEffect, useCallback, useMemo, useState, useRef } from "react";
 import { useDispatch } from "react-redux";
 import { AppState, AppStateStatus } from "react-native";
 import NetInfo from "@react-native-community/netinfo";
@@ -19,6 +19,8 @@ interface SyncNotification {
   message: string;
 }
 
+const SYNC_DEBOUNCE_MS = 15_000;
+
 export const useSyncManager = () => {
   const dispatch = useDispatch<AppDispatch>();
   const [syncState, setSyncState] = useState<SyncState>({
@@ -28,9 +30,12 @@ export const useSyncManager = () => {
     syncError: null,
   });
 
-  // Add debounce to prevent rapid repeated syncs
-  const [lastSyncAttempt, setLastSyncAttempt] = useState<number>(0);
-  const SYNC_DEBOUNCE_MS = 10000; // 10 seconds
+  // Track mutable flags in refs so callbacks stay referentially stable and
+  // NetInfo / AppState listeners never tear down & re-subscribe mid-sync.
+  const isSyncingRef = useRef(false);
+  const isOnlineRef = useRef(true);
+  const lastSyncAttemptRef = useRef(0);
+  const lastAppStateRef = useRef<AppStateStatus>(AppState.currentState);
 
   // Notification callback (will be set by SyncProvider)
   const notificationCallbackRef = useRef<((notification: SyncNotification) => void) | null>(null);
@@ -38,18 +43,30 @@ export const useSyncManager = () => {
     notificationCallbackRef.current = callback;
   }, []);
 
-  // Unified sync function - now with smart sync that avoids full data pulls
+  // Unified sync function - smart sync that avoids redundant work when idle
   const performSync = useCallback(
     async (showFeedback: boolean = true, forceFullSync: boolean = false) => {
-      if (syncState.isSyncing) return;
+      if (isSyncingRef.current) return;
 
-      // Debounce sync attempts unless it's a forced full sync
+      // Debounce silent background triggers unless forced
       const now = Date.now();
-      if (!forceFullSync && !showFeedback && now - lastSyncAttempt < SYNC_DEBOUNCE_MS) {
+      if (!forceFullSync && !showFeedback && now - lastSyncAttemptRef.current < SYNC_DEBOUNCE_MS) {
         return;
       }
 
-      setLastSyncAttempt(now);
+      // Silent foreground/reconnect trigger with zero queued ops: avoid full
+      // reconciliation + AsyncStorage scans when listeners are already armed.
+      if (!forceFullSync && !showFeedback) {
+        const pending = await offlineFirstSync.getPendingOperationsCount().catch(() => 0);
+        if (pending === 0) {
+          lastSyncAttemptRef.current = now;
+          await syncService.initializeSync().catch(() => {});
+          return;
+        }
+      }
+
+      lastSyncAttemptRef.current = now;
+      isSyncingRef.current = true;
       setSyncState((prev) => ({ ...prev, isSyncing: true, syncError: null }));
 
       if (showFeedback && notificationCallbackRef.current) {
@@ -63,10 +80,11 @@ export const useSyncManager = () => {
         } else {
           // Only process pending local operations (smart sync)
           await offlineFirstSync.forceSyncAll();
-          // Initialize sync service for real-time updates (no full data pull)
+          // Ensure real-time listeners are armed (idempotent when already active)
           await syncService.initializeSync();
         }
 
+        isSyncingRef.current = false;
         setSyncState((prev) => ({
           ...prev,
           isSyncing: false,
@@ -78,6 +96,7 @@ export const useSyncManager = () => {
           notificationCallbackRef.current({ type: "success", message: "Data synced successfully" });
         }
       } catch (error) {
+        isSyncingRef.current = false;
         const errorMessage = error && typeof error === "object" && "message" in error ? (error as Error).message : "Unknown sync error";
         setSyncState((prev) => ({
           ...prev,
@@ -92,27 +111,29 @@ export const useSyncManager = () => {
         console.error("Sync error:", error);
       }
     },
-    [syncState.isSyncing, lastSyncAttempt, SYNC_DEBOUNCE_MS]
+    [dispatch]
   );
 
   // Manual refresh trigger - smart sync by default
   const refresh = useCallback(() => {
-    return performSync(true, false); // Show feedback, but use smart sync
+    return performSync(true, false);
   }, [performSync]);
 
   // Full refresh trigger - for when user explicitly wants to sync everything
   const fullRefresh = useCallback(() => {
-    return performSync(true, true); // Show feedback and force full sync
+    return performSync(true, true);
   }, [performSync]);
 
   // Instant change check - manually check for remote changes immediately
   const checkForChanges = useCallback(async () => {
-    if (syncState.isSyncing) return;
+    if (isSyncingRef.current) return;
 
     try {
+      isSyncingRef.current = true;
       setSyncState((prev) => ({ ...prev, isSyncing: true }));
       await syncService.checkForChanges();
 
+      isSyncingRef.current = false;
       setSyncState((prev) => ({
         ...prev,
         isSyncing: false,
@@ -124,6 +145,7 @@ export const useSyncManager = () => {
         notificationCallbackRef.current({ type: "success", message: "Change check completed" });
       }
     } catch (error) {
+      isSyncingRef.current = false;
       const errorMessage = error && typeof error === "object" && "message" in error ? (error as Error).message : "Change check failed";
 
       setSyncState((prev) => ({
@@ -136,31 +158,37 @@ export const useSyncManager = () => {
         notificationCallbackRef.current({ type: "error", message: `Change check failed: ${errorMessage}` });
       }
     }
-  }, [syncState.isSyncing]);
+  }, []);
 
-  // Network state monitoring
+  // Network state monitoring (subscribed once; never torn down on sync ticks)
   useEffect(() => {
     const unsubscribe = NetInfo.addEventListener((state) => {
-      const wasOffline = !syncState.isOnline;
+      const wasOffline = !isOnlineRef.current;
       const isNowOnline = state.isConnected ?? false;
 
-      setSyncState((prev) => ({ ...prev, isOnline: isNowOnline }));
+      if (isOnlineRef.current !== isNowOnline) {
+        isOnlineRef.current = isNowOnline;
+        setSyncState((prev) =>
+          prev.isOnline === isNowOnline ? prev : { ...prev, isOnline: isNowOnline },
+        );
+      }
 
-      // Auto-sync when coming back online (only pending operations, not full sync)
+      // Auto-sync when coming back online
       if (wasOffline && isNowOnline) {
-        performSync(false, false); // Smart sync, no feedback
+        void performSync(false, false);
       }
     });
 
     return unsubscribe;
-  }, [syncState.isOnline, performSync]);
+  }, [performSync]);
 
-  // App state monitoring
+  // App state monitoring (only react to real background -> active transitions)
   useEffect(() => {
     const handleAppStateChange = (nextAppState: AppStateStatus) => {
-      if (nextAppState === "active" && syncState.isOnline) {
-        // Auto-sync when app becomes active (only pending operations, not full sync)
-        performSync(false, false); // Smart sync, no feedback
+      const prev = lastAppStateRef.current;
+      lastAppStateRef.current = nextAppState;
+      if (prev === "background" && nextAppState === "active" && isOnlineRef.current) {
+        void performSync(false, false);
       }
     };
 
@@ -169,76 +197,58 @@ export const useSyncManager = () => {
     return () => {
       subscription?.remove();
     };
-  }, [syncState.isOnline, performSync]);
+  }, [performSync]);
 
-  // Initial sync on mount - only sync pending operations, not full sync
+  // Initial sync on mount - coalesces with bootstrap/AuthContext via automaticSyncOnOpen
   useEffect(() => {
+    let cancelled = false;
     const initializeSync = async () => {
-      // Don't initialize sync immediately - wait a bit for the app to fully load
       await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (cancelled || !isOnlineRef.current) return;
 
-      if (syncState.isOnline) {
-        try {
-          setSyncState((prev) => ({ ...prev, isSyncing: true }));
-
-          // Wait for database to be fully initialized before syncing
-          const dbManager = require("../../database").DatabaseManager.getInstance();
-          if (!dbManager.isReady()) {
-            // Wait for database to be ready
-            let retries = 0;
-            while (!dbManager.isReady() && retries < 10) {
-              await new Promise((resolve) => setTimeout(resolve, 500));
-              retries++;
-            }
-            if (!dbManager.isReady()) {
-              throw new Error("Database failed to initialize within timeout");
-            }
+      try {
+        const dbManager = require("../../database").DatabaseManager.getInstance();
+        if (!dbManager.isReady()) {
+          let retries = 0;
+          while (!dbManager.isReady() && retries < 10 && !cancelled) {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            retries++;
           }
-          await offlineFirstSync.forceSyncAll();
-          await syncService.initializeSync();
+          if (cancelled || !dbManager.isReady()) return;
+        }
+        await offlineFirstSync.automaticSyncOnOpen();
+        if (!cancelled) {
           setSyncState((prev) => ({
             ...prev,
             isSyncing: false,
             lastSyncTime: new Date(),
             syncError: null,
           }));
-        } catch (error) {
-          console.error("❌ Initial sync setup failed:", error);
-          let errorMessage = "Initial sync failed";
-
-          if (error && typeof error === "object") {
-            if ("message" in error && typeof error.message === "string") {
-              errorMessage = error.message;
-            } else if (typeof error.toString === "function") {
-              errorMessage = error.toString();
-            }
-          }
-
-          setSyncState((prev) => ({
-            ...prev,
-            isSyncing: false,
-            syncError: errorMessage,
-          }));
         }
+      } catch (error) {
+        console.error("❌ Initial sync setup failed:", error);
       }
     };
 
-    // Use setTimeout to avoid blocking the main thread during initialization
     const timeoutId = setTimeout(initializeSync, 100);
 
     return () => {
+      cancelled = true;
       clearTimeout(timeoutId);
     };
-  }, []); // Only run once on mount
+  }, []);
 
-  return {
-    syncState,
-    refresh,
-    fullRefresh,
-    checkForChanges,
-    performSync,
-    setNotificationCallback,
-  };
+  return useMemo(
+    () => ({
+      syncState,
+      refresh,
+      fullRefresh,
+      checkForChanges,
+      performSync,
+      setNotificationCallback,
+    }),
+    [syncState, refresh, fullRefresh, checkForChanges, performSync, setNotificationCallback],
+  );
 };
 
 export default useSyncManager;

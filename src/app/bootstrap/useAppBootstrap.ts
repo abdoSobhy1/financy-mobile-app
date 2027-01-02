@@ -23,16 +23,22 @@ import { store } from "../store";
 import { initializeFirebase } from "../../infrastructure/firebase/client";
 import {
   fetchBudgets,
+  markManySynced as markManyBudgetsSynced,
   markSynced as markBudgetSynced,
 } from "../../features/budgets/store/budgetsSlice";
 import {
   fetchCategories,
+  markManySynced as markManyCategoriesSynced,
   markSynced as markCategorySynced,
 } from "../../features/categories/store/categoriesSlice";
-import { markSynced as markDebtSynced } from "../../features/debts/store/debtsSlice";
+import {
+  markManySynced as markManyDebtsSynced,
+  markSynced as markDebtSynced,
+} from "../../features/debts/store/debtsSlice";
 import {
   fetchDashboardAggregates,
   invalidateTransactions,
+  markManySynced as markManyTransactionsSynced,
   markSynced as markTransactionSynced,
 } from "../../features/transactions/store/transactionsSlice";
 import { walletService } from "../../features/wallets/services/walletService";
@@ -73,20 +79,21 @@ import { AlertService } from "../../shared/services/AlertService";
 
 SplashScreen.preventAutoHideAsync();
 
-registerSyncDispatchListener((tableName, recordId) => {
+registerSyncDispatchListener((tableName, recordId, batchRecordIds) => {
+  const ids = batchRecordIds && batchRecordIds.length > 0 ? batchRecordIds : null;
   switch (tableName) {
     case "transactions":
-      store.dispatch(markTransactionSynced(recordId));
+      store.dispatch(ids ? markManyTransactionsSynced(ids) : markTransactionSynced(recordId));
       break;
     case "budgets":
-      store.dispatch(markBudgetSynced(recordId));
+      store.dispatch(ids ? markManyBudgetsSynced(ids) : markBudgetSynced(recordId));
       break;
     case "categories":
-      store.dispatch(markCategorySynced(recordId));
+      store.dispatch(ids ? markManyCategoriesSynced(ids) : markCategorySynced(recordId));
       break;
     case "debts":
     case "debt_payments":
-      store.dispatch(markDebtSynced(recordId));
+      store.dispatch(ids ? markManyDebtsSynced(ids) : markDebtSynced(recordId));
       break;
     default:
       break;
@@ -146,10 +153,18 @@ export function useAppBootstrap() {
         console.warn("Deferred Firebase/sync init warning:", e);
       }
 
-      // Reschedule local notifications & refresh home-screen widget on foreground resume
+      // Reschedule local notifications & refresh home-screen widget on genuine
+      // background -> foreground resume (avoid thrashing SQLite/Redux on quick
+      // system dialogs or notification-shade pulls).
+      let lastAppState = AppState.currentState;
+      let lastForegroundRefreshAt = 0;
       appStateListener = AppState.addEventListener("change", (nextAppState) => {
-        if (nextAppState === "active") {
-          store.dispatch(invalidateTransactions());
+        const wasBackground = lastAppState === "background";
+        lastAppState = nextAppState;
+        if (nextAppState === "active" && wasBackground) {
+          const nowMs = Date.now();
+          if (nowMs - lastForegroundRefreshAt < 4_000) return;
+          lastForegroundRefreshAt = nowMs;
           NotificationService.getInstance()
             .checkAndRescheduleIfNeeded()
             .catch(() => {});
@@ -159,7 +174,11 @@ export function useAppBootstrap() {
             })
             .catch(() => {});
           if (Platform.OS === "android") {
-            drainPendingWidgetLog().catch(() => {});
+            drainPendingWidgetLog()
+              .then((drained) => {
+                if (drained) store.dispatch(invalidateTransactions());
+              })
+              .catch(() => {});
             syncWidgetSnapshot().catch(() => {});
           }
         }
@@ -296,15 +315,20 @@ export function useAppBootstrap() {
       }
     };
 
-    const drainPendingWidgetLog = async () => {
-      if (Platform.OS !== "android") return;
+    const drainPendingWidgetLog = async (): Promise<boolean> => {
+      if (Platform.OS !== "android") return false;
+      let hadWork = false;
       try {
         const { drainPendingNativeNudgeActions } = require("../../infrastructure/notifications/nudgeActionBackground");
-        await drainPendingNativeNudgeActions().catch(() => {});
+        const nudgeRes = await drainPendingNativeNudgeActions().catch(() => null);
+        if (nudgeRes && Number(nudgeRes.processed || 0) > 0) hadWork = true;
       } catch {}
       try {
         const { drainPendingWidgetLogs } = require("../../features/wallets/services/widgetDataService");
         const drainResult = await drainPendingWidgetLogs();
+        if (drainResult && Number(drainResult.processed || drainResult.queued || 0) > 0) {
+          hadWork = true;
+        }
         if (drainResult?.noCashWallet > 0) {
           AlertService.alert(
             "Add a Cash wallet first",
@@ -315,6 +339,7 @@ export function useAppBootstrap() {
       } catch (e) {
         console.warn("[Bootstrap] Could not recover pending widget logs:", e);
       }
+      return hadWork;
     };
 
     const initReadyPromise = initApp();

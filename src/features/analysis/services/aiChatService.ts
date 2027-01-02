@@ -1496,6 +1496,31 @@ export async function getAiChatSessions(): Promise<AiChatSession[]> {
   return [];
 }
 
+const pendingDirectChatPushes = new Map<string, AiChatSession>();
+let directChatPushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleDirectChatPush(session: AiChatSession): void {
+  pendingDirectChatPushes.set(session.id, session);
+  if (directChatPushTimer) clearTimeout(directChatPushTimer);
+  directChatPushTimer = setTimeout(() => {
+    directChatPushTimer = null;
+    const batch = Array.from(pendingDirectChatPushes.values());
+    pendingDirectChatPushes.clear();
+    try {
+      const {
+        pushAiChatSessionToCloud,
+        reportDirectAiUploadFailure,
+      } = require("./aiCloudSyncService");
+      for (const s of batch) {
+        void pushAiChatSessionToCloud(s).catch((err: unknown) => {
+          void reportDirectAiUploadFailure("chat", s.id, err, s);
+        });
+      }
+    } catch {}
+  }, 200);
+  (directChatPushTimer as any)?.unref?.();
+}
+
 export async function saveAiChatSession(
   session: AiChatSession,
 ): Promise<AiChatSession[]> {
@@ -1518,22 +1543,17 @@ export async function saveAiChatSession(
     await writeSessions(merged);
     const { canPushToCloud } = await resolveChatOwnerForWrite(existing.length > 0);
     if (canPushToCloud) {
-      try {
-        const {
-          pushAiChatSessionToCloud,
-          reportDirectAiUploadFailure,
-        } = require("./aiCloudSyncService");
-        void pushAiChatSessionToCloud(updatedSession).catch((err: unknown) => {
-          void reportDirectAiUploadFailure(
-            "chat",
-            updatedSession.id,
-            err,
-            updatedSession,
-          );
-        });
-      } catch {}
+      // Debounced latest-wins direct upload: a chat turn saves 2-4 times
+      // (user msg, reply, voice, memory); pushing each save ran a full
+      // secret scan + cloud write per save and saturated the JS thread.
+      scheduleDirectChatPush(updatedSession);
     }
-    return getAiChatSessions();
+    // Return the merged list we already have instead of re-parsing the
+    // entire sessions blob from AsyncStorage on every save.
+    return [...merged]
+      .filter((s) => s.messages.length > 0)
+      .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""))
+      .slice(0, MAX_STORED_SESSIONS);
   } catch (error) {
     console.warn("[AiChatService] Failed to save chat session:", error);
     return [];

@@ -31,6 +31,7 @@ export class AuthService {
   private static readonly SESSION_DURATION = AUTH_SESSION_DURATION;
   private static readonly LAST_USER_KEY = AUTH_LAST_USER_KEY;
   private static readonly PENDING_WIPE_KEY = AUTH_PENDING_WIPE_KEY;
+  private pendingWipeCached: boolean | null = null;
 
   // Mutex + generation counter serializing all auth transitions (signOut, signIn, signUp, signInAsGuest).
   // Guarantees sign-in never races sign-out wipe, no sync runs during a transition,
@@ -204,6 +205,11 @@ export class AuthService {
       await clearNativeNudgeState?.().catch(() => {});
     } catch {}
 
+    try {
+      const { invalidateSecretContextCache } = require("../../analysis/services/aiCloudSyncService");
+      invalidateSecretContextCache?.();
+    } catch {}
+
     await clearAllSyncMetadata();
 
     try {
@@ -232,6 +238,7 @@ export class AuthService {
       AuthService.PENDING_WIPE_KEY,
       JSON.stringify({ reason, createdAt: Date.now() }),
     );
+    this.pendingWipeCached = true;
 
     await this.stopBackgroundSync();
     await clearAllSyncMetadata();
@@ -242,6 +249,7 @@ export class AuthService {
 
     await this.wipeUserScopedLocalState();
     await AsyncStorage.removeItem(AuthService.PENDING_WIPE_KEY);
+    this.pendingWipeCached = false;
   }
 
   /**
@@ -250,7 +258,24 @@ export class AuthService {
    */
   public async hasPendingAuthWipe(): Promise<boolean> {
     const pendingRaw = await AsyncStorage.getItem(AuthService.PENDING_WIPE_KEY).catch(() => null);
-    return Boolean(pendingRaw);
+    this.pendingWipeCached = Boolean(pendingRaw);
+    return this.pendingWipeCached;
+  }
+
+  /** Synchronous cached view for per-document hot paths (delta/restore/push guards
+   * run before every local write; AsyncStorage reads there saturated the JS thread).
+   * Null = unknown yet, callers check the async variant at batch entry. */
+  public hasPendingAuthWipeSync(): boolean | null {
+    return this.pendingWipeCached;
+  }
+
+  public getCurrentFirebaseUidSync(): string | null {
+    try {
+      const u = this.getAuth().currentUser;
+      return u && !u.isAnonymous ? u.uid : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -260,8 +285,10 @@ export class AuthService {
   public async completePendingAuthWipeIfNeeded(): Promise<boolean> {
     const pendingRaw = await AsyncStorage.getItem(AuthService.PENDING_WIPE_KEY).catch(() => null);
     if (!pendingRaw) {
+      this.pendingWipeCached = false;
       return false;
     }
+    this.pendingWipeCached = true;
     await this.performDurableLocalWipe("startup_retry");
     return true;
   }

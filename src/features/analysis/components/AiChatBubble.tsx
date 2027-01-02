@@ -63,7 +63,7 @@ function containsArabic(text: string): boolean {
   return /[\u0600-\u06FF]/.test(text);
 }
 
-export function AiChatBubble({
+function AiChatBubbleInner({
   message,
   isLastMessage,
   showFollowUps,
@@ -1143,6 +1143,11 @@ export function AiChatBubble({
     </View>
   );
 }
+
+export const AiChatBubble: React.FC<AiChatBubbleProps> =
+  typeof React.memo === "function"
+    ? React.memo(AiChatBubbleInner)
+    : AiChatBubbleInner;
 
 const BUBBLE_RADIUS = RADIUS.lg; // 20
 const BUBBLE_TAIL_RADIUS = RADIUS.sm; // 10

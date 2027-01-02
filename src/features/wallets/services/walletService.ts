@@ -246,6 +246,11 @@ export const walletService = {
         });
       }
 
+      try {
+        const { invalidateSecretContextCache } = require("../../analysis/services/aiCloudSyncService");
+        invalidateSecretContextCache?.();
+      } catch {}
+
       return this.getWallets();
     } finally {
       isAddingWallet = false;
@@ -260,6 +265,11 @@ export const walletService = {
     const before = await db.wallets.getWalletById(id).catch(() => null);
     await db.wallets.updateWallet(id, updates);
 
+    try {
+      const { invalidateSecretContextCache } = require("../../analysis/services/aiCloudSyncService");
+      invalidateSecretContextCache?.();
+    } catch {}
+
     // Newly-secret wallet: old AI chat/memory cloud copies may still hold
     // its name, transactions, and amounts. Run the AI sync cleanup now;
     // if it cannot complete, queue it durably instead of forgetting.
@@ -269,10 +279,12 @@ export const walletService = {
     if (becameSecret) {
       try {
         const {
+          invalidateSecretContextCache,
           syncAiStateWithCloud,
           queueSecretCloudCleanup,
           notifyAiCloudSyncError,
         } = require("../../analysis/services/aiCloudSyncService");
+        invalidateSecretContextCache?.();
         void syncAiStateWithCloud()
           .then(async (res: any) => {
             if (!res || (Array.isArray(res.errors) && res.errors.length > 0)) {
@@ -294,6 +306,10 @@ export const walletService = {
   async deleteWallet(id: string): Promise<WalletAccount[]> {
     const db = await getDb();
     await db.wallets.deleteWallet(id);
+    try {
+      const { invalidateSecretContextCache } = require("../../analysis/services/aiCloudSyncService");
+      invalidateSecretContextCache?.();
+    } catch {}
     return this.getWallets();
   },
 

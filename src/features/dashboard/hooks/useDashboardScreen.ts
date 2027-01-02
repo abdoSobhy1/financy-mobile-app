@@ -281,6 +281,14 @@ export function useDashboardScreen() {
     }
   }, []);
 
+  const budgetsMapRef = useRef(budgetsMap);
+  budgetsMapRef.current = budgetsMap;
+  const lastInsightRefreshRef = useRef<{ at: number; version: number; showAi: boolean }>({
+    at: 0,
+    version: -1,
+    showAi: false,
+  });
+
   const loadDashboardAggregates = useCallback(
     async (force = false) => {
       try {
@@ -290,7 +298,7 @@ export function useDashboardScreen() {
         setWallets(loadedWallets);
         syncDefaultTransferPair(loadedWallets);
 
-        const budgetInputs = Object.values(budgetsMap).map((b) => ({
+        const budgetInputs = Object.values(budgetsMapRef.current).map((b) => ({
           id: b.id,
           categoryId: b.categoryId,
           deleted: b.deleted,
@@ -322,32 +330,48 @@ export function useDashboardScreen() {
           }),
         );
 
-        // Refresh Review Inbox proposals (C1) and daily proactive / spaced AI Arabic insight
+        // Refresh Review Inbox proposals (C1) and daily proactive / spaced AI
+        // Arabic insight — skip redundant recalculation on quick tab switches
+        // when dataVersion has not changed within 15s.
         listPendingProposals()
           .then((items) => setPendingProposals(items))
           .catch(() => {});
-        Promise.all([
-          computeDailyProactiveInsight().catch(() => null),
-          showAiChat ? getHomeAiInsightForNow().catch(() => null) : Promise.resolve(null),
-        ])
-          .then(([localInsight, aiInsight]) => {
-            // Keep urgent 48h payment obligations first; otherwise prefer current time-of-day Arabic AI brief
-            if (localInsight?.type === "upcoming_obligation") {
-              setDailyInsight(localInsight);
-            } else if (aiInsight) {
-              setDailyInsight(aiInsight);
-            } else if (localInsight) {
-              setDailyInsight(localInsight);
-            } else {
-              setDailyInsight(null);
-            }
-          })
-          .catch(() => {});
+        const nowMs = Date.now();
+        const prevInsight = lastInsightRefreshRef.current;
+        if (
+          force ||
+          prevInsight.version !== dataVersion ||
+          prevInsight.showAi !== showAiChat ||
+          nowMs - prevInsight.at >= 15_000
+        ) {
+          lastInsightRefreshRef.current = {
+            at: nowMs,
+            version: dataVersion,
+            showAi: showAiChat,
+          };
+          Promise.all([
+            computeDailyProactiveInsight().catch(() => null),
+            showAiChat ? getHomeAiInsightForNow().catch(() => null) : Promise.resolve(null),
+          ])
+            .then(([localInsight, aiInsight]) => {
+              // Keep urgent 48h payment obligations first; otherwise prefer current time-of-day Arabic AI brief
+              if (localInsight?.type === "upcoming_obligation") {
+                setDailyInsight(localInsight);
+              } else if (aiInsight) {
+                setDailyInsight(aiInsight);
+              } else if (localInsight) {
+                setDailyInsight(localInsight);
+              } else {
+                setDailyInsight(null);
+              }
+            })
+            .catch(() => {});
+        }
       } catch (error) {
         console.error("Failed to load dashboard aggregates:", error);
       }
     },
-    [dispatch, billingRange, budgetsMap, syncDefaultTransferPair, showAiChat],
+    [dispatch, billingRange, syncDefaultTransferPair, showAiChat, dataVersion],
   );
 
   useEffect(() => {

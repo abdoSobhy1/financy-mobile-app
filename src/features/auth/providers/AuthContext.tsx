@@ -1,5 +1,5 @@
 // Authentication Context Provider
-import React, { createContext, useContext, useEffect, useRef, ReactNode } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useRef, ReactNode } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { RootState, AppDispatch } from "../../../app/store";
 import { setUser, initializeAuth } from "../store/authSlice";
@@ -130,12 +130,15 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     };
   }, [dispatch]);
 
-  const contextValue: AuthContextType = {
-    user,
-    loading,
-    error,
-    isAuthenticated,
-  };
+  const contextValue = useMemo<AuthContextType>(
+    () => ({
+      user,
+      loading,
+      error,
+      isAuthenticated,
+    }),
+    [user, loading, error, isAuthenticated],
+  );
 
   return <AuthContext.Provider value={contextValue}>{children}</AuthContext.Provider>;
 };

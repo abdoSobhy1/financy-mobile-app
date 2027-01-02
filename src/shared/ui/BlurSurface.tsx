@@ -2,6 +2,7 @@ import React, {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -145,9 +146,13 @@ export const AppBlurProvider: React.FC<{
   }, []);
 
   const useNativeLiquidGlass = Boolean(getNativeLiquidGlass());
+  const blurContextValue = useMemo(
+    () => ({ appTargetRef, readyTick }),
+    [readyTick],
+  );
 
   return (
-    <AppBlurContext.Provider value={{ appTargetRef, readyTick }}>
+    <AppBlurContext.Provider value={blurContextValue}>
       <View style={[styles.root, { backgroundColor: colors.background }]}>
         {useNativeLiquidGlass ? (
           <View

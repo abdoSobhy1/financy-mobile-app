@@ -1,4 +1,4 @@
-import React, { createContext, useContext, ReactNode, useEffect, useId, useSyncExternalStore } from "react";
+import React, { createContext, useContext, useMemo, ReactNode, useEffect, useId, useSyncExternalStore } from "react";
 import { View, StyleSheet } from "react-native";
 import { ToastAction, ToastConfig, ToastContainer, useToast as useToastHook } from "./Toast";
 import { toastHosts } from "./toastHosts";
@@ -43,19 +43,29 @@ export interface ToastContextType {
   ToastComponent: React.FC;
 }
 
-const ToastContext = createContext<ToastContextType | undefined>(undefined);
+const EMPTY_TOASTS: ToastConfig[] = [];
+const NOOP_TOAST_COMPONENT: React.FC = () => null;
+
+// Split stable action callbacks from live `toasts` state so showing or
+// dismissing a toast only re-renders ToastOverlay, never the ~20 screens
+// and providers that call useToast() for showSuccess/showError/showToast.
+const ToastActionsContext = createContext<ToastContextType | undefined>(undefined);
+const ToastStateContext = createContext<{
+  toasts: ToastConfig[];
+  dismissToast: (id: string) => void;
+} | undefined>(undefined);
 
 export const ToastOverlay: React.FC<{ visible?: boolean; priority?: number }> = ({ visible = true, priority = 0 }) => {
-  const context = useContext(ToastContext);
+  const state = useContext(ToastStateContext);
   const hostId = useId();
   const activeHost = useSyncExternalStore(toastHosts.subscribe, toastHosts.getActive, toastHosts.getActive);
   useEffect(() => visible ? toastHosts.register(hostId, priority) : undefined, [hostId, priority, visible]);
-  if (!visible || activeHost !== hostId || !context || context.toasts.length === 0) return null;
+  if (!visible || activeHost !== hostId || !state || state.toasts.length === 0) return null;
   return (
     <View
       style={[StyleSheet.absoluteFill, { zIndex: 99999, elevation: 999 }]}
       pointerEvents="box-none">
-      <ToastContainer toasts={context.toasts} onDismiss={context.dismissToast} />
+      <ToastContainer toasts={state.toasts} onDismiss={state.dismissToast} />
     </View>
   );
 };
@@ -78,7 +88,6 @@ export const ToastProvider: React.FC<ToastProviderProps> = ({
     clearAllToasts,
     dismissToast,
     toasts,
-    ToastComponent,
   } = useToastHook();
 
   useEffect(() => {
@@ -88,25 +97,35 @@ export const ToastProvider: React.FC<ToastProviderProps> = ({
     };
   }, [showToast]);
 
-  const contextValue: ToastContextType = {
-    toasts,
-    dismissToast,
-    showToast,
-    showSuccess,
-    showError,
-    showWarning,
-    showInfo,
-    clearAllToasts,
-    ToastComponent,
-  };
+  const actionsValue = useMemo<ToastContextType>(
+    () => ({
+      toasts: EMPTY_TOASTS,
+      dismissToast,
+      showToast,
+      showSuccess,
+      showError,
+      showWarning,
+      showInfo,
+      clearAllToasts,
+      ToastComponent: NOOP_TOAST_COMPONENT,
+    }),
+    [dismissToast, showToast, showSuccess, showError, showWarning, showInfo, clearAllToasts],
+  );
+
+  const stateValue = useMemo(
+    () => ({ toasts, dismissToast }),
+    [toasts, dismissToast],
+  );
 
   return (
-    <ToastContext.Provider value={contextValue}>
-      <View style={styles.container} pointerEvents="box-none">
-        {children}
-        {renderOverlay && <ToastOverlay />}
-      </View>
-    </ToastContext.Provider>
+    <ToastActionsContext.Provider value={actionsValue}>
+      <ToastStateContext.Provider value={stateValue}>
+        <View style={styles.container} pointerEvents="box-none">
+          {children}
+          {renderOverlay && <ToastOverlay />}
+        </View>
+      </ToastStateContext.Provider>
+    </ToastActionsContext.Provider>
   );
 };
 
@@ -117,10 +136,10 @@ const styles = StyleSheet.create({
 });
 
 export const useToast = (): ToastContextType => {
-  const context = useContext(ToastContext);
+  const context = useContext(ToastActionsContext);
   if (context === undefined) {
     return {
-      toasts: [],
+      toasts: EMPTY_TOASTS,
       dismissToast: () => {},
       showToast: () => {},
       showSuccess: () => {},
@@ -128,7 +147,7 @@ export const useToast = (): ToastContextType => {
       showWarning: () => {},
       showInfo: () => {},
       clearAllToasts: () => {},
-      ToastComponent: () => null,
+      ToastComponent: NOOP_TOAST_COMPONENT,
     };
   }
   return context;

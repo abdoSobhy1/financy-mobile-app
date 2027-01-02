@@ -22,6 +22,7 @@ import Animated, {
   FadeIn,
   interpolate,
   runOnJS,
+  useAnimatedKeyboard,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
@@ -156,6 +157,29 @@ export const AiChatScreen: React.FC = () => {
   } = useAiChatScreen();
 
   const insets = useSafeAreaInsets();
+  // Edge-to-edge Android does not resize the window for the keyboard, and
+  // KeyboardAvoidingView "height" only reacts to the late keyboardDidShow
+  // event, leaving the composer hidden behind the keyboard for moments.
+  // Drive both the floating composer and a bottom spacer below the FlatList
+  // frame-by-frame from the IME animation so neither composer nor messages
+  // are obscured.
+  const keyboard = useAnimatedKeyboard();
+  const composerKeyboardStyle = useAnimatedStyle(() => ({
+    transform: [
+      {
+        translateY:
+          Platform.OS === "android"
+            ? -Math.max(0, keyboard.height.value - insets.bottom)
+            : 0,
+      },
+    ],
+  }));
+  const androidKeyboardSpacerStyle = useAnimatedStyle(() => ({
+    height:
+      Platform.OS === "android"
+        ? Math.max(0, keyboard.height.value - insets.bottom)
+        : 0,
+  }));
   const { colors, glass, glow, isDark } = useAppTheme();
   const { width: screenWidth } = useWindowDimensions();
   const listRef = useRef<FlatList<any>>(null);
@@ -187,6 +211,89 @@ export const AiChatScreen: React.FC = () => {
       });
     },
     [drawerProgress, setShowDrawer, showDrawer],
+  );
+
+  const keyExtractor = useCallback((item: any) => item.id, []);
+
+  const handleSelectFollowUp = useCallback(
+    (prompt: string) => {
+      sendMessage(prompt);
+    },
+    [sendMessage],
+  );
+
+  const handlePressImage = useCallback((uris: string[], imgIdx: number) => {
+    setImagePreview({ uris, index: imgIdx });
+  }, []);
+
+  const renderChatItem = useCallback(
+    ({ item, index }: { item: any; index: number }) => {
+      const isLast = index === messages.length - 1;
+      const isPlayingThis = playingMessageId === item.id;
+      const isStreamingThisText = streamingMessageId === item.id;
+      const isStreamingThisVoice = streamingVoiceMessageId === item.id;
+      return (
+        <Animated.View entering={FadeIn.duration(180)}>
+          <AiChatBubble
+            message={item}
+            isLastMessage={isLast}
+            showFollowUps={
+              isLast &&
+              !isSending &&
+              !isStreamingThisText &&
+              regeneratingMessageId !== item.id
+            }
+            disabled={isSending}
+            isStreamingText={isStreamingThisText}
+            isRegenerating={regeneratingMessageId === item.id}
+            regeneratingStatusText={statusText}
+            isStreamingVoice={isStreamingThisVoice}
+            isPlayingAudio={isPlayingThis}
+            isLoadingSpeech={loadingSpeechMessageId === item.id}
+            isConfirmingProposal={confirmingProposalMessageId === item.id}
+            playbackPositionMs={isPlayingThis ? playbackPositionMs : 0}
+            playbackDurationMs={
+              isPlayingThis ? playbackDurationMs : item.audioDurationMs || 0
+            }
+            onTogglePlayVoice={handleTogglePlayVoice}
+            onSeekVoice={handleSeekVoice}
+            onSkipVoice={handleSkipVoice}
+            onRetry={handleRetryMessage}
+            onSwitchVersion={handleSwitchMessageVersion}
+            onLongPress={handleOpenMessageMenu}
+            onEditProposalAction={handleEditProposedAction}
+            onConfirmProposal={handleConfirmProposedActions}
+            onCancelProposal={handleCancelProposedActions}
+            onSelectFollowUp={handleSelectFollowUp}
+            onPressImage={handlePressImage}
+          />
+        </Animated.View>
+      );
+    },
+    [
+      messages.length,
+      playingMessageId,
+      streamingMessageId,
+      streamingVoiceMessageId,
+      isSending,
+      regeneratingMessageId,
+      statusText,
+      loadingSpeechMessageId,
+      confirmingProposalMessageId,
+      playbackPositionMs,
+      playbackDurationMs,
+      handleTogglePlayVoice,
+      handleSeekVoice,
+      handleSkipVoice,
+      handleRetryMessage,
+      handleSwitchMessageVersion,
+      handleOpenMessageMenu,
+      handleEditProposedAction,
+      handleConfirmProposedActions,
+      handleCancelProposedActions,
+      handleSelectFollowUp,
+      handlePressImage,
+    ],
   );
 
   // Sync programmatic drawer state changes (e.g. Clear All closing drawer)
@@ -487,7 +594,7 @@ export const AiChatScreen: React.FC = () => {
           <AmbientGlowBackground variant="minimal" />
           <KeyboardAvoidingView
             style={{ flex: 1 }}
-            behavior={Platform.OS === "ios" ? "padding" : "height"}
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
             keyboardVerticalOffset={0}
           >
             {/* Header + Context Bar */}
@@ -702,7 +809,10 @@ export const AiChatScreen: React.FC = () => {
               <FlatList
                 ref={listRef}
                 data={messages}
-                keyExtractor={(item) => item.id}
+                keyExtractor={keyExtractor}
+                initialNumToRender={12}
+                maxToRenderPerBatch={8}
+                windowSize={7}
                 contentContainerStyle={[
                   styles.listContent,
                   {
@@ -713,60 +823,7 @@ export const AiChatScreen: React.FC = () => {
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
                 onScrollBeginDrag={handleDismissMessageMenu}
-                renderItem={({ item, index }) => {
-                  const isLast = index === messages.length - 1;
-                  const isPlayingThis = playingMessageId === item.id;
-                  const isStreamingThisText = streamingMessageId === item.id;
-                  const isStreamingThisVoice =
-                    streamingVoiceMessageId === item.id;
-                  return (
-                    <Animated.View
-                      entering={FadeIn.duration(180)}
-                    >
-                      <AiChatBubble
-                    message={item}
-                    isLastMessage={isLast}
-                    showFollowUps={
-                      isLast &&
-                      !isSending &&
-                      !isStreamingThisText &&
-                      regeneratingMessageId !== item.id
-                    }
-                    disabled={isSending}
-                    isStreamingText={isStreamingThisText}
-                    isRegenerating={regeneratingMessageId === item.id}
-                    regeneratingStatusText={statusText}
-                    isStreamingVoice={isStreamingThisVoice}
-                    isPlayingAudio={isPlayingThis}
-                    isLoadingSpeech={loadingSpeechMessageId === item.id}
-                    isConfirmingProposal={
-                      confirmingProposalMessageId === item.id
-                    }
-                    playbackPositionMs={
-                      isPlayingThis ? playbackPositionMs : 0
-                    }
-                    playbackDurationMs={
-                      isPlayingThis
-                        ? playbackDurationMs
-                        : item.audioDurationMs || 0
-                    }
-                    onTogglePlayVoice={handleTogglePlayVoice}
-                    onSeekVoice={handleSeekVoice}
-                    onSkipVoice={handleSkipVoice}
-                    onRetry={handleRetryMessage}
-                    onSwitchVersion={handleSwitchMessageVersion}
-                    onLongPress={handleOpenMessageMenu}
-                    onEditProposalAction={handleEditProposedAction}
-                    onConfirmProposal={handleConfirmProposedActions}
-                    onCancelProposal={handleCancelProposedActions}
-                    onSelectFollowUp={(prompt) => sendMessage(prompt)}
-                    onPressImage={(uris, imgIdx) =>
-                      setImagePreview({ uris, index: imgIdx })
-                    }
-                      />
-                    </Animated.View>
-                  );
-                }}
+                renderItem={renderChatItem}
               ListEmptyComponent={
                 <View style={styles.emptyWrap}>
                   <View
@@ -885,17 +942,21 @@ export const AiChatScreen: React.FC = () => {
                 ) : null
               }
             />
+            <Animated.View style={androidKeyboardSpacerStyle} />
             </ChatBackdropTarget>
 
             {/* Floating Bottom Recording Strip + Blurred Composer Bar */}
-            <View
-              style={{
-                position: "absolute",
-                left: 0,
-                right: 0,
-                bottom: 0,
-                zIndex: 20,
-              }}
+            <Animated.View
+              style={[
+                {
+                  position: "absolute",
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  zIndex: 20,
+                },
+                composerKeyboardStyle,
+              ]}
             >
             {/* Active Voice Recording Strip */}
             {isRecording ? (
@@ -1279,7 +1340,7 @@ export const AiChatScreen: React.FC = () => {
                 )}
               </BlurSurface>
             </View>
-            </View>
+            </Animated.View>
             </View>
           </KeyboardAvoidingView>
 

@@ -1,6 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo from "@react-native-community/netinfo";
-import { collection, doc, getDocsFromServer, setDoc } from "firebase/firestore";
+import { collection, doc, getDocsFromServer, query, setDoc, where } from "firebase/firestore";
 import { getFirestoreInstance, getFirebaseAuth } from "../../../infrastructure/firebase/client";
 import { DatabaseManager } from "../../../infrastructure/database";
 import { authService } from "../../auth/services/authService";
@@ -493,7 +493,31 @@ function addFormattedSecretAmount(set: Set<string>, rawAmount: number): void {
   }
 }
 
+let secretCtxInFlight: Promise<SecretWalletRedactionContext> | null = null;
+let cachedSecretCtx: {
+  fingerprint: string;
+  ctx: SecretWalletRedactionContext;
+} | null = null;
+
+/** Call when a wallet becomes/stops being secret or on local wipe so
+ * redaction never reuses a stale context. */
+export function invalidateSecretContextCache(): void {
+  secretCtxInFlight = null;
+  cachedSecretCtx = null;
+  lastAiCloudSyncByUid.clear();
+}
+
 export async function loadSecretWalletRedactionContext(): Promise<SecretWalletRedactionContext> {
+  // Single-flight: concurrent pushes share one scan instead of paginating
+  // all secret transactions in parallel.
+  if (secretCtxInFlight) return secretCtxInFlight;
+  secretCtxInFlight = loadSecretWalletRedactionContextWithFingerprint().finally(() => {
+    secretCtxInFlight = null;
+  });
+  return secretCtxInFlight;
+}
+
+async function loadSecretWalletRedactionContextWithFingerprint(): Promise<SecretWalletRedactionContext> {
   const dbManager = DatabaseManager.getInstance();
   if (!dbManager.isReady()) {
     await dbManager.ensureInitialized();
@@ -525,24 +549,66 @@ export async function loadSecretWalletRedactionContext(): Promise<SecretWalletRe
   );
 
   if (secretWallets.length === 0) {
-    return {
+    const emptyFingerprint = "empty";
+    if (cachedSecretCtx?.fingerprint === emptyFingerprint) {
+      return cachedSecretCtx.ctx;
+    }
+    const emptyCtx: SecretWalletRedactionContext = {
       secretWalletIds: new Set<string>(),
       secretWalletNames: [],
       secretSnippets: [],
       secretAmounts: [],
       secretTransactionIds: new Set<string>(),
     };
+    cachedSecretCtx = { fingerprint: emptyFingerprint, ctx: emptyCtx };
+    return emptyCtx;
   }
 
   const secretWalletIds = new Set(secretWallets.map((w) => w.id));
-  const secretWalletNames = secretWallets
-    .map((w) => (w.name || "").trim())
-    .filter((name) => name.length >= 2);
-
   const placeholders = Array.from(secretWalletIds)
     .map(() => "?")
     .join(", ");
   const idParams = Array.from(secretWalletIds);
+
+  // Fast SQLite fingerprint check (~0.3ms): catches any wallet or transaction
+  // mutation immediately (zero staleness) while letting repeated chat turns
+  // reuse the exact same SecretWalletRedactionContext + compiled RegExps.
+  const walletFp = secretWallets
+    .map((w) => `${w.id}:${w.name}:${w.is_secret}:${w.initial_balance ?? 0}`)
+    .sort()
+    .join("|");
+  const txAgg = await database
+    .getFirstAsync<{
+      cnt: number;
+      max_rowid: number;
+      sum_amt: number;
+      max_upd: number;
+      text_len: number;
+      del_cnt: number;
+    }>(
+      `SELECT
+         COUNT(*) AS cnt,
+         COALESCE(MAX(rowid), 0) AS max_rowid,
+         COALESCE(SUM(amount), 0) AS sum_amt,
+         COALESCE(MAX(COALESCE(sync_updated_at, 0)), 0) AS max_upd,
+         COALESCE(SUM(LENGTH(COALESCE(description, '')) + LENGTH(COALESCE(note, ''))), 0) AS text_len,
+         COALESCE(SUM(CASE WHEN deleted = 1 THEN 1 ELSE 0 END), 0) AS del_cnt
+       FROM transactions
+       WHERE account_id IN (${placeholders}) OR to_account_id IN (${placeholders})`,
+      ...idParams,
+      ...idParams,
+    )
+    .catch(() => null);
+  const fingerprint = txAgg
+    ? `${walletFp}#${txAgg.cnt}:${txAgg.max_rowid}:${txAgg.sum_amt}:${txAgg.max_upd}:${txAgg.text_len}:${txAgg.del_cnt}`
+    : null;
+  if (fingerprint && cachedSecretCtx?.fingerprint === fingerprint) {
+    return cachedSecretCtx.ctx;
+  }
+
+  const secretWalletNames = secretWallets
+    .map((w) => (w.name || "").trim())
+    .filter((name) => name.length >= 2);
   // Page through ALL secret transactions (keyset on rowid). A flat LIMIT 500
   // silently missed descriptions/amounts/balances past the first page, and
   // those exact values then leaked into cloud chat/memory payloads.
@@ -623,53 +689,81 @@ export async function loadSecretWalletRedactionContext(): Promise<SecretWalletRe
   }
   addFormattedSecretAmount(amountSet, totalSecretBalance);
 
-  return {
+  const ctx: SecretWalletRedactionContext = {
     secretWalletIds,
     secretWalletNames,
     secretSnippets: Array.from(snippetSet),
     secretAmounts: Array.from(amountSet),
     secretTransactionIds,
   };
+  if (fingerprint) {
+    cachedSecretCtx = { fingerprint, ctx };
+  }
+  return ctx;
 }
+
+const compiledRedactionCache = new WeakMap<
+  SecretWalletRedactionContext,
+  { termRegexes: RegExp[]; amountRegexes: RegExp[]; normalizedWalletNames: string[] }
+>();
 
 function redactSecretTermsInText(
   raw: string,
   secretCtx: SecretWalletRedactionContext,
 ): string {
   if (!raw) return raw;
-  const terms = [...secretCtx.secretWalletNames, ...secretCtx.secretSnippets]
-    .filter((t) => t.trim().length >= 2)
-    .sort((a, b) => b.length - a.length);
-  const amounts = [...(secretCtx.secretAmounts || [])]
-    .filter((a) => a.trim().length >= 2)
-    .sort((a, b) => b.length - a.length);
-
-  if (terms.length === 0 && amounts.length === 0) return raw;
+  // Compile once per context: previously every text field re-sorted all
+  // terms/amounts and built a RegExp per term (fields x terms cost).
+  let compiled = compiledRedactionCache.get(secretCtx);
+  if (!compiled) {
+    const terms = [...secretCtx.secretWalletNames, ...secretCtx.secretSnippets]
+      .filter((t) => t.trim().length >= 2)
+      .sort((a, b) => b.length - a.length);
+    const amounts = [...(secretCtx.secretAmounts || [])]
+      .filter((a) => a.trim().length >= 2)
+      .sort((a, b) => b.length - a.length);
+    const normalizedWalletNames = secretCtx.secretWalletNames
+      .map((name) => normalizeTextKey(name))
+      .filter((n) => n.length >= 2);
+    compiled = {
+      termRegexes: terms.map((t) => new RegExp(escapeRegexLiteral(t), "gi")),
+      amountRegexes: amounts.map(
+        (a) => new RegExp(`(?<![0-9٠-٩.,٬])${escapeRegexLiteral(a)}(?![0-9٠-٩.,٬])`, "g"),
+      ),
+      normalizedWalletNames,
+    };
+    compiledRedactionCache.set(secretCtx, compiled);
+  }
+  if (
+    compiled.termRegexes.length === 0 &&
+    compiled.amountRegexes.length === 0 &&
+    compiled.normalizedWalletNames.length === 0
+  ) {
+    return raw;
+  }
 
   let result = raw;
   let redactedAny = false;
-  for (const term of terms) {
-    const rx = new RegExp(escapeRegexLiteral(term), "gi");
+  for (const rx of compiled.termRegexes) {
+    rx.lastIndex = 0;
     if (rx.test(result)) {
+      rx.lastIndex = 0;
       result = result.replace(rx, SECRET_REDACTION_PLACEHOLDER);
       redactedAny = true;
     }
   }
-  for (const amt of amounts) {
-    const rx = new RegExp(
-      `(?<![0-9٠-٩.,٬])${escapeRegexLiteral(amt)}(?![0-9٠-٩.,٬])`,
-      "g",
-    );
+  for (const rx of compiled.amountRegexes) {
+    rx.lastIndex = 0;
     if (rx.test(result)) {
+      rx.lastIndex = 0;
       result = result.replace(rx, SECRET_REDACTION_PLACEHOLDER);
       redactedAny = true;
     }
   }
-  if (!redactedAny) {
+  if (!redactedAny && compiled.normalizedWalletNames.length > 0) {
     const normRaw = normalizeTextKey(result);
-    for (const name of secretCtx.secretWalletNames) {
-      const normName = normalizeTextKey(name);
-      if (normName.length >= 2 && normRaw.includes(normName)) {
+    for (const normName of compiled.normalizedWalletNames) {
+      if (normRaw.includes(normName)) {
         return SECRET_REDACTION_PLACEHOLDER;
       }
     }
@@ -1534,6 +1628,23 @@ async function defaultReadCollection(
   return rows;
 }
 
+async function defaultReadSessionChunks(
+  uid: string,
+  sessionId: string,
+): Promise<Array<Record<string, any>>> {
+  const db = getFirestoreInstance();
+  const q = query(
+    collection(db, "users", uid, AI_CHAT_SESSIONS_COLLECTION),
+    where("parentSessionId", "==", sessionId),
+  );
+  const snap = await getDocsFromServer(q);
+  const rows: Array<Record<string, any>> = [];
+  snap.forEach((d) => {
+    rows.push({ id: d.id, ...(d.data() as any) });
+  });
+  return rows;
+}
+
 async function defaultWriteDoc(
   uid: string,
   collectionName: string,
@@ -2238,9 +2349,13 @@ export async function pushAiChatSessionToCloud(
 
   // When secret content is in play, old cloud chunks from a larger or
   // pre-secret version must be cleaned too, not just overwritten in part.
+  // In production Firestore, query ONLY chunks for this session instead of
+  // downloading the entire ai_chat_sessions collection on every message save.
   let remoteRows: Array<Record<string, any>> = [];
   if (hasSecretTerms) {
-    remoteRows = await readCollection(uid, AI_CHAT_SESSIONS_COLLECTION);
+    remoteRows = deps?.readCollection
+      ? await deps.readCollection(uid, AI_CHAT_SESSIONS_COLLECTION)
+      : await defaultReadSessionChunks(uid, session.id);
   }
 
   for (const entry of docsToWrite) {
@@ -2565,6 +2680,7 @@ export async function retryPendingAiUploads(deps?: AiCloudSyncDeps): Promise<{
 }
 
 let inFlightAiSync: Promise<AiCloudSyncResult | null> | null = null;
+const lastAiCloudSyncByUid = new Map<string, { at: number; result: AiCloudSyncResult }>();
 const aiSyncListeners = new Set<() => void>();
 
 export function subscribeAiCloudSync(listener: () => void): () => void {
@@ -2597,6 +2713,9 @@ export async function syncAiStateWithCloud(options?: {
   expectedUserId?: string;
   authGen?: number;
   deps?: AiCloudSyncDeps;
+  /** Optional cooldown for opportunistic screen-open syncs (manual/full sync
+   * and secret-wallet cleanup omit this so they always run fresh). */
+  minIntervalMs?: number;
 }): Promise<AiCloudSyncResult | null> {
   if (!options?.deps && inFlightAiSync) {
     return inFlightAiSync;
@@ -2608,6 +2727,12 @@ export async function syncAiStateWithCloud(options?: {
 
     const uid = options?.expectedUserId ?? ready.uid;
     const authGen = options?.authGen ?? ready.authGen;
+    if (!options?.deps && options?.minIntervalMs && options.minIntervalMs > 0) {
+      const recent = lastAiCloudSyncByUid.get(uid);
+      if (recent && Date.now() - recent.at < options.minIntervalMs) {
+        return recent.result;
+      }
+    }
     await assertAiSyncOwner(uid, authGen);
 
     const readCollection = options?.deps?.readCollection ?? defaultReadCollection;
@@ -3242,11 +3367,15 @@ export async function syncAiStateWithCloud(options?: {
       notifyAiCloudSyncListeners();
     }
 
-    return {
+    const syncResult: AiCloudSyncResult = {
       memoriesCount: finalMemoriesCount,
       sessionsCount: finalSessionsCount,
       errors,
     };
+    if (!options?.deps && errors.length === 0) {
+      lastAiCloudSyncByUid.set(uid, { at: Date.now(), result: syncResult });
+    }
+    return syncResult;
   })();
 
   if (options?.deps) {

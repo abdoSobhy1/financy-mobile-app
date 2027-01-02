@@ -39,6 +39,11 @@ export interface TransactionItemCardProps {
   accessibilityLabel?: string;
 }
 
+const CARD_CONTENT_STYLE = {
+  paddingHorizontal: TRANSACTION_CARD_TOKENS.paddingHorizontal,
+  paddingVertical: TRANSACTION_CARD_TOKENS.paddingVertical,
+} as const;
+
 /**
  * Unified transaction card reused identically on Dashboard and All Transactions.
  */
@@ -65,10 +70,7 @@ export const TransactionItemCard: React.FC<TransactionItemCardProps> = React.mem
         padding={TRANSACTION_CARD_TOKENS.padding}
         borderRadius={TRANSACTION_CARD_TOKENS.borderRadius}
         style={style}
-        contentStyle={{
-          paddingHorizontal: TRANSACTION_CARD_TOKENS.paddingHorizontal,
-          paddingVertical: TRANSACTION_CARD_TOKENS.paddingVertical,
-        }}
+        contentStyle={CARD_CONTENT_STYLE}
         onPress={onPress}
         onLongPress={onLongPress}
         accessibilityLabel={

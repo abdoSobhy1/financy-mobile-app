@@ -24,9 +24,9 @@ export async function invalidateCloudRestore(): Promise<void> {
  * last-sync timestamps, and verified-user-doc markers so a subsequent login
  * always performs a clean authoritative restore without needing Android Clear Data.
  */
-export async function clearAllSyncMetadata(): Promise<void> {
+export async function clearAllSyncMetadata(preserveOwnerFlag = false): Promise<void> {
   try {
-    const keysToRemove = new Set<string>([LOCAL_CLOUD_OWNER_KEY]);
+    const keysToRemove = new Set<string>(preserveOwnerFlag ? [] : [LOCAL_CLOUD_OWNER_KEY]);
     const allKeys = (await AsyncStorage.getAllKeys().catch(() => [])) || [];
     for (const key of allKeys) {
       if (
@@ -37,9 +37,53 @@ export async function clearAllSyncMetadata(): Promise<void> {
         keysToRemove.add(key);
       }
     }
-    await AsyncStorage.multiRemove(Array.from(keysToRemove));
+    if (keysToRemove.size > 0) {
+      await AsyncStorage.multiRemove(Array.from(keysToRemove));
+    }
   } catch {
-    await AsyncStorage.removeItem(LOCAL_CLOUD_OWNER_KEY).catch(() => {});
+    if (!preserveOwnerFlag) {
+      await AsyncStorage.removeItem(LOCAL_CLOUD_OWNER_KEY).catch(() => {});
+    }
+  }
+}
+
+/** Clamp future-dated markers to now instead of nuking all sync metadata
+ * (which forced a full restore on every open when one cloud doc carried a
+ * future updatedAt from a skewed device clock). */
+export async function clampFutureSyncMarkers(nowMs: number = Date.now()): Promise<boolean> {
+  try {
+    const allKeys = (await AsyncStorage.getAllKeys().catch(() => [])) || [];
+    const markerKeys = allKeys.filter(
+      (k) => k.startsWith(SYNC_MARKER_PREFIX) || k.startsWith(LAST_SYNC_ATTEMPT_PREFIX),
+    );
+    if (markerKeys.length === 0) return false;
+    const cutoff = nowMs + FUTURE_MARKER_SKEW_MS;
+    const pairs: Array<[string, string | null]> =
+      typeof (AsyncStorage as any).multiGet === "function"
+        ? await (AsyncStorage as any).multiGet(markerKeys)
+        : await Promise.all(
+            markerKeys.map(async (k): Promise<[string, string | null]> => [
+              k,
+              await AsyncStorage.getItem(k),
+            ]),
+          );
+    const updates: Array<[string, string]> = [];
+    const nowStr = String(nowMs);
+    for (const [key, raw] of pairs) {
+      const val = raw ? Number(raw) : NaN;
+      if (Number.isFinite(val) && val > cutoff) {
+        updates.push([key, nowStr]);
+      }
+    }
+    if (updates.length === 0) return false;
+    if (typeof (AsyncStorage as any).multiSet === "function") {
+      await (AsyncStorage as any).multiSet(updates);
+    } else {
+      await Promise.all(updates.map(([k, v]) => AsyncStorage.setItem(k, v)));
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -56,8 +100,16 @@ export async function hasFutureSyncMarkers(nowMs: number = Date.now()): Promise<
     );
     if (markerKeys.length === 0) return false;
     const cutoff = nowMs + FUTURE_MARKER_SKEW_MS;
-    for (const key of markerKeys) {
-      const raw = await AsyncStorage.getItem(key);
+    const pairs: Array<[string, string | null]> =
+      typeof (AsyncStorage as any).multiGet === "function"
+        ? await (AsyncStorage as any).multiGet(markerKeys)
+        : await Promise.all(
+            markerKeys.map(async (k): Promise<[string, string | null]> => [
+              k,
+              await AsyncStorage.getItem(k),
+            ]),
+          );
+    for (const [, raw] of pairs) {
       const val = raw ? Number(raw) : NaN;
       if (Number.isFinite(val) && val > cutoff) {
         return true;

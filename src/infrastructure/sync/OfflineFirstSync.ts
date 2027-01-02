@@ -12,13 +12,18 @@ import {
   invalidateCloudRestore,
   clearAllSyncMetadata,
   hasFutureSyncMarkers,
+  clampFutureSyncMarkers,
 } from "./cloudRestoreState";
 import { applyRestoreBatches, RestoreWrite, RestoreWriter } from "./restoreBatches";
 import { SmsSettingsRepository, validateSmsPreferences } from "../../features/sms/services/smsSettingsRepository";
 import { cleanDebtData } from "../../shared/utils/validation";
 import { debounce } from "./syncGuards";
 
-export type SyncDispatchListener = (tableName: string, recordId: string) => void;
+export type SyncDispatchListener = (
+  tableName: string,
+  recordId: string,
+  batchRecordIds?: string[],
+) => void;
 let syncDispatchListener: SyncDispatchListener | null = null;
 
 export function registerSyncDispatchListener(listener: SyncDispatchListener | null): void {
@@ -55,6 +60,10 @@ class OfflineFirstSync {
   private automaticSyncPromise: Promise<"light" | "full" | "skipped"> | null =
     null;
   private retryTimeout: ReturnType<typeof setTimeout> | null = null;
+  private attemptSyncFailures = 0;
+  private lastAutomaticFullSync: { key: string; at: number; failures: number } | null = null;
+  private pendingSyncedDispatch = new Map<string, Set<string>>();
+  private syncedDispatchTimer: ReturnType<typeof setTimeout> | null = null;
   private periodicSyncInterval: ReturnType<typeof setInterval> | null = null;
   private isInitialized = false;
   // Incremented on sign-out / account transition to cancel any in-flight restore or upload
@@ -108,6 +117,33 @@ class OfflineFirstSync {
           "Pending local wipe is still incomplete; cloud sync is blocked until cleanup succeeds.",
         );
       }
+    }
+  }
+
+  /** Synchronous owner guard for per-document hot loops (restore transaction
+   * writes, push loops, outbox items) after the batch/phase entry already ran
+   * the full async `assertActiveSyncOwner`. Zero AsyncStorage bridge reads. */
+  private assertActiveSyncOwnerFast(
+    expectedUserId: string,
+    capturedAuthGen: number,
+    capturedEpoch?: number,
+  ): void {
+    if (capturedEpoch !== undefined && this.syncCancelEpoch !== capturedEpoch) {
+      throw new Error("Sync cancelled: invalidated by account transition");
+    }
+    if (authService.isAuthTransitionInProgress?.()) {
+      throw new Error("Sync cancelled: authentication transition in progress");
+    }
+    if (authService.hasPendingAuthWipeSync?.() === true) {
+      throw new Error("Sync blocked: pending local wipe must complete first");
+    }
+    const currentGen = authService.getAuthGeneration?.() ?? 0;
+    if (currentGen !== capturedAuthGen) {
+      throw new Error("Sync cancelled: account session changed mid-sync");
+    }
+    const actualUserId = authService.getCurrentFirebaseUidSync?.() ?? null;
+    if (actualUserId && actualUserId !== expectedUserId) {
+      throw new Error("Sync cancelled: active user changed mid-sync");
     }
   }
 
@@ -297,9 +333,11 @@ class OfflineFirstSync {
     }
 
     if (futureMarkers) {
-      await clearAllSyncMetadata();
+      // One future-dated doc must not force a full restore every open:
+      // clamp markers to now; delta listeners re-deliver from there.
+      await clampFutureSyncMarkers();
       return {
-        needsFullRestore: true,
+        needsFullRestore: !restored,
         ownerMismatch: false,
         clearedFutureMarkers: true,
         quarantinedUnstamped: false,
@@ -463,10 +501,12 @@ class OfflineFirstSync {
       }
 
       await this.processUnSyncedOperations();
+      this.attemptSyncFailures = 0;
     } catch (error) {
-      // Sync attempt failed - will retry later
-      // Retry after delay
-      this.scheduleRetry();
+      // Exponential backoff across consecutive failures (was a flat 5s
+      // retry forever when restore kept failing, saturating the JS thread).
+      this.attemptSyncFailures += 1;
+      this.scheduleRetry(this.attemptSyncFailures);
     }
   };
 
@@ -519,7 +559,7 @@ class OfflineFirstSync {
       const result = (await database.getAllAsync(sql)) as SyncLogEntry[];
 
       for (const logEntry of result) {
-        await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
+        this.assertActiveSyncOwnerFast(userId, capturedAuthGen, capturedEpoch);
         await this.processSingleOperation(logEntry, userId, capturedAuthGen, capturedEpoch);
       }
 
@@ -535,7 +575,7 @@ class OfflineFirstSync {
           );
           if (nextBatch.length === 0) break;
           for (const logEntry of nextBatch) {
-            await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
+            this.assertActiveSyncOwnerFast(userId, capturedAuthGen, capturedEpoch);
             if (logEntry.log_id !== undefined) attemptedLogIds.add(logEntry.log_id);
             await this.processSingleOperation(logEntry, userId, capturedAuthGen, capturedEpoch);
           }
@@ -581,7 +621,7 @@ class OfflineFirstSync {
       }
 
       if (expectedUserId && capturedAuthGen !== undefined) {
-        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
+        this.assertActiveSyncOwnerFast(expectedUserId, capturedAuthGen, capturedEpoch);
       }
 
       let data = JSON.parse(logEntry.payload);
@@ -608,7 +648,7 @@ class OfflineFirstSync {
 
       // Re-check active owner & generation right before the cloud write.
       if (expectedUserId && capturedAuthGen !== undefined) {
-        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
+        this.assertActiveSyncOwnerFast(expectedUserId, capturedAuthGen, capturedEpoch);
       }
 
       // Map operation names from database style to sync service style
@@ -682,7 +722,31 @@ class OfflineFirstSync {
     // without requiring a full data re-fetch from SQLite
     try {
       if (syncDispatchListener) {
-        syncDispatchListener(tableName, recordId);
+        // Coalesce per table preserving EVERY synced recordId: a full push
+        // marks thousands of records; dispatching per record re-rendered the
+        // whole app thousands of times, while keeping only the last ID would
+        // leave the rest stuck as 'pending' in Redux.
+        let idSet = this.pendingSyncedDispatch.get(tableName);
+        if (!idSet) {
+          idSet = new Set<string>();
+          this.pendingSyncedDispatch.set(tableName, idSet);
+        }
+        idSet.add(recordId);
+        if (!this.syncedDispatchTimer) {
+          this.syncedDispatchTimer = setTimeout(() => {
+            this.syncedDispatchTimer = null;
+            const pending = Array.from(this.pendingSyncedDispatch.entries());
+            this.pendingSyncedDispatch.clear();
+            for (const [t, ids] of pending) {
+              const idList = Array.from(ids);
+              if (idList.length === 0) continue;
+              try {
+                syncDispatchListener?.(t, idList[idList.length - 1], idList);
+              } catch {}
+            }
+          }, 300);
+          (this.syncedDispatchTimer as any)?.unref?.();
+        }
       }
     } catch (dispatchError) {
       // Non-fatal: SQLite is already updated; Redux will catch up on next fetch
@@ -726,6 +790,13 @@ class OfflineFirstSync {
   public cancelActiveSync(): void {
     this.syncCancelEpoch += 1;
     this.lastFullSync = null;
+    this.lastAutomaticFullSync = null;
+    this.attemptSyncFailures = 0;
+    this.pendingSyncedDispatch.clear();
+    if (this.syncedDispatchTimer) {
+      clearTimeout(this.syncedDispatchTimer);
+      this.syncedDispatchTimer = null;
+    }
     this.cancelScheduledRetry();
   }
 
@@ -1052,7 +1123,7 @@ class OfflineFirstSync {
         // No full-collection restore/push comparison, no AI cloud sync.
         await this.processUnSyncedOperations(false, ownerCtx);
         await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
-        await syncService.initializeSync();
+        await syncService.initializeSync(reconciliation.clearedFutureMarkers);
         await this.assertActiveSyncOwner(userId, capturedAuthGen, capturedEpoch);
         return "light";
       } finally {
@@ -1134,8 +1205,28 @@ class OfflineFirstSync {
         ) {
           return this.lastFullSync.result;
         }
-        // Clear owner flag + stale/future sync markers + verified flags before restore
-        await clearAllSyncMetadata();
+        // Automatic full-sync cooldown: even when a full restore is needed,
+        // do not re-run it on every trigger. Manual sync always runs.
+        if (options.automatic) {
+          const last = this.lastAutomaticFullSync;
+          const backoff = Math.min(30_000 * Math.pow(2, last?.failures ?? 0), 600_000);
+          if (last && last.key === fullSyncKey && Date.now() - last.at < backoff) {
+            return {
+              push: { totalUploaded: 0, totalSkipped: 0, errors: [] },
+              pull: { itemsCreated: 0, itemsUpdated: 0, errors: [] },
+            };
+          }
+          this.lastAutomaticFullSync = {
+            key: fullSyncKey,
+            at: Date.now(),
+            failures: last?.key === fullSyncKey ? last.failures : 0,
+          };
+        }
+        // Clear stale/future sync markers + verified flags before restore,
+        // but KEEP the owner/restored flag until restore succeeds: clearing
+        // it first meant one failed restore turned every later trigger
+        // (every save, every foreground) into another full sync.
+        await clearAllSyncMetadata(true);
 
         // Restore must succeed before any queued writes can reach cloud.
         const pullResult = await this.performComprehensiveCloudRestore(ownerCtx, {
@@ -1201,7 +1292,7 @@ class OfflineFirstSync {
         } catch (e) {
           console.warn("Could not update lastSyncAttempt metadata:", e);
         }
-        await syncService.initializeSync();
+        await syncService.initializeSync(true);
 
         const fullResult = {
           push: {
@@ -1222,7 +1313,14 @@ class OfflineFirstSync {
       }
     })();
 
-    return await this.fullSyncPromise;
+    try {
+      const result = await this.fullSyncPromise;
+      if (this.lastAutomaticFullSync) this.lastAutomaticFullSync.failures = 0;
+      return result;
+    } catch (e) {
+      if (this.lastAutomaticFullSync) this.lastAutomaticFullSync.failures += 1;
+      throw e;
+    }
   }
 
   /**
@@ -1677,7 +1775,9 @@ class OfflineFirstSync {
       // Final owner & cancel-epoch check immediately before mutating local SQLite or issuing remote deletes!
       await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
       const guardedWrites: RestoreWrite[] = localWrites.map((writeFn) => async (writer) => {
-        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
+        // Synchronous hot-path guard inside the SQLite transaction: avoids
+        // thousands of AsyncStorage reads while holding the DB write lock.
+        this.assertActiveSyncOwnerFast(expectedUserId, capturedAuthGen, capturedEpoch);
         await writeFn(writer);
       });
       await applyRestoreBatches(database, guardedWrites);
@@ -2023,8 +2123,10 @@ class OfflineFirstSync {
 
       // Process each local document
       for (const localDoc of localDocuments) {
-        // Re-verify active UID & auth generation BEFORE EVERY single upload!
-        await this.assertActiveSyncOwner(expectedUserId, capturedAuthGen, capturedEpoch);
+        // Re-verify active UID & auth generation BEFORE EVERY single upload
+        // using the synchronous hot-path guard (full async check already ran
+        // at collection entry).
+        this.assertActiveSyncOwnerFast(expectedUserId, capturedAuthGen, capturedEpoch);
         try {
           // Handle locally deleted items: remove from cloud if still present
           if (

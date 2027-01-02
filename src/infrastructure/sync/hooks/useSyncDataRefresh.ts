@@ -16,42 +16,99 @@ export const useSyncDataRefresh = () => {
   const dispatch = useDispatch<AppDispatch>();
 
   useEffect(() => {
+    const dirtyCollections = new Set<CollectionName>();
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-    let callbackCount = 0;
-    const handleDataChange = async (collectionName: CollectionName, operation: "create" | "update" | "delete", docId: string) => {
-      callbackCount++;
+    const flushChanges = async () => {
+      flushTimer = null;
+      if (dirtyCollections.size === 0) return;
+      const batch = Array.from(dirtyCollections);
+      dirtyCollections.clear();
 
-      try {
-        // Refresh the appropriate Redux slice based on collection
+      let shouldInvalidateTransactions = false;
+      const tasks: Promise<unknown>[] = [];
+
+      for (const collectionName of batch) {
         switch (collectionName) {
           case "budgets":
-            await dispatch(fetchBudgets({ force: true })).unwrap();
-            dispatch(invalidateTransactions());
+            tasks.push(
+              dispatch(fetchBudgets({ force: true }))
+                .unwrap()
+                .catch((error) =>
+                  console.error("❌ Failed to refresh Redux store for budgets:", error),
+                ),
+            );
+            shouldInvalidateTransactions = true;
             break;
           case "transactions":
-            dispatch(invalidateTransactions());
+            shouldInvalidateTransactions = true;
             break;
           case "categories":
-            await dispatch(fetchCategories({ force: true })).unwrap();
+            tasks.push(
+              dispatch(fetchCategories({ force: true }))
+                .unwrap()
+                .catch((error) =>
+                  console.error("❌ Failed to refresh Redux store for categories:", error),
+                ),
+            );
             break;
-          // bills collection removed
           case "debts":
-            await dispatch(fetchDebts()).unwrap();
+          case "debt_payments":
+            tasks.push(
+              dispatch(fetchDebts())
+                .unwrap()
+                .catch((error) =>
+                  console.error(`❌ Failed to refresh Redux store for ${collectionName}:`, error),
+                ),
+            );
             break;
           case "settings":
-            await dispatch(fetchSettings({ force: true })).unwrap();
+            tasks.push(
+              dispatch(fetchSettings({ force: true }))
+                .unwrap()
+                .catch((error) =>
+                  console.error("❌ Failed to refresh Redux store for settings:", error),
+                ),
+            );
             break;
           case "wallets": {
             const { walletService } = require("../../../features/wallets/services/walletService");
-            await walletService.refreshCache();
-            dispatch(invalidateTransactions());
+            tasks.push(
+              walletService
+                .refreshCache()
+                .catch((error: unknown) =>
+                  console.error("❌ Failed to refresh wallet cache:", error),
+                ),
+            );
+            shouldInvalidateTransactions = true;
             break;
           }
           default:
-            console.warn(`Unknown collection for Redux refresh: ${collectionName}`);
+            break;
         }
-      } catch (error) {
-        console.error(`❌ Failed to refresh Redux store for ${collectionName}:`, error);
+      }
+
+      if (tasks.length > 0) {
+        await Promise.all(tasks);
+      }
+      if (shouldInvalidateTransactions) {
+        dispatch(invalidateTransactions());
+      }
+    };
+
+    const handleDataChange = (
+      collectionName: CollectionName,
+      _operation: "create" | "update" | "delete",
+      _docId: string,
+    ) => {
+      // Coalesce burst snapshot/delta deliveries so 50 remote docs trigger
+      // at most one Redux/SQLite refresh per collection instead of 50.
+      dirtyCollections.add(collectionName);
+      if (!flushTimer) {
+        flushTimer = setTimeout(() => {
+          void flushChanges();
+        }, 250);
+        (flushTimer as any)?.unref?.();
       }
     };
 
@@ -61,6 +118,11 @@ export const useSyncDataRefresh = () => {
     // Cleanup on unmount
     return () => {
       unsubscribe();
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      dirtyCollections.clear();
     };
   }, [dispatch]);
 };

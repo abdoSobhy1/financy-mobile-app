@@ -186,6 +186,13 @@ const budgetsSlice = createSlice({
         state.items[action.payload].syncStatus = "synced";
       }
     },
+    markManySynced: (state, action: PayloadAction<string[]>) => {
+      for (const id of action.payload) {
+        if (state.items[id]) {
+          state.items[id].syncStatus = "synced";
+        }
+      }
+    },
   },
   extraReducers: (builder) => {
     // Fetch budgets
@@ -317,5 +324,5 @@ const budgetsSlice = createSlice({
   },
 });
 
-export const { clearError, updateBudgetBalance, markSynced } = budgetsSlice.actions;
+export const { clearError, updateBudgetBalance, markSynced, markManySynced } = budgetsSlice.actions;
 export default budgetsSlice.reducer;

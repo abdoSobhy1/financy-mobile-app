@@ -25,14 +25,15 @@ interface SyncProviderProps {
 
 export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
   const syncManager = useSyncManager();
+  const { setNotificationCallback } = syncManager;
   const { showToast } = useToast();
 
   // Set up notification callback when toast is available
   useEffect(() => {
-    if (!syncManager || !showToast) return;
+    if (!setNotificationCallback || !showToast) return;
 
     try {
-      syncManager.setNotificationCallback((notification) => {
+      setNotificationCallback((notification) => {
         try {
           if (notification && typeof notification === "object" && notification.message && notification.type) {
             showToast(notification.message, notification.type);
@@ -47,7 +48,7 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
       // Cleanup
       return () => {
         try {
-          syncManager.setNotificationCallback(null);
+          setNotificationCallback(null);
         } catch (cleanupError) {
           console.error("Error during sync manager cleanup:", cleanupError);
         }
@@ -55,7 +56,7 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
     } catch (setupError) {
       console.error("Error setting up notification callback:", setupError);
     }
-  }, [syncManager, showToast]);
+  }, [setNotificationCallback, showToast]);
 
   return <SyncContext.Provider value={syncManager}>{children}</SyncContext.Provider>;
 };

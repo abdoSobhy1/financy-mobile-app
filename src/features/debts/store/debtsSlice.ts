@@ -248,6 +248,16 @@ const debtsSlice = createSlice({
         state.payments[action.payload].syncStatus = "synced";
       }
     },
+    markManySynced: (state, action: PayloadAction<string[]>) => {
+      for (const id of action.payload) {
+        if (state.items[id]) {
+          state.items[id].syncStatus = "synced";
+        }
+        if (state.payments[id]) {
+          state.payments[id].syncStatus = "synced";
+        }
+      }
+    },
   },
   extraReducers: (builder) => {
     // Fetch all debts
@@ -496,5 +506,5 @@ const debtsSlice = createSlice({
   },
 });
 
-export const { clearError, clearPayments, markSynced } = debtsSlice.actions;
+export const { clearError, clearPayments, markSynced, markManySynced } = debtsSlice.actions;
 export default debtsSlice.reducer;

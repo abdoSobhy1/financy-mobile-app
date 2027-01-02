@@ -160,6 +160,13 @@ const categoriesSlice = createSlice({
         state.items[action.payload].syncStatus = "synced";
       }
     },
+    markManySynced: (state, action: PayloadAction<string[]>) => {
+      for (const id of action.payload) {
+        if (state.items[id]) {
+          state.items[id].syncStatus = "synced";
+        }
+      }
+    },
   },
   extraReducers: (builder) => {
     // Fetch all categories
@@ -329,7 +336,7 @@ const categoriesSlice = createSlice({
   },
 });
 
-export const { clearError, markSynced } = categoriesSlice.actions;
+export const { clearError, markSynced, markManySynced } = categoriesSlice.actions;
 export default categoriesSlice.reducer;
 
 // Selectors

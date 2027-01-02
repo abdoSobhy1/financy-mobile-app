@@ -92,8 +92,13 @@ export class SyncService {
     this.deviceId = await getDeviceId();
   }
 
+  private armedListenersForUid: string | null = null;
+
   // Initialize sync for all collections
-  public initializeSync(): Promise<void> {
+  public initializeSync(forceRearm = false): Promise<void> {
+    if (forceRearm) {
+      this.armedListenersForUid = null;
+    }
     // Concurrent callers share one initialization instead of stacking listeners.
     if (!this.initializeFlight) {
       this.initializeFlight = createSingleFlight(() => this.initializeSyncOnce());
@@ -102,6 +107,13 @@ export class SyncService {
   }
 
   private async initializeSyncOnce(): Promise<void> {
+    // Idempotent: bootstrap + AuthContext + useSyncManager + every
+    // foreground all call this; re-arming tore down and recreated 8
+    // onSnapshot listeners each time, replaying initial snapshots.
+    const armedUid = authService.getCurrentFirebaseUidSync?.() ?? null;
+    if (armedUid && this.armedListenersForUid === armedUid && this.unsubscribers.size > 0) {
+      return;
+    }
     const generation = this.syncGeneration;
     const canSync = await authService.isCloudSyncAllowedAsync();
     if (!canSync || generation !== this.syncGeneration) {
@@ -129,6 +141,8 @@ export class SyncService {
       // startSyncListeners bumps the generation itself via stopSync, so the
       // checks above are the last comparison against the captured value.
       await this.startSyncListeners();
+      this.armedListenersForUid =
+        (user && !user.isGuest && user.uid !== "guest" ? user.uid : null) ?? armedUid;
 
       await this.processSyncQueue();
     } catch (error) {
@@ -262,7 +276,7 @@ export class SyncService {
   }
   // Stop all sync listeners
   public stopSync(): void {
-
+    this.armedListenersForUid = null;
     this.syncGeneration++;
     this.unsubscribers.forEach((unsubscribe) => {
       unsubscribe();
@@ -291,14 +305,17 @@ export class SyncService {
     if (authService.isAuthTransitionInProgress?.()) {
       throw new Error("Delta sync cancelled: authentication transition in progress");
     }
-    if (await authService.hasPendingAuthWipe?.()) {
+    // Cheap synchronous checks only: this runs before EVERY local write in
+    // a delta batch. AsyncStorage reads here (pending-wipe + stored user)
+    // multiplied by thousands of docs blocked all interaction.
+    if (authService.hasPendingAuthWipeSync?.() === true) {
       throw new Error("Delta sync blocked: pending local wipe must complete first");
     }
     if ((authService.getAuthGeneration?.() ?? 0) !== guard.authGen) {
       throw new Error("Delta sync cancelled: account session changed");
     }
-    const currentUserId = await authService.requireUserIdAsync();
-    if (currentUserId !== guard.userId) {
+    const currentUserId = authService.getCurrentFirebaseUidSync?.() ?? null;
+    if (currentUserId && currentUserId !== guard.userId) {
       throw new Error("Delta sync cancelled: active user changed");
     }
     if (guard.generation !== this.syncGeneration) {
@@ -378,7 +395,6 @@ export class SyncService {
     });
 
     if (this.dataChangeCallbacks.length === 0) {
-      console.warn("⚠️ No callbacks registered for data change notifications!");
     }
   }
 
@@ -1149,11 +1165,13 @@ export class SyncService {
         // Add device tracking to the data
         const dataWithDeviceTracking = await addDeviceTracking(cleanedData);
 
-        // Re-check UID one final time right before network write
+        // Re-check UID one final time right before network write (synchronous
+        // check: requireUserIdAsync already validated at operation entry).
         if (authService.isAuthTransitionInProgress?.()) {
           throw new Error("Sync aborted: authentication transition in progress");
         }
-        if (expectedUserId && (await authService.requireUserIdAsync()) !== expectedUserId) {
+        const liveUid = authService.getCurrentFirebaseUidSync?.() ?? null;
+        if (expectedUserId && liveUid && liveUid !== expectedUserId) {
           throw new Error("Sync aborted: active account changed before upload");
         }
 
@@ -1163,28 +1181,14 @@ export class SyncService {
           updatedAt: Date.now(),
         };
 
-
         try {
-          const result = await setDoc(docRef, syncDoc, { merge: true });
+          await setDoc(docRef, syncDoc, { merge: true });
         } catch (fireError) {
           console.error(
             `❌ Firestore setDoc failed for ${collectionName}/${documentId}:`,
             fireError,
           );
           throw fireError;
-        }
-
-        // Verify the write by attempting to read it back
-        try {
-          const snapshot = await getDoc(docRef);
-          if (snapshot.exists()) {
-          } else {
-            console.error(
-              `❌ Verification failed: Document not found after write`,
-            );
-          }
-        } catch (readError) {
-          console.error(`❌ Verification read failed:`, readError);
         }
         break;
 

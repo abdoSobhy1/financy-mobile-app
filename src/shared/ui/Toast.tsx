@@ -345,43 +345,55 @@ export const useToast = () => {
     ));
   }, []);
 
-  const showSuccess = (
-    message: string,
-    duration?: number,
-    onDismiss?: () => void,
-    replaceKey?: string,
-    action?: ToastAction,
-  ) => showToast(message, "success", duration, onDismiss, replaceKey, action);
+  const showSuccess = React.useCallback(
+    (
+      message: string,
+      duration?: number,
+      onDismiss?: () => void,
+      replaceKey?: string,
+      action?: ToastAction,
+    ) => showToast(message, "success", duration, onDismiss, replaceKey, action),
+    [showToast],
+  );
 
-  const showError = (
-    message: string,
-    duration?: number,
-    onDismiss?: () => void,
-    replaceKey?: string,
-    action?: ToastAction,
-  ) => showToast(message, "error", duration, onDismiss, replaceKey, action);
+  const showError = React.useCallback(
+    (
+      message: string,
+      duration?: number,
+      onDismiss?: () => void,
+      replaceKey?: string,
+      action?: ToastAction,
+    ) => showToast(message, "error", duration, onDismiss, replaceKey, action),
+    [showToast],
+  );
 
-  const showWarning = (
-    message: string,
-    duration?: number,
-    onDismiss?: () => void,
-    replaceKey?: string,
-    action?: ToastAction,
-  ) => showToast(message, "warning", duration, onDismiss, replaceKey, action);
+  const showWarning = React.useCallback(
+    (
+      message: string,
+      duration?: number,
+      onDismiss?: () => void,
+      replaceKey?: string,
+      action?: ToastAction,
+    ) => showToast(message, "warning", duration, onDismiss, replaceKey, action),
+    [showToast],
+  );
 
-  const showInfo = (
-    message: string,
-    duration?: number,
-    onDismiss?: () => void,
-    replaceKey?: string,
-    action?: ToastAction,
-  ) => showToast(message, "info", duration, onDismiss, replaceKey, action);
+  const showInfo = React.useCallback(
+    (
+      message: string,
+      duration?: number,
+      onDismiss?: () => void,
+      replaceKey?: string,
+      action?: ToastAction,
+    ) => showToast(message, "info", duration, onDismiss, replaceKey, action),
+    [showToast],
+  );
 
   const dismissToast = React.useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id && (!t.expiresAt || t.expiresAt > Date.now())));
   }, []);
 
-  const clearAllToasts = () => setToasts([]);
+  const clearAllToasts = React.useCallback(() => setToasts([]), []);
 
   const ToastComponent = () => {
     if (toasts.length === 0) return null;

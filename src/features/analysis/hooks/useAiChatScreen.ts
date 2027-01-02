@@ -569,8 +569,11 @@ export function useAiChatScreen() {
           setHistoryLoaded(true);
 
           // Opportunistically pull/merge AI memories & chat sessions from cloud
-          // so clean installs hydrate immediately even if AiChat opens right after login.
-          syncAiStateWithCloud()
+          // so clean installs hydrate immediately, while repeat opens within 60s
+          // skip redundant full-collection Firestore reads & secret scans.
+          syncAiStateWithCloud({
+            minIntervalMs: savedSessions.length > 0 ? 60_000 : 0,
+          })
             .then(async (synced) => {
               if (!active || !synced) return;
               if (synced.errors.length > 0) {

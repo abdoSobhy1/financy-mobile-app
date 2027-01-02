@@ -388,6 +388,13 @@ const transactionsSlice = createSlice({
         state.items[action.payload].syncStatus = "synced";
       }
     },
+    markManySynced: (state, action: PayloadAction<string[]>) => {
+      for (const id of action.payload) {
+        if (state.items[id]) {
+          state.items[id].syncStatus = "synced";
+        }
+      }
+    },
   },
   extraReducers: (builder) => {
     // Paginated fetch
@@ -600,5 +607,6 @@ export const {
   clearError,
   invalidateTransactions,
   markSynced,
+  markManySynced,
 } = transactionsSlice.actions;
 export default transactionsSlice.reducer;
